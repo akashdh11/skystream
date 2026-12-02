@@ -4,6 +4,7 @@
 # ImageLoader and UIHelper: StreamCenter's and FStream's settings screens call them (2026-10-06, MegaRepo scan).
 # Left out on purpose, as opening those screens doesn't reach them: SettingsAccount and SingleSelectionHelper
 # (FStream's account and choice dialogs), LinkLoadingResult and DownloadObjects$DownloadHeaderCached (StreamCenter).
+field	com/lagradost/cloudstream3/plugins/Plugin	$stable	I	Compose-compiled plugins
 field	com/lagradost/cloudstream3/syncproviders/AccountManager	Companion	Lcom/lagradost/cloudstream3/syncproviders/AccountManager$Companion;	CineStream,FStream,StreamCenter,TorraStream
 field	com/lagradost/cloudstream3/ui/SyncWatchType	COMPLETED	Lcom/lagradost/cloudstream3/ui/SyncWatchType;	StreamCenter
 field	com/lagradost/cloudstream3/ui/SyncWatchType	DROPPED	Lcom/lagradost/cloudstream3/ui/SyncWatchType;	StreamCenter

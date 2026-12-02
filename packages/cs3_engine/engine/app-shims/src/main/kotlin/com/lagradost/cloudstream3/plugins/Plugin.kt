@@ -23,4 +23,15 @@ abstract class Plugin : BasePlugin() {
 
     /** Settings screen entry point; the host decides whether it can show it. */
     var openSettings: ((context: Context) -> Unit)? = null
+
+    companion object {
+        /**
+         * CloudStream's `:app` module builds with the Compose compiler plugin, which adds a
+         * `public static final int $stable` field to its classes. Extensions built with Compose
+         * (for example, for Compose settings screens) read `Plugin.$stable` in their plugin
+         * class's static initializer (`<clinit>`).
+         */
+        @Suppress("PropertyName")
+        const val `$stable`: Int = 8
+    }
 }

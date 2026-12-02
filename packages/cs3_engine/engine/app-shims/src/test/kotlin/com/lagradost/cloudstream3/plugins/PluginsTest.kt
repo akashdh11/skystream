@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.lang.reflect.Modifier
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -66,5 +67,14 @@ class PluginsTest {
         val links = mutableListOf<ExtractorLink>()
         chillx.getUrl("https://chillx.top/v/1", null, {}, { links += it })
         assertTrue(links.isEmpty())
+    }
+
+    @Test
+    fun `Plugin exposes Compose's static $stable field for Compose-compiled extensions`() {
+        val field = Plugin::class.java.getField("\$stable")
+        assertEquals(Int::class.javaPrimitiveType, field.type)
+        assertTrue(Modifier.isStatic(field.modifiers))
+        assertTrue(Modifier.isPublic(field.modifiers))
+        assertEquals(8, field.getInt(null))
     }
 }
