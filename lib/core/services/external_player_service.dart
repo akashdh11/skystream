@@ -153,6 +153,14 @@ class ExternalPlayerService {
       iosScheme: 'infuse://',
     ),
     ExternalPlayer(
+      id: 'movento',
+      displayName: 'Movento',
+      icon: Icons.movie_filter,
+      supportedPlatforms: {TargetPlatform.android, TargetPlatform.iOS},
+      androidPackage: 'com.apexsolutionslab.movento',
+      iosScheme: 'movento://',
+    ),
+    ExternalPlayer(
       id: 'nplayer',
       displayName: 'nPlayer',
       icon: Icons.video_library,
@@ -427,6 +435,7 @@ class ExternalPlayerService {
     if (player.iosScheme != null) {
       // VLC: vlc://url
       // Infuse: infuse://x-callback-url/play?url=...
+      // Movento: movento://x-callback-url/play?url=...
       // nPlayer: nplayer-http://url or nplayer-https://url
       String launchUrl;
 
@@ -435,6 +444,9 @@ class ExternalPlayerService {
       } else if (player.id == 'infuse') {
         launchUrl =
             'infuse://x-callback-url/play?url=${Uri.encodeComponent(videoUrl)}';
+      } else if (player.id == 'movento') {
+        launchUrl =
+            'movento://x-callback-url/play?url=${Uri.encodeComponent(videoUrl)}';
       } else if (player.id == 'nplayer') {
         // nPlayer replaces the URL scheme: http→nplayer-http, https→nplayer-https
         launchUrl = videoUrl

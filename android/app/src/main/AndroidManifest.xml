@@ -112,6 +112,7 @@
         <package android:name="app.marlboroadvance.mpvex" />
         <package android:name="com.instantbits.cast.webvideo" />
         <package android:name="com.instantbits.cast.webvideo.premium" />
+        <package android:name="com.apexsolutionslab.movento" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="video/*" />

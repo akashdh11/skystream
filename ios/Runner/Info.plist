@@ -35,6 +35,7 @@
 	<array>
 		<string>vlc</string>
 		<string>infuse</string>
+		<string>movento</string>
 		<string>nplayer-http</string>
 		<string>nplayer-https</string>
 	</array>
