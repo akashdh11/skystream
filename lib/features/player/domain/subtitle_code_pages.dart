@@ -4,7 +4,7 @@
 
 /// What the bytes 0x80 to 0xFF stand for in each Windows code page a
 /// subtitle file is written in, as Unicode code points, keyed by the
-/// name libVLC takes for it (`--subsdec-encoding`). Below 0x80 every one
+/// name the setting for it stores. Below 0x80 every one
 /// of them is ASCII. A byte a code page leaves undefined is U+FFFD.
 const Map<String, List<int>> subtitleCodePages = {
   // Central European

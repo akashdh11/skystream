@@ -11,7 +11,7 @@
   },
   "createdBy": {
     "gradle": {
-      "version": "9.4.1"
+      "version": "9.9.3"
     }
   },
   "variants": [
@@ -37,11 +37,11 @@
         {
           "name": "library.aar",
           "url": "library-android-1.0.1.aar",
-          "size": 2704186,
-          "sha512": "77c2dd81a9e9c6e2b8c019a00ba92bfd90883c320851371611706cbc2f429ec77493621e94f249d4f54030a9d66c05b8d2c5f1165af01d58c96e0e165386304e",
-          "sha256": "4506145c91a9c4d894aaccc10651751e5f71796cd45f793abb1e3f6fc6c84cd2",
-          "sha1": "52830604e47fecb6290f67efaeb46f880eced161",
-          "md5": "3e5899df7bf0e7e5c7332b1045fc4201"
+          "size": 2721639,
+          "sha512": "42de2cb1d3a16f2d377e463c4494a191325b54be5a50ff2c3a7c1556b3954bdf70ba6e5939318b75a501e3798657bbd0d3943769cc72cfac72a8b2292b88351a",
+          "sha256": "999613f836f56c1c91c727ded17c622c5fb1bf0ff2cb77e1f56389b39784be30",
+          "sha1": "d3ef08bf4ec8f611e8e8e658b43d96a8172241c0",
+          "md5": "a6e7a219f191442fe23a8fae4b9545ad"
         }
       ]
     },
@@ -181,11 +181,11 @@
         {
           "name": "library.aar",
           "url": "library-android-1.0.1.aar",
-          "size": 2704186,
-          "sha512": "77c2dd81a9e9c6e2b8c019a00ba92bfd90883c320851371611706cbc2f429ec77493621e94f249d4f54030a9d66c05b8d2c5f1165af01d58c96e0e165386304e",
-          "sha256": "4506145c91a9c4d894aaccc10651751e5f71796cd45f793abb1e3f6fc6c84cd2",
-          "sha1": "52830604e47fecb6290f67efaeb46f880eced161",
-          "md5": "3e5899df7bf0e7e5c7332b1045fc4201"
+          "size": 2721639,
+          "sha512": "42de2cb1d3a16f2d377e463c4494a191325b54be5a50ff2c3a7c1556b3954bdf70ba6e5939318b75a501e3798657bbd0d3943769cc72cfac72a8b2292b88351a",
+          "sha256": "999613f836f56c1c91c727ded17c622c5fb1bf0ff2cb77e1f56389b39784be30",
+          "sha1": "d3ef08bf4ec8f611e8e8e658b43d96a8172241c0",
+          "md5": "a6e7a219f191442fe23a8fae4b9545ad"
         }
       ]
     },
@@ -204,11 +204,11 @@
         {
           "name": "library-android-1.0.1-sources.jar",
           "url": "library-android-1.0.1-sources.jar",
-          "size": 255706,
-          "sha512": "0ea3376a977d06f00e2ad187cde76d9634f2c59529bb9566f5be70f21eda694b6746864cdd95db9e312c7cc2d338b96073623af776e69483b0d119be099332a1",
-          "sha256": "de1fce31cf5de41bb7b551af8fc24f37261d8ce9b75d9bc0616481b1394dc3cb",
-          "sha1": "76c95709515df788c22b90a893dded1402355c11",
-          "md5": "25e358d06244886de31c52d7b5efb7a5"
+          "size": 256277,
+          "sha512": "ab7fb50e4660f5573ccc3480a9c3e8bc123b6ba0fb26423e37d9366f51b0ac4a0913f2c0e450623652533de7c08ce5bba06635a58b488a3a957bf23330d4b33a",
+          "sha256": "411c8ea172fb8c9076877fe0422e062d9276f6c03547cc7308cce053d0e19ea3",
+          "sha1": "1f3a23b76894702bdee2af123e3253f1d63a0636",
+          "md5": "b101185ef3a8e2d4ea2bd9bba243344d"
         }
       ]
     }

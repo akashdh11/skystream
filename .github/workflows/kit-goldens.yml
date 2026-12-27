@@ -1,0 +1,121 @@
+# Draws or compares the golden pictures: the app's (test/**/goldens/*.png) and
+# the kit's (packages/nightfall/test/**/goldens/*.png).
+#
+# One job does both, because what draws a picture and what compares it have to
+# be the same platform: macOS and Windows draw text their own way, and another
+# processor may round a gradient or a shadow differently. Ours is ARM Linux,
+# which the VM we draw in is too. Everywhere else the golden tests skip
+# (`skipGoldens` in packages/sky_test/lib/goldens.dart).
+#
+# ci.yml calls this workflow to compare. Run by hand it draws. It never commits:
+#
+#   1. Run it from the branch whose goldens are new or changed
+#      (Actions > Kit goldens > Run workflow).
+#   2. Download the kit-goldens artifact and unzip it at the repository root
+#      (the paths in it are relative to that folder).
+#   3. Look at the images and commit the ones that are right.
+#
+# A golden test that has no master yet fails in ci.yml until its picture is
+# committed.
+
+name: Kit goldens
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      compare:
+        description: Compare the goldens with their masters instead of drawing them.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # The version ci.yml pins, so the goldens are drawn by the SDK the app is
+  # tested with: the engine's text and image output moves with it.
+  FLUTTER_VERSION: 3.50.4
+
+jobs:
+  goldens:
+    name: ${{ inputs.compare && 'Compare' || 'Draw' }} the goldens
+    # The VM's Ubuntu, and the runner of the other ARM Linux jobs.
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # flutter-action can't install Flutter here: it takes the SDK from the
+      # list of released archives, which has none for ARM Linux. So this clones
+      # the release's tag, as ci.yml's ARM build does, and the first command
+      # fetches the engine for the machine it runs on.
+      - name: Cache Flutter
+        id: flutter
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.tool_cache }}/flutter
+          key: ${{ runner.os }}-${{ runner.arch }}-flutter-${{ env.FLUTTER_VERSION }}
+
+      - name: Clone Flutter
+        if: steps.flutter.outputs.cache-hit != 'true'
+        run: git clone https://github.com/flutter/flutter.git -b "$FLUTTER_VERSION" --depth 1 "$RUNNER_TOOL_CACHE/flutter"
+
+      - name: Set Up Flutter
+        run: echo "$RUNNER_TOOL_CACHE/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Pub Dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-pub-${{ hashFiles('pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-pub-
+
+      # *.g.dart is gitignored, and the golden tests import providers.
+      - name: Install Dependencies And Generate Code
+        run: |
+          flutter pub get
+          dart run tool/codegen.dart
+
+      # tool/goldens.sh finds the golden tests itself, in every package. A
+      # picture that did not change is drawn the same, so a diff shows only what
+      # moved.
+      - name: Draw Goldens
+        id: draw
+        if: ${{ !inputs.compare }}
+        run: tool/goldens.sh --update-goldens
+
+      - name: Compare Goldens
+        if: inputs.compare
+        run: tool/goldens.sh
+
+      # The artifact keeps each file's path below the repository root. It is
+      # uploaded even when a test failed, so that one failure doesn't lose the
+      # other pictures, but not when nothing was drawn: it would hold the
+      # masters as they were. The player's pictures are drawn for review by eye
+      # and not here.
+      - name: Upload Goldens
+        if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: kit-goldens
+          path: |
+            packages/*/test/**/goldens/*.png
+            test/**/goldens/*.png
+            !test/features/player/**
+          retention-days: 14
+          if-no-files-found: error
+
+      # A golden that differs writes its test image, its master and the diffs to
+      # a failures/ folder beside the test file, and the log names only the
+      # folder. On a failure with no golden behind it there are no images, so
+      # an empty upload is not a warning. The path is quoted because a YAML
+      # plain scalar cannot start with `*`.
+      - name: Upload Golden Failures
+        if: ${{ failure() && inputs.compare }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-failures
+          path: '**/failures/*.png'
+          retention-days: 7
+          if-no-files-found: ignore

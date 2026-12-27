@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SkyStream Preview
+GenericName=Media Player
+Comment=A modern, media streaming client.
+Icon=dev.akash.skystream.preview
+Exec=skystream
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Video;Player;
+StartupWMClass=dev.akash.skystream.preview

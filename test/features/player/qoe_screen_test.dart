@@ -1,21 +1,59 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/features/player/domain/qoe_log.dart';
+import 'package:skystream/features/player/application/source_check_provider.dart';
 
-import 'fake_vlc_engine.dart';
+import 'support/engine_driver.dart';
 import 'vlc_screen_harness.dart';
 
-void main() {
-  late FakeVlcEngine engine;
+const _two = <StreamResult>[
+  StreamResult(url: 'https://a.test/film.m3u8', source: 'A', providerName: 'A'),
+  StreamResult(url: 'https://b.test/film.m3u8', source: 'B', providerName: 'B'),
+];
 
-  setUp(() {
-    engine = FakeVlcEngine();
-    installEngineMocks(engine: engine);
-  });
+/// What the reports take from the events of a failover: `recoveryOf`,
+/// `outageMeasures` and the rows' own fields in `integration_test/player`,
+/// which `tool/qoe/report.py` judges. An error's `detail` is read only where
+/// it has no `sign`; the buffer's fields have a case of their own below.
+const _reported = <QoeEventKind, List<String>>{
+  QoeEventKind.open: [
+    'sourceIndex',
+    'reason',
+    'startAtMs',
+    'keptPicture',
+    'autoPlay',
+  ],
+  QoeEventKind.firstFrame: ['appMs', 'engineMs'],
+  QoeEventKind.error: ['sign'],
+  QoeEventKind.check: ['sourceIndex', 'kind', 'status'],
+  QoeEventKind.failover: ['from', 'to', 'reason'],
+  QoeEventKind.end: ['why'],
+};
+
+void main() => onEveryEngine(_cases);
+
+void _cases() {
+  setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
   List<QoeEventKind> kinds() =>
       QoeLog.latest!.events.map((e) => e.kind).toList();
+
+  /// The whole log as the reports read it: every event in its order, with its
+  /// [_reported] fields. Two kinds are left out, whose place in it is not the
+  /// screen's to say: `memory` comes by the clock, `network` with the
+  /// platform's answer.
+  List<Map<String, Object?>> report() => [
+    for (final event in QoeLog.latest!.events)
+      if (event.kind != QoeEventKind.memory &&
+          event.kind != QoeEventKind.network)
+        {
+          'event': event.kind.name,
+          for (final field in _reported[event.kind] ?? const <String>[])
+            if (event.fields.containsKey(field)) field: event.fields[field],
+        },
+  ];
 
   testWidgets(
     'a session is recorded from the open to the viewer leaving',
@@ -134,6 +172,88 @@ void main() {
       );
 
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'a source that dies before its first picture is recorded as its error, '
+    'its check and the open of the next',
+    variant: texturePlatform,
+    (tester) async {
+      await pumpPlayer(
+        tester,
+        preloadedStreams: _two,
+        overrides: [sourceCheckProvider.overrideWithValue(goneCheck)],
+      );
+      await sendEvent(tester, snapshot(state: 'error', position: 0));
+      await settle(tester);
+      await sendFirstFrame(tester);
+      await tester.pumpWidget(const SizedBox());
+
+      expect(report(), [
+        {'event': 'open', 'sourceIndex': 0, 'reason': 'first', 'startAtMs': 0},
+        {'event': 'buffer'},
+        {'event': 'engine'},
+        {'event': 'error', 'sign': 'engineError'},
+        {'event': 'check', 'sourceIndex': 0, 'kind': 'gone', 'status': 404},
+        {
+          'event': 'open',
+          'sourceIndex': 1,
+          'reason': 'failover',
+          'startAtMs': 0,
+        },
+        {'event': 'failover', 'from': 0, 'to': 1, 'reason': 'failover'},
+        {'event': 'buffer'},
+        {'event': 'engine'},
+        {'event': 'firstFrame', 'appMs': isA<int>(), 'engineMs': isA<int>()},
+        {'event': 'end', 'why': 'left'},
+      ]);
+    },
+  );
+
+  testWidgets(
+    'a source that dies while it plays is recorded the same way, and the next '
+    'one opens where it stopped',
+    variant: texturePlatform,
+    (tester) async {
+      await pumpPlayer(
+        tester,
+        preloadedStreams: _two,
+        overrides: [sourceCheckProvider.overrideWithValue(goneCheck)],
+      );
+      await sendFirstFrame(tester);
+      await sendEvent(tester, snapshot(position: 120000, duration: 5400000));
+      // At once: a position that stands still for longer is a stall, and has
+      // events of its own.
+      await sendEvent(
+        tester,
+        snapshot(state: 'error', position: 120000, duration: 5400000),
+      );
+      await settle(tester);
+      await waitGone(tester);
+      await sendEvent(tester, snapshot(position: 120500, duration: 5400000));
+      await tester.pumpWidget(const SizedBox());
+
+      expect(report(), [
+        {'event': 'open', 'sourceIndex': 0, 'reason': 'first', 'startAtMs': 0},
+        {'event': 'buffer'},
+        {'event': 'engine'},
+        {'event': 'firstFrame', 'appMs': isA<int>(), 'engineMs': isA<int>()},
+        {'event': 'error', 'sign': 'engineError'},
+        {'event': 'check', 'sourceIndex': 0, 'kind': 'gone', 'status': 404},
+        {'event': 'check', 'sourceIndex': 0, 'kind': 'gone', 'status': 404},
+        {
+          'event': 'open',
+          'sourceIndex': 1,
+          'reason': 'failover',
+          'startAtMs': 120000,
+        },
+        {'event': 'failover', 'from': 0, 'to': 1, 'reason': 'failover'},
+        {'event': 'buffer'},
+        {'event': 'engine'},
+        {'event': 'firstFrame', 'appMs': isA<int>(), 'engineMs': isA<int>()},
+        {'event': 'end', 'why': 'left'},
+      ]);
     },
   );
 }

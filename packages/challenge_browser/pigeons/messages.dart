@@ -165,8 +165,17 @@ abstract class PageHostApi {
   /// Windows and Linux only.
   void setFrame(int pageId, PageFrame? frame);
 
+  /// What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+  /// only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+  /// out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+  /// over it.
+  void setGround(int pageId, int? color);
+
   /// Moves keyboard focus into the page: to its first focusable element when [forward], else its last.
   void focus(int pageId, bool forward);
+
+  /// Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only.
+  void refocus(int pageId);
 
   /// Moves keyboard focus out of the page, back to Flutter's view, if the page has it.
   void blur(int pageId);

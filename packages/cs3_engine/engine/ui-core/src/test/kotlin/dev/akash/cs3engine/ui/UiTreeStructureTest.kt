@@ -1,6 +1,7 @@
 package dev.akash.cs3engine.ui
 
 import android.content.Context
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -33,11 +34,62 @@ class UiTreeStructureTest {
     fun `a tappable group stays, with its tap`() {
         val card = LinearLayout(context).apply {
             setOnClickListener {}
-            addView(text("Febbox Login"))
+            addView(text("Fernbox Login"))
         }
         val node = tree.node(card)!!
         assertEquals(true, node["tappable"])
-        assertEquals("Febbox Login", node.children().single()["text"])
+        assertEquals("Fernbox Login", node.children().single()["text"])
+    }
+
+    @Test
+    fun `a frame's header and bar go to its top and its bottom, wherever they were added`() {
+        fun pinned(words: String, gravity: Int) = text(words).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity)
+        }
+        val frame = FrameLayout(context).apply {
+            addView(pinned("Save", 0x50))
+            addView(text("One"))
+            addView(text("Two"))
+            addView(pinned("Header", 0x30 or 0x01))
+        }
+        assertEquals(listOf("Header", "One", "Two", "Save"), tree.node(frame)!!.children().map { it["text"] })
+    }
+
+    @Test
+    fun `a switch the extension draws itself is a switch`() {
+        // A track and a knob in a frame that is tapped: on once the knob has moved.
+        val knob = View(context)
+        val frame = FrameLayout(context).apply {
+            addView(View(context))
+            addView(knob)
+            contentDescription = "Trailers"
+            setOnClickListener { knob.translationX = if (knob.translationX > 0) 0f else 20f }
+        }
+        val off = tree.node(frame)!!
+        assertEquals(listOf("switch", false, "Trailers"), listOf(off["kind"], off["checked"], off["label"]))
+        UiActions.apply(frame, "check", true)
+        assertEquals(true, tree.node(frame)!!["checked"])
+        // As asked already: it isn't tapped again.
+        UiActions.apply(frame, "check", true)
+        assertEquals(true, tree.node(frame)!!["checked"])
+
+        // One view of a class of its own, which says whether it is on.
+        val own = DrawnToggle(context).apply { setOnClickListener { isChecked = !isChecked } }
+        assertEquals("switch", tree.node(own)!!["kind"])
+        UiActions.apply(own, "check", true)
+        assertEquals(true, tree.node(own)!!["checked"])
+        // Nothing to tap, or something else in it: no switch.
+        assertNull(tree.node(FrameLayout(context).apply { repeat(2) { addView(View(context)) } }))
+        val card = FrameLayout(context).apply {
+            addView(View(context))
+            addView(text("Words"))
+            setOnClickListener {}
+        }
+        assertEquals("column", tree.node(card)!!["kind"])
+    }
+
+    private class DrawnToggle(context: Context) : View(context) {
+        var isChecked = false
     }
 
     @Test

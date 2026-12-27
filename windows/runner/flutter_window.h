@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "graphics_loss.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -28,6 +29,10 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Has the app start itself again once its graphics device is gone. It goes
+  // before the engine it asks.
+  std::unique_ptr<GraphicsLoss> graphics_loss_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

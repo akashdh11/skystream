@@ -7,7 +7,7 @@
 set -euo pipefail
 
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
-COMMIT="${CLOUDSTREAM_COMMIT:-d77c8564653346b1dc70339e8758a0fc76dd2819}"
+COMMIT="${CLOUDSTREAM_COMMIT:-3dafb02c1fe84aa76df140e2df736a921efe30f6}"
 SRC="$PKG/.build/cloudstream"
 if [ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ]; then
   JAVA_HOME="$(/usr/libexec/java_home -v 21)"

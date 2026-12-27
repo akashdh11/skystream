@@ -724,6 +724,28 @@ class PageHostApi {
     ;
   }
 
+  /// What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+  /// only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+  /// out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+  /// over it.
+  Future<void> setGround(int pageId, int? color) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.challenge_browser.PageHostApi.setGround$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pageId, color]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
   /// Moves keyboard focus into the page: to its first focusable element when [forward], else its last.
   Future<void> focus(int pageId, bool forward) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.challenge_browser.PageHostApi.focus$pigeonVar_messageChannelSuffix';
@@ -733,6 +755,25 @@ class PageHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pageId, forward]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only.
+  Future<void> refocus(int pageId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.challenge_browser.PageHostApi.refocus$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pageId]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     _extractReplyValueOrThrow(

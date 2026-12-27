@@ -1,3 +1,41 @@
+/// A file in a torrent, as the server lists it.
+class TorrentEntry {
+  const TorrentEntry({required this.index, required this.path, this.sizeBytes});
+
+  /// The server's number for the file, which its stream is asked for by.
+  final int index;
+
+  /// Where it lies in the torrent, its name included.
+  final String path;
+
+  /// How large it is, or null where the server didn't say.
+  final int? sizeBytes;
+
+  /// Whether its name ends as a video's does.
+  bool get isVideo => _videoName.hasMatch(path);
+
+  static final RegExp _videoName = RegExp(
+    r'\.(mkv|mp4|avi|m4v|mov|ts|webm|wmv|flv|mpg|mpeg)$',
+    caseSensitive: false,
+  );
+}
+
+/// The files in [fileStats], a status's `file_stats`, in the server's order.
+/// None until the torrent's metadata has come.
+///
+/// TorrServer counts from 0, and leaves out a number that is 0: the first file
+/// comes without an `id`.
+List<TorrentEntry> torrentEntriesOf(Object? fileStats) => [
+  if (fileStats is List)
+    for (final file in fileStats)
+      if (file case {'path': final String path} when path.isNotEmpty)
+        TorrentEntry(
+          index: (file['id'] as num?)?.toInt() ?? 0,
+          path: path,
+          sizeBytes: (file['length'] as num?)?.toInt(),
+        ),
+];
+
 class TorrentStatus {
   final String title;
   final String status; // "Downloading", "Seeding", etc.

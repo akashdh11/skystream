@@ -6,10 +6,16 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml.bak" />
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml.bak" />
+        <exclude domain="database" path="exoplayer_internal.db" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml.bak" />
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml.bak" />
+        <exclude domain="database" path="exoplayer_internal.db" />
     </device-transfer>
 </data-extraction-rules>

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_curl: go on when nobody says whether a certificate was
+ revoked
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+With Schannel, the TLS of Windows, curl has every certificate looked up at its
+issuer. It fails when the certificate was revoked, but also when the issuer
+does not answer, or when the certificate does not say whom to ask:
+CRYPT_E_NO_REVOCATION_CHECK, CRYPT_E_REVOCATION_OFFLINE. A film then does not
+play that every browser on the same computer opens.
+
+Now only a certificate that was revoked is refused, beside one whose issuer,
+name or dates are wrong.
+---
+ stream/stream_curl.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index d1a9370..ac35f76 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -982,8 +982,11 @@ static bool setup_curl(struct priv *p)
+     if (p->net_opts->http_proxy && p->net_opts->http_proxy[0])
+         SETOPT(CURLOPT_PROXY, p->net_opts->http_proxy);
+ 
++    /* Changed for SkyStream, 2026-12-22: CURLSSLOPT_REVOKE_BEST_EFFORT is new.
++     * With the TLS of Windows curl asks each certificate's issuer whether it
++     * was revoked. Without the flag it also fails when it can't be told. */
+     if (info->features & CURL_VERSION_SSL)
+-        SETOPT(CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
++        SETOPT(CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_NATIVE_CA | CURLSSLOPT_REVOKE_BEST_EFFORT));
+     SETOPT(CURLOPT_SSL_VERIFYPEER, p->net_opts->tls_verify ? 1L : 0L);
+     SETOPT(CURLOPT_SSL_VERIFYHOST, p->net_opts->tls_verify ? 2L : 0L);
+     if (p->net_opts->tls_ca_file) {

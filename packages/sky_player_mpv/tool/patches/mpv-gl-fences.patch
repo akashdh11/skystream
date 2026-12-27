@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] gpu-next: don't leak a fence for every frame with OpenGL
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+With max_swapchain_depth libplacebo makes a GLsync at each submitted frame and
+deletes it in pl_swapchain_swap_buffers(). For OpenGL flip_page() swaps by
+mpv's own swapchain instead, so they pile up until the window goes. Mesa's
+virgl holds an open file for each: after about a thousand frames, less than a
+minute, the program has none left and dies. Other drivers lose memory.
+
+Nobody waited for these fences before either, so nothing else changes. mpv and
+libplacebo have mended it since, in another way.
+---
+ video/out/gpu_next/context.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/video/out/gpu_next/context.c b/video/out/gpu_next/context.c
+index 369921c..c07439a 100644
+--- a/video/out/gpu_next/context.c
++++ b/video/out/gpu_next/context.c
+@@ -159,8 +159,11 @@
+ 
+         mppl_log_set_probing(ctx->pllog, false);
+ 
++        /* Changed for SkyStream, 2026-12-22: no max_swapchain_depth. With one
++         * libplacebo keeps a fence for every frame until its own
++         * swap_buffers(), which flip_page() doesn't call for OpenGL. Nothing
++         * else frees them, and some drivers hold an open file for each. */
+         ctx->swapchain = pl_opengl_create_swapchain(opengl, pl_opengl_swapchain_params(
+-            .max_swapchain_depth = vo->opts->swapchain_depth,
+             .framebuffer.flipped = gl->flipped,
+         ));
+         if (!ctx->swapchain)

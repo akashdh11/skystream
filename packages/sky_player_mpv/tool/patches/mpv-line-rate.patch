@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] stream_curl: measure what the line carries
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of mpv-parts.patch.
+
+raw-input-rate counts what is read in a second, and with a small buffer a film is
+loaded for a part of each second only. So nobody could tell a line that has become
+faster from one that is just fast enough. demuxer-cache-state has two keys more now:
+"line-rate", the bytes per second while something came, and "num-line-rates", how
+often that was measured. Neither the wait for an answer counts nor a pause because
+the buffer is full.
+
+Its tests: 'goes up, too, over a line that has become faster' in
+test/engine/real_first_film_test.dart, on a real mpv.
+---
+ player/command.c     |  8 ++++++++
+ stream/stream_curl.c | 42 ++++++++++++++++++++++++++++++++++++++++++
+ stream/stream_curl.h |  5 +++++
+ 3 files changed, 55 insertions(+)
+
+diff --git a/player/command.c b/player/command.c
+index ede211a..88d6c37 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -1655,6 +1655,14 @@ static int mp_property_demuxer_cache_state(void *ctx, struct m_property *prop,
+         node_map_add_int64(r, "file-cache-bytes", s.file_cache_bytes);
+     if (s.bytes_per_second > 0)
+         node_map_add_int64(r, "raw-input-rate", s.bytes_per_second);
++#if HAVE_LIBCURL
++    int num_rates;
++    int64_t line_rate = mp_curl_line_rate(mpctx->global, &num_rates);
++    if (num_rates) {
++        node_map_add_int64(r, "line-rate", line_rate);
++        node_map_add_int64(r, "num-line-rates", num_rates);
++    }
++#endif
+     if (s.seeking != MP_NOPTS_VALUE)
+         node_map_add_double(r, "debug-seeking", s.seeking);
+     node_map_add_int64(r, "debug-low-level-seeks", s.low_level_seeks);
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 22eb51c..f055b3e 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -203,6 +203,12 @@ struct curl_ctx {
+     bool refuses_all;          // one that had come was refused, too, when asked for
+     bool left_out;             // the last segment got no time, the next gets more
+ 
++    // How fast servers send, see measure().
++    int64_t flow_ns, flow_at;  // the time in which something came, and its end
++    int64_t flow_bytes;
++    _Atomic int64_t line_rate; // bytes per second
++    atomic_int num_rates;
++
+     // Set when libcurl cannot be used anymore.
+     const char *error;
+     atomic_bool failed;
+@@ -270,6 +276,8 @@ struct priv {
+     int64_t last_doubt;        // time of the last one
+     bool only_this;            // it was answered, but not with what is missing
+     int64_t last_news;         // when this request began or last got something
++    int64_t piece_at;          // when it last got a piece of the file, or 0
++    bool was_full;             // it had to wait for room since it began
+     bool came;                 // the last request got some of the file
+ 
+     // Probe state. Set on the curl thread read by curl_open after.
+@@ -890,6 +898,28 @@ static void ring_write(void *ctx, const char *data, size_t len)
+     p->count += len;
+ }
+ 
++// What the line carries, from the time in which files really come: neither the wait
++// for an answer counts nor the time in which nobody asks for more. What comes behind
++// a pause tells nothing, as the system has taken in some of it meanwhile.
++static void measure(struct priv *p, int64_t now, size_t bytes)
++{
++    struct curl_ctx *ctx = p->ctx;
++    int64_t since = p->piece_at;
++    p->piece_at = now;
++    if (!since || p->was_full)
++        return;
++    // Two that come at the same time share the line.
++    ctx->flow_ns += now - MPMAX(since, ctx->flow_at);
++    ctx->flow_at = now;
++    ctx->flow_bytes += bytes;
++    if (ctx->flow_ns < MP_TIME_MS_TO_NS(250))
++        return;
++    atomic_store(&ctx->line_rate,
++                 (int64_t)(ctx->flow_bytes / MP_TIME_NS_TO_S(ctx->flow_ns)));
++    atomic_fetch_add(&ctx->num_rates, 1);
++    ctx->flow_ns = ctx->flow_bytes = 0;
++}
++
+ // Called per chunk of body data.
+ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdata)
+ {
+@@ -928,6 +958,7 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+     if (p->buffer_size - p->count < bytes) {
+         // No room in the buffer. Pause the transfer and wait for the consumer.
+         p->paused = true;
++        p->was_full = true;
+         MP_TRACE(p, "pausing curl transfer, buffer full (%zu bytes)\n", p->count);
+         mp_mutex_unlock(&p->mtx);
+         return CURL_WRITEFUNC_PAUSE;
+@@ -941,6 +972,7 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+     mp_cond_broadcast(&p->cond);
+     mp_mutex_unlock(&p->mtx);
+ 
++    measure(p, now, bytes);
+     return bytes;
+ }
+ 
+@@ -1860,6 +1892,9 @@ static void start_request(struct priv *p)
+         return;
+     }
+ 
++    p->piece_at = 0;
++    p->was_full = false;
++
+     uint64_t start = p->request_start;
+ 
+     bool ranged = !p->probed || p->seekable;
+@@ -2376,6 +2411,13 @@ bool mp_curl_cant_rest(struct mpv_global *global)
+     return atomic_load(&global->curl->cant_rest);
+ }
+ 
++int64_t mp_curl_line_rate(struct mpv_global *global, int *num)
++{
++    struct curl_ctx *ctx = global->curl;
++    *num = ctx ? atomic_load(&ctx->num_rates) : 0;
++    return *num ? atomic_load(&ctx->line_rate) : 0;
++}
++
+ // stream_curl implementation
+ 
+ // Sleep until the curl thread has changed something. Caller must hold p->mtx.
+diff --git a/stream/stream_curl.h b/stream/stream_curl.h
+index b4024ca..b56e024 100644
+--- a/stream/stream_curl.h
++++ b/stream/stream_curl.h
+@@ -48,6 +48,11 @@ void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how);
+ // on from its middle on another one, and has more to come than there is room for.
+ bool mp_curl_cant_rest(struct mpv_global *global);
+ 
++// How many bytes per second the line has brought lately, while something came. *num
++// says how often that has been measured, at most four times per second of loading.
++// 0 if there was not enough for it.
++int64_t mp_curl_line_rate(struct mpv_global *global, int *num);
++
+ // Open `url` via mpv's libcurl backend and wrap it as a fresh AVIOContext.
+ // On success returns 0, fills *pb_out with the new context, and sets *data to
+ // an opaque handle that must later be passed to mp_curl_avio_close() to

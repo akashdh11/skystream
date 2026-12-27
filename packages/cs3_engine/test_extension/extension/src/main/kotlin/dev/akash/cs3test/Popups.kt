@@ -19,7 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 object Popups {
     private val main = Handler(Looper.getMainLooper())
 
-    /** A support pop-up, from the home page, as StreamPlay's and HDrezka's: its first button thanks in place. */
+    /** A support pop-up, from the home page, as StreamReed's and HDrowan's: its first button thanks in place. */
     fun support() {
         val activity = CommonActivity.activity ?: return
         main.post {
@@ -46,7 +46,7 @@ object Popups {
         }
     }
 
-    /** Its own bot check, with a page in it, from search, as AnimePahe's: the call waits until it closes, 20 s at most. */
+    /** Its own bot check, with a page in it, from search, as AnimeCove's: the call waits until it closes, 20 s at most. */
     suspend fun check() {
         val activity = CommonActivity.activity ?: return
         val closed = CompletableDeferred<Unit>()

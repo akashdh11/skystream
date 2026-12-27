@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] sub: a margin of its own at the right
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0.
+
+The player's side panel stands over the right part of the film. With one margin
+for both sides the lines of a text file could only keep clear of it in a narrow
+strip in the middle of the window. With --sub-margin-right they have all that is
+left of the panel. Its default is what --sub-margin-x says, as before.
+
+Its test: test/engine/real_margin_test.dart, on a real mpv.
+---
+ DOCS/man/options.rst | 4 ++++
+ sub/ass_mp.c         | 3 ++-
+ sub/osd.c            | 3 +++
+ sub/osd.h            | 1 +
+ 4 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
+index dddff27..99415b9 100644
+--- a/DOCS/man/options.rst
++++ b/DOCS/man/options.rst
+@@ -3201,6 +3201,10 @@ Subtitles
+ 
+     Default: 19
+ 
++``--sub-margin-right=<auto|size>``
++    Right screen margin for the subs, if it is to be another than the left one:
++    ``auto`` (default) takes ``--sub-margin-x`` for both. (Added for SkyStream.)
++
+ ``--sub-margin-y=<size>``
+     Top and bottom screen margin for the subs in scaled pixels (see
+     ``--sub-font-size`` for details).
+diff --git a/sub/ass_mp.c b/sub/ass_mp.c
+index b8e9e5a..f0e0997 100644
+--- a/sub/ass_mp.c
++++ b/sub/ass_mp.c
+@@ -63,7 +63,8 @@ void mp_ass_set_style(ASS_Style *style, double res_y,
+     style->Shadow = opts->shadow_offset * scale;
+     style->Spacing = opts->spacing * scale;
+     style->MarginL = opts->margin_x * scale;
+-    style->MarginR = style->MarginL;
++    // Added for SkyStream, 2026-12-26: something may stand at the right alone.
++    style->MarginR = opts->margin_right < 0 ? style->MarginL : opts->margin_right * scale;
+     style->MarginV = (opts->margin_y + opts->margin_y_offset) * scale;
+     style->ScaleX = 1.;
+     style->ScaleY = 1.;
+diff --git a/sub/osd.c b/sub/osd.c
+index 0a073bd..4c60400 100644
+--- a/sub/osd.c
++++ b/sub/osd.c
+@@ -59,6 +59,7 @@ static const m_option_t style_opts[] = {
+     {"shadow-offset", OPT_FLOAT(shadow_offset)},
+     {"spacing", OPT_FLOAT(spacing), M_RANGE(-10, 10)},
+     {"margin-x", OPT_INT(margin_x), M_RANGE(0, INT_MAX)},
++    {"margin-right", OPT_CHOICE(margin_right, {"auto", -1}), M_RANGE(0, INT_MAX)},
+     {"margin-y", OPT_INT(margin_y), M_RANGE(0, INT_MAX)},
+     {"margin-y-offset", OPT_INT(margin_y_offset)},
+     {"align-x", OPT_CHOICE(align_x,
+@@ -90,6 +91,7 @@ const struct m_sub_options osd_style_conf = {
+         .outline_size = 1.65,
+         .shadow_offset = 0,
+         .margin_x = 16,
++        .margin_right = -1,
+         .margin_y = 16,
+         .align_x = -1,
+         .align_y = -1,
+@@ -110,6 +112,7 @@ const struct m_sub_options sub_style_conf = {
+         .outline_size = 1.65,
+         .shadow_offset = 0,
+         .margin_x = 19,
++        .margin_right = -1,
+         .margin_y = 34,
+         .align_x = 0,
+         .align_y = 1,
+diff --git a/sub/osd.h b/sub/osd.h
+index b62836e..33b559f 100644
+--- a/sub/osd.h
++++ b/sub/osd.h
+@@ -165,6 +165,7 @@ struct osd_style_opts {
+     float shadow_offset;
+     float spacing;
+     int margin_x;
++    int margin_right;
+     int margin_y;
+     int margin_y_offset;
+     int align_x;

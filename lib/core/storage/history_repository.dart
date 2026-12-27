@@ -1,5 +1,7 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
-import '../domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_data/sky_data.dart' show ChosenTracks;
+
 import 'storage_service.dart';
 
 part 'history_repository.g.dart';
@@ -84,6 +86,7 @@ class HistoryRepository {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {
     await _storageService.saveProgress(
       item,
@@ -95,76 +98,65 @@ class HistoryRepository {
       episode: episode,
       episodeTitle: episodeTitle,
       episodePosterUrl: episodePosterUrl,
+      moves: moves,
     );
   }
 
-  Future<void> removeFromHistory(String url) async {
-    await _storageService.removeFromHistory(url);
+  /// Ends the title at [url]. With [startsOver] its place isn't one to go on
+  /// from.
+  Future<void> removeFromHistory(String url, {bool startsOver = false}) async {
+    await _storageService.removeFromHistory(url, startsOver: startsOver);
   }
 
-  Future<void> updateHistoryItemTimestampAndPosition(
-    HistoryItem item,
-    int timestamp,
-    int position,
-  ) async {
-    await _storageService.updateHistoryItemTimestampAndPosition(
-      item.item.url,
-      item.lastEpisodeUrl,
-      timestamp,
-      position,
-    );
-  }
+  /// Keeps what a person chose of the tracks of the title at [url] with its row,
+  /// where it has one.
+  Future<void> keepTracks(String url, ChosenTracks tracks) =>
+      _storageService.keepTracks(url, tracks);
 
-  Future<void> clearAllHistory() async {
-    await _storageService.clearAllHistory();
-  }
+  /// What a person chose of the tracks of the title at [url], on this device or
+  /// another one of theirs. Null where they chose nothing.
+  ChosenTracks? tracksOf(String url) => _storageService.tracksOf(url);
 
   List<HistoryItem> getWatchHistory() {
     final rawItems = _storageService.getWatchHistory();
     return rawItems.map((map) => HistoryItem.fromMap(map)).toList();
   }
 
-  int getPosition(String url) {
-    return _storageService.getPosition(url);
-  }
+  /// Where this device left [item], and when it stored that: the title's own
+  /// row or, given an [episode], what [placeOfEpisode] finds. Null when there
+  /// is no row. What is finished has its place too.
+  ///
+  /// Ask for a film without an episode, also when its provider lists it as one:
+  /// the title's row is the film's.
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => episode == null
+      ? _storageService.getPlace(item.url)
+      : placeOfEpisode(item.url, episode);
 
-  int getEpisodePosition(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) {
-    return _storageService.getEpisodePosition(
-      url,
-      mainUrl: mainUrl,
-      season: season,
-      episode: episode,
-    );
-  }
+  /// Where this device left [episode] of the title at [mainUrl], and when: the
+  /// episode's own row, else the title's when it was saved on this very
+  /// episode. Null when there is neither.
+  ///
+  /// The own row is found by the episode's address. Some addresses are new on
+  /// every visit, so the title's row is then known by its season and number.
+  /// But a number that is only a place in a list is another episode's once the
+  /// list has grown ([Episode.hasNumber]), and finds nothing.
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOfEpisode(
+    String mainUrl,
+    Episode episode,
+  ) => _storageService.getEpisodePlace(
+    episode.url,
+    mainUrl: mainUrl,
+    season: episode.hasNumber ? episode.season : null,
+    episode: episode.hasNumber ? episode.episode : null,
+  );
 
-  int getDuration(String url) {
-    return _storageService.getDuration(url);
-  }
-
-  int getEpisodeDuration(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) {
-    return _storageService.getEpisodeDuration(
-      url,
-      mainUrl: mainUrl,
-      season: season,
-      episode: episode,
-    );
-  }
+  /// Whether the film at [url] has been ended ([StorageService.isEnded]).
+  bool isEnded(String url) => _storageService.isEnded(url);
 
   String? getLastStreamUrl(String url) {
     return _storageService.getLastStreamUrl(url);
-  }
-
-  String? getLastEpisodeUrl(String url) {
-    return _storageService.getLastEpisodeUrl(url);
   }
 }

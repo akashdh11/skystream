@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 	"server/log"
@@ -27,7 +28,8 @@ func Migrate() {
 		return
 	}
 
-	db, err := bolt.Open(filepath.Join(Path, "torrserver.db"), 0o666, nil)
+	// A database another process holds must not hold the server's start.
+	db, err := bolt.Open(filepath.Join(Path, "torrserver.db"), 0o666, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		return
 	}

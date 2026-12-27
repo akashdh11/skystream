@@ -1,22 +1,13 @@
-/// Compile-time switches for diagnosing player rendering on a real machine.
+/// A compile-time switch for diagnosing player rendering on a real machine.
 ///
-/// All three are `--dart-define` flags, so a build carries none of them unless
-/// asked, and none of them can be reached from settings.
-///
-///   flutter run --dart-define=PLAYER_PLATFORM_VIEW=true
-///       Renders video through the platform view - AppKitView / UiKitView /
-///       AndroidView - instead of a Flutter texture. The escape hatch for an
-///       A/B if a texture path ever looks wrong on a device.
+/// It is a `--dart-define` flag, so a build doesn't carry it unless asked, and it
+/// can't be reached from settings. The app has another, `PLAYER_REPAINT_RAINBOW`
+/// (`bootstrap.dart`).
 ///
 ///   flutter run -d macos --dart-define=PLAYER_DEBUG_COLORS=true
-///       Paints the surface below the video magenta and the player widget's
-///       own backdrop lime. A flash of either colour is Flutter letting
-///       something underneath through; a flash that stays black is the VLC
-///       view itself going blank, a different bug in a different layer.
-///
-///   flutter run -d macos --dart-define=PLAYER_REPAINT_RAINBOW=true
-///       Flutter's repaint rainbow: every repainted region cycles colour, so
-///       it shows how much of the overlay repaints on a pointer move.
+///       Paints the surface below the video magenta. A flash of it is Flutter
+///       letting something underneath through; a flash that stays black is the
+///       video's view itself going blank, a different bug in a different layer.
 ///
 /// [PlayerDiagnostics] below holds a second family, read from environment
 /// variables at run time so one build can be run both ways.
@@ -24,44 +15,17 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter/material.dart';
-import 'package:vlc_player/vlc_player.dart';
+import 'package:material_ui/material_ui.dart';
 
-const bool kPlayerDebugPlatformView = bool.fromEnvironment(
-  'PLAYER_PLATFORM_VIEW',
-);
 const bool kPlayerDebugColors = bool.fromEnvironment('PLAYER_DEBUG_COLORS');
-const bool kPlayerRepaintRainbow = bool.fromEnvironment(
-  'PLAYER_REPAINT_RAINBOW',
-);
-
-VlcDarwinRenderer get playerDarwinRenderer => kPlayerDebugPlatformView
-    ? VlcDarwinRenderer.platformView
-    : VlcPlayerConfig.defaultDarwinRenderer;
-
-VlcAndroidRenderer get playerAndroidRenderer => kPlayerDebugPlatformView
-    ? VlcAndroidRenderer.platformView
-    : VlcPlayerConfig.defaultAndroidRenderer;
 
 Color get playerScaffoldColor =>
     kPlayerDebugColors ? const Color(0xFFFF00FF) : Colors.black;
-
-Color get playerBackdropColor =>
-    kPlayerDebugColors ? const Color(0xFF00FF00) : Colors.black;
 
 /// Run-time diagnostic switches, read from the process environment.
 ///
 /// Every switch here is off unless its variable is set, so a normal launch
 /// behaves exactly as it did.
-///
-///   SKYSTREAM_VLC_VERBOSE=1
-///       Raises libVLC from `--quiet` to `--verbose=2`. libVLC writes its own
-///       log to stderr, so this turns a silent run into a transcript of demux,
-///       decoder and video-output negotiation. VLCKit (iOS, macOS) drops that
-///       log unless a logger is set, so there the plugin sets one: the console,
-///       and on iOS also `vlc-verbose.log` in the app's caches. A phone's or a
-///       tablet's app gets no environment from whoever starts it, so this one is
-///       also a build define: `--dart-define=SKYSTREAM_VLC_VERBOSE=true`.
 ///
 ///   SKYSTREAM_NO_VIDEO=1
 ///       Keeps the whole engine - creation, media, audio, controls, position -
@@ -74,15 +38,6 @@ Color get playerBackdropColor =>
 ///       A bisector, not a feature: playback that survives with this set and
 ///       dies without it puts the fault in the texture/compositor path rather
 ///       than in demux or decode.
-///
-///   SKYSTREAM_LIVE_DELAY_MS=6000
-///       How far behind the live edge live HLS and DASH start, in
-///       milliseconds, instead of the shipped `kLiveDelayMs`: for measuring
-///       it (spec 1.9), and for trying a live stream that stalls at the
-///       shipped value. Also a build define, for phones and tablets, whose
-///       apps get no environment:
-///       `--dart-define=SKYSTREAM_LIVE_DELAY_MS=6000`. Anything but a
-///       positive whole number is ignored.
 abstract final class PlayerDiagnostics {
   /// The environment the switches are read from.
   ///
@@ -100,20 +55,5 @@ abstract final class PlayerDiagnostics {
         _ => false,
       };
 
-  /// Whether libVLC should log at `--verbose=2` instead of `--quiet`.
-  static bool get verboseVlcLog =>
-      _isOn('SKYSTREAM_VLC_VERBOSE') ||
-      const bool.fromEnvironment('SKYSTREAM_VLC_VERBOSE');
-
   static bool get suppressVideoSurface => _isOn('SKYSTREAM_NO_VIDEO');
-
-  /// The live delay to ask libVLC for instead of the shipped one, in
-  /// milliseconds; null unless `SKYSTREAM_LIVE_DELAY_MS` is a positive whole
-  /// number.
-  static int? get liveDelayMs {
-    final ms =
-        int.tryParse(environment['SKYSTREAM_LIVE_DELAY_MS']?.trim() ?? '') ??
-        const int.fromEnvironment('SKYSTREAM_LIVE_DELAY_MS');
-    return ms > 0 ? ms : null;
-  }
 }

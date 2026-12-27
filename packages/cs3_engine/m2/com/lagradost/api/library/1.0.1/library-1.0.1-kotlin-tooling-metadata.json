@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.1.0",
   "buildSystem": "Gradle",
-  "buildSystemVersion": "9.4.1",
+  "buildSystemVersion": "9.9.3",
   "buildPlugin": "org.jetbrains.kotlin.gradle.plugin.KotlinMultiplatformPluginWrapper",
   "buildPluginVersion": "2.4.0",
   "projectSettings": {

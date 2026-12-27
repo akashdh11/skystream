@@ -13,10 +13,10 @@
 ///   * `screen_brightness` was added for the mobile player's touch rail. It
 ///     silently bought a Windows plugin that drives DDC/CI — I²C over the
 ///     display cable — at its registrar and again on `WM_CLOSE`, for a feature
-///     `vlc_player_controls.dart` returns early from on desktop. Users reported
+///     the player's controls left out on desktop anyway. Users reported
 ///     SkyStream resetting their monitor's brightness. It is gone now, with
-///     `flutter_volume_controller`: the player's own plugin, `vlc_player`,
-///     does both on Android and iOS and registers nothing new anywhere.
+///     `flutter_volume_controller`: the app's own plugin, `device_levels`,
+///     does both on Android and iOS and is registered nowhere else.
 ///   * `flutter_inappwebview` was added for the Cloudflare bypass. It silently
 ///     bought a Windows plugin whose constructor builds a WinRT dispatcher
 ///     queue, a Graphics.Capture probe, a hardware D3D11 device and a
@@ -67,10 +67,18 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     // extension, loads on the first CloudStream call, never at registration.
     'cs3_engine',
     'device_info_plus',
-    'dynamic_color',
-    'flutter_displaymode',
+    // The player's brightness and system volume. `onAttachedToEngine` sets up
+    // a method channel and an event channel; the volume's worker thread starts
+    // on the first volume call, the broadcast receiver while the player
+    // listens, and the Activity's `volumeControlStream` is pointed at media
+    // only while the player says it is on screen.
+    'device_levels',
     'flutter_js_ng',
     'flutter_secure_storage',
+    // Read before adding, per this file's rule. Registration makes the
+    // method channel and does no Go work: libgojni.so loads with the
+    // TorrServer class on the first start (the first torrent). The Go
+    // packages' inits only set variables.
     'flutter_torrent_server',
     'integration_test',
     'jni',
@@ -80,15 +88,13 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     'permission_handler_android',
     'share_plus',
     'shared_preferences_android',
+    // Read before adding, per this file's rule. `onAttachedToEngine` sets up
+    // the player's two message channels and a platform view factory, and
+    // listens for a hot restart. Media3, its threads, the network stack and
+    // the disk cache come with the first player.
+    'sky_player_android',
     'sqflite_android',
     'url_launcher_android',
-    // Also the player's brightness and system volume. `onAttachedToEngine`
-    // sets up a method channel, an event channel and a platform view factory;
-    // the volume's worker thread starts on the first volume call, the
-    // broadcast receiver while the player listens, and the Activity's
-    // `volumeControlStream` is pointed at media only while the player says it
-    // is on screen.
-    'vlc_player',
     'wakelock_plus',
   },
   'ios': {
@@ -105,9 +111,16 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     // start on the first CloudStream call, never at registration.
     'cs3_engine',
     'device_info_plus',
+    // See the Android note. The off-screen `MPVolumeView` is built on the
+    // first volume call, and no audio session is touched before one.
+    'device_levels',
     'file_picker_darwin',
     'flutter_js_ng',
     'flutter_secure_storage_darwin',
+    // Read before adding, per this file's rule. Registration makes the
+    // method channel and does no Go work: TorrServer starts on the first
+    // torrent. The Go runtime is linked in and starts with the app (gomobile's
+    // static library); the Go packages' inits only set variables.
     'flutter_torrent_server',
     'integration_test',
     'open_file_ios',
@@ -115,11 +128,14 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     'permission_handler_apple',
     'share_plus',
     'shared_preferences_foundation',
+    // Read before adding, per this file's rule. `register` sets up the
+    // player's two message channels and a platform view factory, listens to the
+    // app coming and going and to what the system says of the sound, and asks
+    // off the main thread whether the screen shows HDR. It activates no audio
+    // session. AetherEngine, mpv and AVPlayer come with the first player.
+    'sky_player_darwin',
     'sqflite_darwin',
     'url_launcher_ios',
-    // See the Android note. The off-screen `MPVolumeView` is built on the
-    // first volume call, and no audio session is touched at all.
-    'vlc_player',
     'wakelock_plus',
   },
   'macos': {
@@ -131,7 +147,6 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     'challenge_browser',
     'connectivity_plus',
     'device_info_plus',
-    'dynamic_color',
     'file_picker_darwin',
     'flutter_js_ng',
     'flutter_secure_storage_darwin',
@@ -140,9 +155,10 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     'screen_retriever_macos',
     'share_plus',
     'shared_preferences_foundation',
+    // See the iOS note. Here it only asks and listens for the screens' HDR.
+    'sky_player_darwin',
     'sqflite_darwin',
     'url_launcher_macos',
-    'vlc_player',
     'wakelock_plus',
     'window_manager',
   },
@@ -152,14 +168,18 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     // a page is created for a bot check. It needs libwebkit2gtk-4.1 to build
     // (CI installs it) and the runner's GtkOverlay around Flutter's view.
     'challenge_browser',
-    'dynamic_color',
     'flutter_js_ng',
     'flutter_secure_storage_linux',
     'jni',
     'open_file_linux',
     'screen_retriever_linux',
+    // Read before adding, per this file's rule. No native code of its own is
+    // registered: its build puts libmpv beside the program, and Flutter calls
+    // `SkyPlayerMpv.registerWith` in Dart, which names the engine to the port
+    // and reads the session's variables. libmpv, its threads and its window
+    // come with the first player.
+    'sky_player_mpv',
     'url_launcher_linux',
-    'vlc_player',
     'window_manager',
   },
   'windows': {
@@ -170,7 +190,6 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     // stays after it; Windows creates no WebView2 environment until then.
     'challenge_browser',
     'connectivity_plus',
-    'dynamic_color',
     'flutter_js_ng',
     'flutter_secure_storage_windows',
     'jni',
@@ -180,8 +199,9 @@ const Map<String, Set<String>> _expected = <String, Set<String>>{
     'permission_handler_windows',
     'screen_retriever_windows',
     'share_plus',
+    // See the Linux note.
+    'sky_player_mpv',
     'url_launcher_windows',
-    'vlc_player',
     'window_manager',
   },
 };

@@ -1,0 +1,11 @@
+{
+ "what": "the server went away at two fifths and never came back",
+ "tasks": {
+  "2636924495": "film, server gone"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/2636924495": "{\"url\":\"http://10.0.2.2:18481/slow/sample-offline.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":0,\"creationTime\":1798211091184,\"taskId\":\"2636924495\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-offline\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":4,\"progress\":-1.0,\"expectedFileSize\":-1,\"exception\":{\"type\":\"TaskConnectionException\",\"description\":\"java.net.ConnectException: Failed to connect to /10.0.2.2:18481\"}}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{}</string>\n</map>\n"
+ },
+ "disk": {}
+}

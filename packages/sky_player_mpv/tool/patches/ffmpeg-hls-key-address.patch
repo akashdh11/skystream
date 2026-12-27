@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Thu, 29 Oct 2026 01:49:16 +0100
+Subject: [PATCH] avformat/hls: don't free an init section that is still listed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+new_init_section() adds the section to the list of the playlist, which
+frees it on close, so freeing it when its key could not be set freed it
+twice.
+
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 as it is: FFmpeg's commit
+43e82f6e3, made after n9.1.
+---
+ libavformat/hls.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index ae8a7bf..ce9ab1e 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1131,13 +1131,11 @@ static int parse_playlist(HLSContext *c, const char *url,
+             if (key_type != KEY_NONE) {
+                 ff_make_absolute_url(tmp_str, sizeof(tmp_str), url, key);
+                 if (!tmp_str[0]) {
+-                    av_free(cur_init_section);
+                     ret = AVERROR_INVALIDDATA;
+                     goto fail;
+                 }
+                 cur_init_section->key = av_strdup(tmp_str);
+                 if (!cur_init_section->key) {
+-                    av_free(cur_init_section);
+                     ret = AVERROR(ENOMEM);
+                     goto fail;
+                 }

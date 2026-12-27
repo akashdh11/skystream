@@ -1,0 +1,2 @@
+memory.search60_pss_peak_mb
+memory.search60_repeat_growth_mb

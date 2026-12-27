@@ -29,11 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 ///     only appear inside a member named `dispose()`. An identifier is
 ///     "known" when it is the target of a creation in rule 1, is declared
 ///     with an explicit `TextEditingController` type, or is the loop variable
-///     of a `for (... in known)` / `for (... in known.values)`. One shape is
-///     exempt: a method that disposes controllers and then, later in the same
-///     body, calls `.clear()` and creates new ones is rebuilding a controller
-///     map in place (plugin_settings_screen `_load()`), not tying a lifetime
-///     to a dialog.
+///     of a `for (... in known)` / `for (... in known.values)`.
 ///  4. A `ScrollController(` or `FocusNode(` declared as a local (a
 ///     declaration keyword or type, inside a member body) must not be
 ///     referenced inside the argument list of a `showDialog` or
@@ -44,12 +40,10 @@ import 'package:flutter_test/flutter_test.dart';
 /// non-constructor expression (`final c = widget.controller`); controllers
 /// reached through a collection other than a `.values` loop; a fallback
 /// controller swapped in `didUpdateWidget` (rule 3 will flag it - give the
-/// widget a State-owned field instead); the rule 3 exemption is satisfied by
-/// any body that clears a collection and creates a controller, so a
-/// `showDialog` in such a body goes unchecked; a ScrollController or
-/// FocusNode created in a top-level helper and passed into a dialog through a
-/// parameter rather than a closure; and `showGeneralDialog` or other
-/// route-opening helpers not named in rule 4.
+/// widget a State-owned field instead); a ScrollController or FocusNode
+/// created in a top-level helper and passed into a dialog through a parameter
+/// rather than a closure; and `showGeneralDialog` or other route-opening
+/// helpers not named in rule 4.
 void main() {
   test('dialog-lifetime controllers in lib/ are owned by a State', () {
     final Directory lib = Directory('lib');
@@ -85,9 +79,8 @@ void main() {
       isEmpty,
       reason:
           'Controllers that outlive a function must be owned by a State (a '
-          'private field, disposed in dispose()). For a one-off prompt use '
-          'lib/shared/widgets/text_input_dialog.dart or give the dialog its '
-          'own StatefulWidget.\n\n${offenders.join('\n')}',
+          'private field, disposed in dispose()). For a one-off prompt, give '
+          'the dialog its own StatefulWidget.\n\n${offenders.join('\n')}',
     );
   });
 }
@@ -280,7 +273,6 @@ class _Scan {
 
       final int open = member[i];
       if (open != -1 && _disposeMember.hasMatch(_memberHeader(open))) continue;
-      if (open != -1 && _rebuildsInPlace(i, _memberEnd(open))) continue;
 
       yield _Finding(
         i,
@@ -288,17 +280,6 @@ class _Scan {
         'may still be mounted',
       );
     }
-  }
-
-  bool _rebuildsInPlace(int from, int to) {
-    bool cleared = false;
-    bool recreated = false;
-    for (int k = from + 1; k <= to; k++) {
-      if (_isComment(k)) continue;
-      cleared |= lines[k].contains('.clear()');
-      recreated |= _textEditingControllerCtor.hasMatch(lines[k]);
-    }
-    return cleared && recreated;
   }
 
   Iterable<_Finding> localsHandedToDialogs() sync* {

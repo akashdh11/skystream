@@ -1,0 +1,1051 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] demux: play the old quality until the new one is there
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of the seek that reads on.
+
+Another quality of the same stream was read again from where the film plays. The
+picture and the sound stood until it was there: 0.3 to 0.8 s with a server that
+answers after 0.2 s, 1.7 to 2.6 s with one that needs a second.
+
+With --track-change-ahead=<seconds> a change of the picture (or the sound) to
+another track of the same demuxer keeps the decoder and the outputs. The demuxer
+reads the new track from so many seconds ahead of the reader on, and twice what a
+seek takes. Until then the reader gets the packets of the old one out of its queue,
+as if they were the new one's. It goes over at a key frame of the new one, once some
+seconds are loaded behind that, or at the end of the old one. The packets say whose
+they are, as those of a timeline do, so the decoder is changed there and the old
+picture is cut off at the frame.
+
+A seek meanwhile finds what is held of either. Another change begins at the one that
+plays, also one back to that. If the line dies, the old one plays up to its end. A segment that
+has sent nothing for a second gives way at once, for a seek as well: a server that has
+fallen silent held the change up for as long as curl waits for it. The
+old one's rest is dropped only as far as the two don't fit into the cache. If it
+can't be done (another file, no seekable cache, played backwards), the tracks are
+switched as before. The default is 0, which changes nothing.
+
+"changes-ahead" in demuxer-cache-state counts them, so that a client can tell.
+
+test/engine/real_quality_test.dart has it on a real mpv.
+---
+ demux/demux.c               | 474 ++++++++++++++++++++++++++++++++++--
+ demux/demux.h               |   3 +
+ filters/f_decoder_wrapper.c |  37 ++-
+ filters/f_decoder_wrapper.h |   4 +
+ filters/f_demux_in.c        |  10 +
+ filters/f_demux_in.h        |   3 +
+ options/options.c           |   2 +
+ options/options.h           |   1 +
+ player/command.c            |   2 +
+ player/loadfile.c           |  39 +++
+ stream/stream_curl.c        |  12 +-
+ 11 files changed, 556 insertions(+), 31 deletions(-)
+
+diff --git a/demux/demux.c b/demux/demux.c
+index 585ced1..693cd8a 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -262,6 +262,8 @@ struct demux_internal {
+     int reading_on_flags;
+     int64_t reading_on_until;   // then it is done as any other
+     bool seek_only;             // in queue_seek(): that was in vain
++    bool changing;              // the seek is one of demuxer_change_ahead()
++    int changes;                // how often it changed from one track to another
+     int64_t read_since;         // when the read that runs now began, or 0
+     atomic_bool read_is_vain;   // it ends at once, see stream.read_is_vain
+     double read_secs;           // time spent in reads lately,
+@@ -451,6 +453,13 @@ struct demux_stream {
+                             // demuxer's EOF (non-eager stream or queue
+                             // overflow), more packets may follow
+     bool need_wakeup;       // call wakeup_cb on next reader_head state change
++    /* Changed for SkyStream, 2026-12-28: see demuxer_change_ahead(). */
++    struct demux_stream *before; // its packets come first, up to a key frame here
++    double given_dts;       // of a stream that is before another one: the dts of
++    double given_end;       // its last packet, and up to where it was given out
++    bool changed;           // packets tell the decoder whose they are
++    double start_at;        // and that what is earlier isn't to be shown
++    bool comes_again;       // subtitles: some are here already, in no order
+     double force_read_until;// eager=false streams (subs): force read-ahead
+ 
+     // For demux_internal.dumper. Currently, this is used only temporarily
+@@ -508,6 +517,10 @@ static struct demux_packet *find_seek_target(struct demux_queue *queue,
+                                              double pts, int flags);
+ static void prune_old_packets(struct demux_internal *in);
+ static double get_loaded_end(struct demux_internal *in);
++static void end_change(struct demux_stream *ds, bool keep_place);
++static void end_changes(struct demux_internal *in, bool keep_place);
++static bool is_before_another(struct demux_stream *ds);
++static void go_over_if_time(struct demux_stream *ds);
+ static void dumper_close(struct demux_internal *in);
+ static void demux_convert_tags_charset(struct demuxer *demuxer);
+ 
+@@ -662,26 +675,40 @@ static void update_seek_ranges(struct demux_cached_range *range)
+         struct demux_queue *queue = range->streams[n];
+ 
+         if (queue->ds->selected && queue->ds->eager) {
+-            if (queue->is_bof) {
+-                min_start_pts = MP_PTS_MIN(min_start_pts, queue->seek_start);
++            double seek_start = queue->seek_start, seek_end = queue->seek_end;
++            bool is_bof = queue->is_bof, is_eof = queue->is_eof;
++            /* Changed for SkyStream, 2026-12-28: what is held of the track before
++             * this one can be played, too. */
++            struct demux_stream *before = queue->ds->before;
++            if (before && queue == queue->ds->queue) {
++                bool goes_on = seek_start != MP_NOPTS_VALUE &&
++                    before->queue->last_ts != MP_NOPTS_VALUE &&
++                    seek_start <= before->queue->last_ts + 0.1;
++                seek_start = before->queue->seek_start;
++                is_bof = before->queue->is_bof;
++                if (!goes_on || seek_end < before->queue->seek_end)
++                    seek_end = before->queue->seek_end;
++                is_eof &= goes_on;
++            }
++
++            if (is_bof) {
++                min_start_pts = MP_PTS_MIN(min_start_pts, seek_start);
+             } else {
+-                range->seek_start =
+-                    MP_PTS_MAX(range->seek_start, queue->seek_start);
++                range->seek_start = MP_PTS_MAX(range->seek_start, seek_start);
+             }
+ 
+-            if (queue->is_eof) {
+-                max_end_pts = MP_PTS_MAX(max_end_pts, queue->seek_end);
++            if (is_eof) {
++                max_end_pts = MP_PTS_MAX(max_end_pts, seek_end);
+             } else {
+-                range->seek_end = MP_PTS_MIN(range->seek_end, queue->seek_end);
++                range->seek_end = MP_PTS_MIN(range->seek_end, seek_end);
+             }
+ 
+-            range->is_eof &= queue->is_eof;
+-            range->is_bof &= queue->is_bof;
++            range->is_eof &= is_eof;
++            range->is_bof &= is_bof;
+ 
+-            bool empty = queue->is_eof && !queue->head;
+-            if (queue->seek_start >= queue->seek_end && !empty &&
+-                !(queue->seek_start == queue->seek_end &&
+-                  queue->seek_start != MP_NOPTS_VALUE))
++            bool empty = is_eof && !queue->head;
++            if (seek_start >= seek_end && !empty &&
++                !(seek_start == seek_end && seek_start != MP_NOPTS_VALUE))
+                 goto broken;
+         }
+     }
+@@ -875,6 +902,7 @@ static void ds_clear_reader_state(struct demux_stream *ds,
+     ds->last_ret_pos = -1;
+     ds->last_ret_dts = MP_NOPTS_VALUE;
+     ds->force_read_until = MP_NOPTS_VALUE;
++    ds->start_at = ds->given_dts = ds->given_end = MP_NOPTS_VALUE;
+ 
+     if (clear_back_state) {
+         ds->back_restart_pos = -1;
+@@ -2190,6 +2218,17 @@ static void refresh_by_seek(struct demux_internal *in)
+     in->seek_flags = SEEK_HR;
+ }
+ 
++/* Added for SkyStream, 2026-12-28. */
++static bool is_queued(struct demux_queue *queue, struct demux_packet *dp)
++{
++    for (struct demux_packet *it = queue->head; it; it = it->next) {
++        if (it->pts == dp->pts && it->len == dp->len && !it->is_cached &&
++            !memcmp(it->buffer, dp->buffer, dp->len))
++            return true;
++    }
++    return false;
++}
++
+ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+ {
+     struct demux_stream *ds = stream ? stream->ds : NULL;
+@@ -2253,6 +2292,14 @@ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+         }
+     }
+ 
++    /* Changed for SkyStream, 2026-12-28: a line that spans two parts is in both,
++     * so the times of subtitles may not rise. What is here can't come again. */
++    if (!drop && ds->comes_again) {
++        double last = queue->last_ts;
++        ds->comes_again = last != MP_NOPTS_VALUE && ts != MP_NOPTS_VALUE && ts <= last;
++        drop = ds->comes_again && (ts < last || is_queued(queue, dp));
++    }
++
+     if (drop) {
+         demux_packet_pool_push(in->packet_pool, dp);
+         return;
+@@ -2386,7 +2433,7 @@ static double get_loaded_end(struct demux_internal *in)
+         any = true;
+         if (ds->eof && in->eof)
+             continue;
+-        if (ds->refreshing || ds->queue->last_ts == MP_NOPTS_VALUE)
++        if (ds->refreshing || ds->before || ds->queue->last_ts == MP_NOPTS_VALUE)
+             return MP_NOPTS_VALUE;
+         end = MPMIN(end, ds->queue->last_ts);
+     }
+@@ -2558,6 +2605,16 @@ static bool read_packet(struct demux_internal *in)
+             }
+         }
+         refresh_more |= ds->refreshing;
++        /* Changed for SkyStream, 2026-12-28: what is loaded of a track that takes
++         * over begins with a key frame, so maybe behind the reader. That is no
++         * reason to stop: it has to come up with it first. */
++        if (ds->before && !in->back_demuxing && ds->base_ts != MP_NOPTS_VALUE &&
++            (ds->queue->last_ts == MP_NOPTS_VALUE || ds->queue->last_ts < ds->base_ts))
++        {
++            in->hyst_active = false;
++            prefetch_more = true;
++            read_more |= !ds->before->reader_head;
++        }
+         if (ds->eager && ds->queue->last_ts != MP_NOPTS_VALUE &&
+             in->min_secs > 0 && ds->base_ts != MP_NOPTS_VALUE &&
+             ds->queue->last_ts >= ds->base_ts &&
+@@ -2608,7 +2665,7 @@ static bool read_packet(struct demux_internal *in)
+         }
+         for (int n = 0; n < in->num_streams; n++) {
+             struct demux_stream *ds = in->streams[n]->ds;
+-            if (!ds->reader_head)
++            if (!ds->reader_head && !(ds->before && ds->before->reader_head))
+                 mark_stream_eof(ds);
+         }
+         return false;
+@@ -2821,6 +2878,7 @@ static void execute_seek(struct demux_internal *in)
+     struct demux_refresh r = in->refresh;
+     in->eof = false;
+     in->seeking = false;
++    in->changing = false;
+     in->seeking_in_progress = pts;
+     in->demux_ts = MP_NOPTS_VALUE;
+     in->low_level_seeks += 1;
+@@ -3042,6 +3100,96 @@ static struct demux_packet *read_packet_from_cache(struct demux_internal *in,
+     return pkt;
+ }
+ 
++/* Added for SkyStream, 2026-12-28: if a frame that is shown before pts comes after
++ * this key frame. */
++static bool has_leading(struct demux_packet *key, double pts)
++{
++    struct demux_packet *dp = key->next;
++    for (int n = 0; n < 16 && dp && !dp->keyframe; n++, dp = dp->next) {
++        if (dp->pts != MP_NOPTS_VALUE && dp->pts < pts - 0.005)
++            return true;
++    }
++    return false;
++}
++
++/* Added for SkyStream, 2026-12-28: ds goes over from the track before it to its own
++ * packets, if this is the place for it. The picture does it at a key frame that both
++ * have come to, the sound anywhere. Either wants to have some seconds behind that,
++ * or as much as there is of the old one. If not, that plays on up to its end. */
++static void go_over_if_time(struct demux_stream *ds)
++{
++    struct demux_internal *in = ds->in;
++    struct demux_stream *old = ds->before;
++    struct demux_packet *next = old->reader_head;
++    bool is_video = ds->type == STREAM_VIDEO;
++
++    if (!ds->reader_head)
++        return;
++
++    // Up to here the old one is given out, once it is its next packet's turn.
++    double at = old->given_end;
++    if (next) {
++        at = MP_PTS_OR_DEF(next->pts, next->dts);
++        if (is_video && !(next->keyframe && !has_leading(next, at)))
++            at = MP_PTS_OR_DEF(next->dts, next->pts);
++    }
++    if (at == MP_NOPTS_VALUE && next)
++        return;
++
++    // The last place at which a decoder can begin that isn't behind that. A sound
++    // needs a little to swing in.
++    double latest = is_video ? at + 0.005 : at - 0.06;
++    struct demux_packet *first = ds->reader_head, *key = NULL;
++    double key_pts = MP_NOPTS_VALUE;
++    for (struct demux_packet *dp = first; dp; dp = dp->next) {
++        double pts = MP_PTS_OR_DEF(dp->pts, dp->dts);
++        if (!dp->keyframe || pts == MP_NOPTS_VALUE)
++            continue;
++        if (at != MP_NOPTS_VALUE && pts > latest && (is_video || key || pts > at))
++            break;
++        key = dp;
++        key_pts = pts;
++        if (at == MP_NOPTS_VALUE)
++            break;
++    }
++    // What is before it isn't needed.
++    if (key)
++        ds->reader_head = key;
++
++    double held = ds->queue->last_ts;
++    double wants = MPMIN(3, in->min_secs / 2);
++    double old_end = old->queue->last_ts;
++    double start = at;
++    if (next) {
++        if (!key)
++            return;
++        if (is_video) {
++            if (old->given_dts != MP_NOPTS_VALUE && key_pts <= old->given_dts)
++                return; // the old one is behind it already
++            start = key_pts - 0.001;
++        }
++        if (!ds->eof && held < at + wants && (held == MP_NOPTS_VALUE || held < old_end))
++            return;
++    } else {
++        if (!key) {
++            // There is a hole between the two.
++            start = MP_NOPTS_VALUE;
++        } else if (!ds->eof && held != MP_NOPTS_VALUE && at != MP_NOPTS_VALUE &&
++                   held <= at) {
++            return;
++        } else if (is_video && at != MP_NOPTS_VALUE) {
++            start = MPMAX(at, key_pts) - 0.005; // times are rounded
++        }
++    }
++
++    MP_VERBOSE(in, "going over to stream %d at %f, loaded up to %f\n",
++               ds->index, start, held);
++    // What of the old one isn't shown isn't shown of this one either.
++    start = MP_PTS_MAX(start, old->start_at);
++    end_change(ds, false);
++    ds->start_at = start;
++}
++
+ // Returns:
+ //   < 0: EOF was reached, *res is not set
+ //  == 0: no new packet yet, wait, *res is not set
+@@ -3081,7 +3229,16 @@ static int dequeue_packet(struct demux_stream *ds, double min_pts,
+         return 0;
+     }
+ 
+-    bool eof = !ds->reader_head && ds->eof;
++    /* Changed for SkyStream, 2026-12-28: maybe the packets of another one come
++     * first. */
++    struct demux_stream *from = ds;
++    if (ds->before) {
++        go_over_if_time(ds);
++        if (ds->before)
++            from = ds->before;
++    }
++
++    bool eof = !from->reader_head && ds->eof;
+ 
+     if (in->back_demuxing) {
+         // Subtitles not supported => EOF.
+@@ -3105,8 +3262,8 @@ static int dequeue_packet(struct demux_stream *ds, double min_pts,
+         eof = ds->back_range_count < 0;
+     }
+ 
+-    ds->need_wakeup = !ds->reader_head;
+-    if (!ds->reader_head || eof) {
++    ds->need_wakeup = !from->reader_head;
++    if (!from->reader_head || eof) {
+         if (!ds->eager) {
+             // Non-eager streams temporarily return EOF. If they returned 0,
+             // the reader would have to wait for new packets, which does not
+@@ -3125,11 +3282,24 @@ static int dequeue_packet(struct demux_stream *ds, double min_pts,
+         return eof ? -1 : 0;
+     }
+ 
+-    struct demux_packet *pkt = advance_reader_head(ds);
++    struct demux_packet *pkt = advance_reader_head(from);
+     mp_assert(pkt);
++    if (from != ds) {
++        from->given_dts = MP_PTS_OR_DEF(pkt->dts, pkt->pts);
++        if (pkt->pts != MP_NOPTS_VALUE) {
++            from->given_end = MP_PTS_MAX(from->given_end,
++                                         pkt->pts + MPMAX(pkt->duration, 0));
++        }
++    }
+     pkt = read_packet_from_cache(in, pkt);
+     if (!pkt)
+         return 0;
++    if (from->changed || ds->changed) {
++        pkt->segmented = true;
++        pkt->codec = from->sh->codec;
++        pkt->start = from->start_at;
++        pkt->end = MP_NOPTS_VALUE;
++    }
+     ds->lazy_eof = false;
+ 
+     if (in->back_demuxing) {
+@@ -4051,12 +4221,13 @@ void demux_flush(demuxer_t *demuxer)
+ 
+     mp_mutex_lock(&in->lock);
+     clear_reader_state(in, true);
++    end_changes(in, true);
+     for (int n = 0; n < in->num_ranges; n++)
+         clear_cached_range(in, in->ranges[n]);
+     free_empty_cached_ranges(in);
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
+-        ds->refreshing = false;
++        ds->refreshing = ds->comes_again = false;
+         ds->eof = false;
+     }
+     in->eof = false;
+@@ -4230,6 +4401,8 @@ static void adjust_cache_seek_target(struct demux_internal *in,
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
+         struct demux_queue *queue = range->streams[n];
++        if (ds->before)
++            queue = ds->before->queue;
+         if (ds->selected && ds->type == STREAM_VIDEO) {
+             struct demux_packet *target = find_seek_target(queue, *pts, *flags);
+             if (target) {
+@@ -4256,17 +4429,43 @@ static void execute_cache_seek(struct demux_internal *in,
+                                struct demux_cached_range *range,
+                                double pts, int flags)
+ {
++    /* Changed for SkyStream, 2026-12-28: the place may be in the track that plays
++     * before another one. */
++    if (range != in->current_range)
++        end_changes(in, false);
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *ds = in->streams[n]->ds;
++        double start = ds->queue ? ds->queue->seek_start : MP_NOPTS_VALUE;
++        if (ds->before && start != MP_NOPTS_VALUE && pts >= start &&
++            (pts <= ds->queue->seek_end || ds->queue->is_eof))
++            end_change(ds, false);
++    }
++
+     adjust_cache_seek_target(in, range, &pts, &flags);
+ 
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
+         struct demux_queue *queue = range->streams[n];
+ 
++        if (is_before_another(ds))
++            continue;
++        if (ds->before) {
++            // Its own packets stay for later, from the first key frame on.
++            struct demux_packet *key = queue->head;
++            while (key && !key->keyframe)
++                key = key->next;
++            ds->reader_head = key;
++            ds->skip_to_keyframe = !key;
++            ds = ds->before;
++            queue = ds->queue;
++        }
++
+         struct demux_packet *target = find_seek_target(queue, pts, flags);
+         ds->reader_head = target;
+         ds->skip_to_keyframe = !target;
+         if (ds->reader_head)
+             ds->base_ts = MP_PTS_OR_DEF(ds->reader_head->pts, ds->reader_head->dts);
++        in->streams[n]->ds->base_ts = ds->base_ts;
+ 
+         MP_VERBOSE(in, "seeking stream %d (%s) to ",
+                    n, stream_type_name(ds->type));
+@@ -4305,6 +4504,7 @@ static void execute_cache_seek(struct demux_internal *in,
+ // demuxer cache is disabled, merely reset the current range to a blank state.
+ static void switch_to_fresh_cache_range(struct demux_internal *in)
+ {
++    end_changes(in, false);
+     if (!in->seekable_cache && in->current_range) {
+         clear_cached_range(in, in->current_range);
+         return;
+@@ -4377,6 +4577,9 @@ static bool queue_seek(struct demux_internal *in, double seek_pts, int flags,
+         }
+     }
+ 
++    if (set_backwards)
++        end_changes(in, false);
++
+     in->eof = false;
+     in->reading = false;
+     in->back_demuxing = set_backwards;
+@@ -4397,6 +4600,7 @@ static bool queue_seek(struct demux_internal *in, double seek_pts, int flags,
+         switch_to_fresh_cache_range(in);
+ 
+         in->seeking = true;
++        in->changing = false;
+         in->seek_flags = flags;
+         in->seek_pts = seek_pts;
+         // What the read that runs now waits for would be dropped. If it has
+@@ -4491,6 +4695,7 @@ static void initiate_refresh_seek(struct demux_internal *in,
+             MP_VERBOSE(in, "can't issue refresh seek\n");
+             return;
+         }
++        end_changes(in, true);
+ 
+         for (int n = 0; n < in->num_streams; n++) {
+             struct demux_stream *ds = in->streams[n]->ds;
+@@ -4587,6 +4792,12 @@ static bool select_track(struct demux_internal *in,
+                          double ref_pts, bool selected)
+ {
+     struct demux_stream *ds = stream->ds;
++    /* Changed for SkyStream, 2026-12-28. */
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *other = in->streams[n]->ds;
++        if (other->before && (other == ds || other->before == ds))
++            end_change(other, true);
++    }
+     if (ds->selected == selected)
+         return false;
+     MP_VERBOSE(in, "%sselect track %d\n", selected ? "" : "de", stream->index);
+@@ -4615,6 +4826,215 @@ static bool select_dependent_tracks(struct demux_internal *in,
+     return changed;
+ }
+ 
++/* Added for SkyStream, 2026-12-28: whether another track takes over from ds. */
++static bool is_before_another(struct demux_stream *ds)
++{
++    for (int n = 0; n < ds->in->num_streams; n++) {
++        if (ds->in->streams[n]->ds->before == ds)
++            return true;
++    }
++    return false;
++}
++
++/* Added for SkyStream, 2026-12-28: nothing comes of the track before ds any more.
++ * With keep_place, what comes of ds instead isn't shown before that place. */
++static void end_change(struct demux_stream *ds, bool keep_place)
++{
++    struct demux_internal *in = ds->in;
++    struct demux_stream *old = ds->before;
++    if (!old)
++        return;
++    double place = old->given_end;
++    ds->before = NULL;
++    ds->start_at = keep_place ? place : MP_NOPTS_VALUE;
++    ds_clear_reader_state(old, true);
++    old->changed = false;
++    for (int n = 0; n < in->num_ranges; n++) {
++        clear_queue(in->ranges[n]->streams[old->index]);
++        update_seek_ranges(in->ranges[n]);
++    }
++}
++
++static void end_changes(struct demux_internal *in, bool keep_place)
++{
++    for (int n = 0; n < in->num_streams; n++)
++        end_change(in->streams[n]->ds, keep_place);
++}
++
++/* Added for SkyStream, 2026-12-28: no more is added to this queue. So all of it can
++ * be played, and not only up to its last key frame. What comes after ts goes, as far
++ * as it takes up more than so many bytes: the other track needs room. */
++static void close_queue(struct demux_queue *queue, double ts, uint64_t too_much)
++{
++    struct demux_internal *in = queue->ds->in;
++    struct demux_packet *last = queue->ds->reader_head;
++    for (; last && last->next; last = last->next) {
++        double pts = MP_PTS_OR_DEF(last->next->dts, last->next->pts);
++        if (pts != MP_NOPTS_VALUE && pts > ts &&
++            queue->tail_cum_pos - last->next->cum_pos <= too_much)
++            break;
++    }
++    if (last && last->next) {
++        MP_VERBOSE(in, "dropping what is behind %f, to make room\n",
++                   MP_PTS_OR_DEF(last->dts, last->pts));
++        while (queue->num_index &&
++               QUEUE_INDEX_ENTRY(queue, queue->num_index - 1).pkt->cum_pos > last->cum_pos)
++            queue->num_index -= 1;
++        in->total_bytes -= queue->tail_cum_pos - last->next->cum_pos;
++        queue->tail_cum_pos = last->next->cum_pos;
++        demux_packet_pool_prepend(in->packet_pool, last->next, queue->tail);
++        last->next = NULL;
++        queue->tail = last;
++        queue->last_ts = MP_PTS_OR_DEF(last->dts, last->pts);
++        queue->last_dts = last->dts;
++        queue->last_pos = last->pos;
++        queue->is_eof = false;
++        if (queue->keyframe_first && queue->keyframe_first->cum_pos > last->cum_pos)
++            queue->keyframe_first = NULL;
++        queue->keyframe_latest = NULL;
++        for (struct demux_packet *dp = queue->head; dp; dp = dp->next) {
++            if (dp->keyframe)
++                queue->keyframe_latest = dp;
++        }
++    }
++
++    double start, end;
++    if (queue->keyframe_latest && queue->seek_start != MP_NOPTS_VALUE) {
++        compute_keyframe_times(queue->keyframe_latest, &start, &end);
++        if (end != MP_NOPTS_VALUE)
++            queue->seek_end = end;
++    }
++}
++
++/* Added for SkyStream, 2026-12-28: the times of what comes tell where this left off. */
++static bool can_go_on(struct demux_stream *ds)
++{
++    return ds->type == STREAM_SUB || ds->queue->last_ts == MP_NOPTS_VALUE ||
++           ds->queue->correct_dts || ds->queue->correct_pos;
++}
++
++/* Added for SkyStream, 2026-12-28: change from one track to another of the same kind,
++ * which has the same thing in it, without a stop: another quality of a picture. The
++ * new one is loaded from some seconds ahead of the reader. Up to a key frame of it,
++ * the reader gets what is loaded of the old one, as if that were the new one's. The
++ * packets say whose they are (demux_packet.codec), so that the decoder can tell.
++ * All the others go on from where they are loaded to.
++ *
++ * Returns false if that can't be done. Then nothing has changed. */
++bool demuxer_change_ahead(struct sh_stream *from, struct sh_stream *to, double ahead)
++{
++    struct demux_stream *old = from->ds, *ds = to->ds;
++    struct demux_internal *in = ds->in;
++    struct demuxer *demux = in->d_thread;
++    mp_assert(old->in == in);
++
++    mp_mutex_lock(&in->lock);
++
++    // A change to old that is still on its way: another one plays yet.
++    struct demux_stream *plays = old->before ? old->before : old;
++    bool ok = in->threading && old->selected && !ds->selected &&
++        old->type == ds->type && ds->type != STREAM_SUB && old->eager &&
++        !old->sh->group && !ds->sh->group && !ds->sh->attached_picture &&
++        !ds->sh->still_image && !ds->sh->absent && !in->back_demuxing &&
++        !in->reading_on && !in->blocked && demux->desc->seek && demux->seekable &&
++        !demux->partially_seekable && (!in->seeking || in->changing) &&
++        plays->reader_head && !plays->reader_head->segmented &&
++        old->base_ts != MP_NOPTS_VALUE &&
++        plays->queue->last_ts != MP_NOPTS_VALUE && can_go_on(plays);
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *other = in->streams[n]->ds;
++        if (other->selected && other != old)
++            ok &= can_go_on(other);
++    }
++    if (!ok) {
++        MP_VERBOSE(in, "can't change ahead\n");
++        mp_mutex_unlock(&in->lock);
++        return false;
++    }
++
++    double place = old->base_ts;
++    if (old != plays) {
++        old->before = NULL;
++        old->selected = false;
++        update_stream_selection_state(in, old);
++    }
++    ds->selected = true;
++    if (ds != plays) {
++        plays->selected = false;
++        plays->refreshing = false;
++        for (int n = 0; n < in->num_ranges; n++)
++            clear_queue(in->ranges[n]->streams[ds->index]);
++        ds_clear_reader_state(ds, true);
++        ds->refreshing = false;
++        ds->skip_to_keyframe = true;
++        ds->before = plays;
++        // In a pause nothing more is given out before the other one is there.
++        if (plays == old)
++            old->given_dts = old->given_end = place;
++    } else {
++        // Back to the one that still plays. It wasn't read on, and so counted as over.
++        ds->eof = false;
++        ds->queue->is_eof = false;
++    }
++    ds->base_ts = place;
++    ds->changed = true;
++    update_stream_eager_state(in);
++    for (int n = 0; n < in->num_ranges; n++) {
++        if (in->ranges[n] != in->current_range)
++            clear_queue(in->ranges[n]->streams[plays->index]);
++        update_seek_ranges(in->ranges[n]);
++    }
++    free_empty_cached_ranges(in);
++
++    // Not from behind the end of anything that goes on: that left a hole.
++    double begin = ds == plays ? INFINITY
++                               : place + ahead + MPMIN(2 * get_seek_secs(in), 10);
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *other = in->streams[n]->ds;
++        if (!other->selected)
++            continue;
++        double end = other->queue->last_ts;
++        bool has_any = end != MP_NOPTS_VALUE;
++        if (other->type == STREAM_SUB) {
++            other->comes_again = has_any;
++            other->refreshing = false;
++            continue;
++        }
++        other->refreshing = has_any;
++        if (!has_any && other->before)
++            end = other->before->queue->last_ts;
++        if (end != MP_NOPTS_VALUE)
++            begin = MPMIN(begin, end - 1);
++    }
++    begin = MPMAX(begin, place);
++
++    if (ds != plays) {
++        uint64_t held = 0;
++        for (int n = 0; n < in->num_streams; n++)
++            held += get_forward_buffered_bytes(in->streams[n]->ds);
++        close_queue(plays->queue, begin + 5,
++                    held > in->max_bytes / 2 ? held - in->max_bytes / 2 : 0);
++        update_seek_ranges(in->current_range);
++    }
++
++    MP_VERBOSE(in, "changing from stream %d to %d, which is loaded from %f on. "
++               "Up to %f there is the old one, and %f is played.\n", old->index,
++               ds->index, begin, plays->queue->last_ts, place);
++    in->tracks_switched = true;
++    in->eof = false;
++    in->reading = true;
++    in->seeking = true;
++    in->changing = true;
++    in->changes += 1;
++    in->seek_flags = SEEK_HR;
++    in->seek_pts = begin;
++    in->read_is_vain = in->read_since != 0;
++
++    mp_cond_signal(&in->wakeup);
++    mp_mutex_unlock(&in->lock);
++    return true;
++}
++
+ // Set whether the given stream should return packets.
+ // ref_pts is used only if the stream is enabled. Then it serves as approximate
+ // start pts for this stream (in the worst case it is ignored).
+@@ -5202,18 +5622,21 @@ void demux_get_reader_state(struct demuxer *demuxer, struct demux_reader_state *
+         .byte_level_seeks = in->byte_level_seeks,
+         .file_cache_bytes = in->cache ? demux_cache_get_size(in->cache) : -1,
+     };
+-    bool any_packets = false;
++    bool any_packets = false, is_changing = false;
+     for (int n = 0; n < STREAM_TYPE_COUNT; n++) {
+         r->ts_per_stream[n] = r->ts_info;
+     }
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
+         if (ds->eager && !(!ds->queue->head && ds->eof) && !ds->ignore_eof) {
+-            r->underrun |= !ds->reader_head && !ds->eof && !ds->still_image;
+-            any_packets |= !!ds->reader_head;
++            /* Changed for SkyStream, 2026-12-28. */
++            struct demux_stream *from = ds->before ? ds->before : ds;
++            r->underrun |= !from->reader_head && !ds->eof && !ds->still_image;
++            any_packets |= !!from->reader_head;
++            is_changing |= !!ds->before;
+ 
+             double ts_reader = ds->base_ts;
+-            double ts_end = ds->queue->last_ts;
++            double ts_end = MP_PTS_MAX(ds->queue->last_ts, from->queue->last_ts);
+             double ts_duration = -1;
+             if (ts_reader != MP_NOPTS_VALUE && ts_reader <= ts_end)
+                 ts_duration = ts_end - ts_reader;
+@@ -5250,7 +5673,8 @@ void demux_get_reader_state(struct demuxer *demuxer, struct demux_reader_state *
+     ots->end = MP_ADD_PTS(ots->end, in->ts_offset);
+     if (ots->reader != MP_NOPTS_VALUE && ots->reader <= ots->end)
+         ots->duration = ots->end - ots->reader;
+-    if (in->seeking || !any_packets)
++    r->changes = in->changes;
++    if ((in->seeking && !in->changing && !is_changing) || !any_packets)
+         ots->duration = 0;
+     for (int n = 0; n < MPMIN(in->num_ranges, MAX_SEEK_RANGES); n++) {
+         struct demux_cached_range *range = in->ranges[n];
+diff --git a/demux/demux.h b/demux/demux.h
+index 3bdba9d..958a0ef 100644
+--- a/demux/demux.h
++++ b/demux/demux.h
+@@ -44,6 +44,7 @@ struct demux_ctrl_ts_info {
+ 
+ struct demux_reader_state {
+     bool eof, underrun, idle;
++    int changes; // how often demuxer_change_ahead() did it
+     bool bof_cached, eof_cached;
+     struct demux_ctrl_ts_info ts_info;
+     struct demux_ctrl_ts_info ts_per_stream[STREAM_TYPE_COUNT];
+@@ -371,6 +372,8 @@ void demux_block_reading(struct demuxer *demuxer, bool block);
+ 
+ void demuxer_select_track(struct demuxer *demuxer, struct sh_stream *stream,
+                           double ref_pts, bool selected);
++/* Added for SkyStream, 2026-12-28. */
++bool demuxer_change_ahead(struct sh_stream *from, struct sh_stream *to, double ahead);
+ void demuxer_refresh_track(struct demuxer *demuxer, struct sh_stream *stream,
+                            double ref_pts);
+ 
+diff --git a/filters/f_decoder_wrapper.c b/filters/f_decoder_wrapper.c
+index 4a2a3e4..424cb86 100644
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -170,6 +170,7 @@ struct priv {
+ 
+     // Demuxer output.
+     struct mp_pin *demux;
++    struct mp_filter *demux_in;
+ 
+     // Last PTS from decoder (set with each vd_driver->decode() call)
+     double codec_pts;
+@@ -789,6 +790,13 @@ static bool process_decoded_frame(struct priv *p, struct mp_frame *frame)
+ 
+     bool segment_ended = false;
+ 
++    /* Changed for SkyStream, 2026-12-28: another track goes on from this place, see
++     * demuxer_change_ahead(). Nobody knew when this one began. */
++    double end = p->end;
++    if (end == MP_NOPTS_VALUE && p->new_segment && p->new_segment->segmented &&
++        p->new_segment->codec != p->codec)
++        end = p->new_segment->start;
++
+     if (frame->type == MP_FRAME_VIDEO) {
+         struct mp_image *mpi = frame->data;
+ 
+@@ -808,7 +816,7 @@ static bool process_decoded_frame(struct priv *p, struct mp_frame *frame)
+             p->start_pts = MP_NOPTS_VALUE;
+ 
+         if (mpi->pts != MP_NOPTS_VALUE) {
+-            segment_ended = p->end != MP_NOPTS_VALUE && mpi->pts >= p->end;
++            segment_ended = end != MP_NOPTS_VALUE && mpi->pts >= end;
+             if ((p->start != MP_NOPTS_VALUE && mpi->pts < p->start) ||
+                 segment_ended)
+             {
+@@ -819,10 +827,10 @@ static bool process_decoded_frame(struct priv *p, struct mp_frame *frame)
+     } else if (frame->type == MP_FRAME_AUDIO) {
+         struct mp_aframe *aframe = frame->data;
+ 
+-        mp_aframe_clip_timestamps(aframe, p->start, p->end);
++        mp_aframe_clip_timestamps(aframe, p->start, end);
+         double pts = mp_aframe_get_pts(aframe);
+         if (pts != MP_NOPTS_VALUE && p->start != MP_NOPTS_VALUE)
+-            segment_ended = pts >= p->end;
++            segment_ended = end != MP_NOPTS_VALUE && pts >= end;
+ 
+         if (mp_aframe_get_size(aframe) == 0) {
+             mp_frame_unref(frame);
+@@ -1152,6 +1160,9 @@ static void read_frame(struct priv *p)
+         if (new_segment->segmented) {
+             if (p->codec != new_segment->codec) {
+                 p->codec = new_segment->codec;
++                // Changed for SkyStream, 2026-12-28.
++                if (p->header->type == STREAM_VIDEO && !p->opts->fps_override)
++                    p->fps = p->codec->fps;
+                 if (!decoder_wrapper_reinit(&p->public))
+                     mp_filter_internal_mark_failed(p->decf);
+             }
+@@ -1364,6 +1375,25 @@ static bool init_group_decoder(struct priv *p, struct mp_filter *public_f)
+     return true;
+ }
+ 
++/* Added for SkyStream, 2026-12-28: read src from now on, whose first packets are
++ * those of the track that is decoded now, see demuxer_change_ahead(). Returns false
++ * if that can't be done. */
++bool mp_decoder_wrapper_change_ahead(struct mp_decoder_wrapper *d,
++                                     struct sh_stream *src, double ahead)
++{
++    struct priv *p = d->f->priv;
++    if (!p->demux_in || p->is_group || p->attached_picture)
++        return false;
++    thread_lock(p);
++    bool ok = demuxer_change_ahead(p->header, src, ahead);
++    if (ok) {
++        p->header = src;
++        mp_demux_in_set_source(p->demux_in, src);
++    }
++    thread_unlock(p);
++    return ok;
++}
++
+ struct mp_decoder_wrapper *mp_decoder_wrapper_create(struct mp_filter *parent,
+                                                      struct sh_stream *src)
+ {
+@@ -1444,6 +1474,7 @@ struct mp_decoder_wrapper *mp_decoder_wrapper_create(struct mp_filter *parent,
+     if (!demux)
+         goto error;
+     p->demux = demux->pins[0];
++    p->demux_in = demux;
+ 
+     decf_reset(p->decf);
+ 
+diff --git a/filters/f_decoder_wrapper.h b/filters/f_decoder_wrapper.h
+index b39d3f5..c2b3cb3 100644
+--- a/filters/f_decoder_wrapper.h
++++ b/filters/f_decoder_wrapper.h
+@@ -40,6 +40,10 @@ struct mp_decoder_wrapper {
+ // Create the decoder wrapper for the given stream, plus underlying decoder.
+ // The src stream must be selected, and remain valid and selected until the
+ // wrapper is destroyed.
++/* Added for SkyStream, 2026-12-28. */
++bool mp_decoder_wrapper_change_ahead(struct mp_decoder_wrapper *d,
++                                     struct sh_stream *src, double ahead);
++
+ struct mp_decoder_wrapper *mp_decoder_wrapper_create(struct mp_filter *parent,
+                                                      struct sh_stream *src);
+ 
+diff --git a/filters/f_demux_in.c b/filters/f_demux_in.c
+index 61f4683..67226f5 100644
+--- a/filters/f_demux_in.c
++++ b/filters/f_demux_in.c
+@@ -67,6 +67,16 @@ static const struct mp_filter_info demux_filter = {
+     .destroy = demux_destroy,
+ };
+ 
++void mp_demux_in_set_source(struct mp_filter *f, struct sh_stream *src)
++{
++    struct priv *p = f->priv;
++
++    demux_set_stream_wakeup_cb(p->src, NULL, NULL);
++    p->src = src;
++    demux_set_stream_wakeup_cb(p->src, wakeup, f);
++    mp_filter_wakeup(f);
++}
++
+ struct mp_filter *mp_demux_in_create(struct mp_filter *parent,
+                                      struct sh_stream *src)
+ {
+diff --git a/filters/f_demux_in.h b/filters/f_demux_in.h
+index eebd428..7587ad7 100644
+--- a/filters/f_demux_in.h
++++ b/filters/f_demux_in.h
+@@ -9,3 +9,6 @@ struct sh_stream;
+ // set/unset the stream's wakeup callback.
+ struct mp_filter *mp_demux_in_create(struct mp_filter *parent,
+                                      struct sh_stream *src);
++
++/* Added for SkyStream, 2026-12-28: read this stream from now on. */
++void mp_demux_in_set_source(struct mp_filter *f, struct sh_stream *src);
+diff --git a/options/options.c b/options/options.c
+index 62a0cac..cba3d74 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -660,6 +660,8 @@ static const m_option_t mp_opts[] = {
+     {"audio-display", OPT_CHOICE(audio_display, {"no", 0},
+         {"embedded-first", 1}, {"external-first", 2})},
+ 
++    /* Changed for SkyStream, 2026-12-28. */
++    {"track-change-ahead", OPT_DOUBLE(track_change_ahead), M_RANGE(0, 60)},
+     {"hls-bitrate", OPT_CHOICE(hls_bitrate,
+         {"no", -1}, {"min", 0}, {"max", INT_MAX}), M_RANGE(0, INT_MAX)},
+     {"vid-max-height", OPT_INT(vid_max_height), M_RANGE(0, INT_MAX)},
+diff --git a/options/options.h b/options/options.h
+index ef9a9fe..a5fff7b 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -266,6 +266,7 @@ typedef struct MPOpts {
+     int hls_bitrate;
+     int vid_max_height;
+     char **vid_enough;
++    double track_change_ahead;
+     int edition_id;
+     bool flatten_editions;
+     bool disc_menu;
+diff --git a/player/command.c b/player/command.c
+index 88d6c37..dce21d5 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -1649,6 +1649,8 @@ static int mp_property_demuxer_cache_state(void *ctx, struct m_property *prop,
+     node_map_add_flag(r, "eof", s.eof);
+     node_map_add_flag(r, "underrun", s.underrun);
+     node_map_add_flag(r, "idle", s.idle);
++    // Changed for SkyStream, 2026-12-28: how often --track-change-ahead had its way.
++    node_map_add_int64(r, "changes-ahead", s.changes);
+     node_map_add_int64(r, "total-bytes", s.total_bytes);
+     node_map_add_int64(r, "fw-bytes", s.fw_bytes);
+     if (s.file_cache_bytes >= 0)
+diff --git a/player/loadfile.c b/player/loadfile.c
+index adc62af..a18d65e 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -839,6 +839,39 @@ void mark_track_selection(struct MPContext *mpctx, int order,
+                                    &mpctx->opts->stream_id[order][type]);
+ }
+ 
++/* Added for SkyStream, 2026-12-28: with --track-change-ahead the old picture (or
++ * sound) plays on until the new one is there, some seconds later. To everybody the
++ * new track is the one that plays at once: it takes over the decoder, see
++ * demuxer_change_ahead(). Returns false if that can't be done. */
++static bool change_track_ahead(struct MPContext *mpctx, struct track *old,
++                               struct track *track)
++{
++    if (mpctx->opts->track_change_ahead <= 0 || !old || !track ||
++        !old->stream || !track->stream || old->demuxer != track->demuxer ||
++        !old->dec || old->sink || track->sink || old->image || track->image ||
++        (!old->vo_c && !old->ao_c) || mpctx->play_dir < 0 ||
++        !mpctx->restart_complete)
++        return false;
++
++    if (!mp_decoder_wrapper_change_ahead(old->dec, track->stream,
++                                         mpctx->opts->track_change_ahead))
++        return false;
++
++    track->dec = old->dec;
++    track->vo_c = old->vo_c;
++    track->ao_c = old->ao_c;
++    if (track->vo_c)
++        track->vo_c->track = track;
++    if (track->ao_c)
++        track->ao_c->track = track;
++    old->dec = NULL;
++    old->vo_c = NULL;
++    old->ao_c = NULL;
++    old->selected = false;
++    track->selected = true;
++    return true;
++}
++
+ void mp_switch_track_n(struct MPContext *mpctx, int order, enum stream_type type,
+                        struct track *track, int flags)
+ {
+@@ -876,6 +909,11 @@ void mp_switch_track_n(struct MPContext *mpctx, int order, enum stream_type type
+         goto error;
+     }
+ 
++    if (order == 0 && change_track_ahead(mpctx, current, track)) {
++        mpctx->current_track[order][type] = track;
++        goto done;
++    }
++
+     if (order == 0) {
+         if (type == STREAM_VIDEO) {
+             uninit_video_chain(mpctx);
+@@ -925,6 +963,7 @@ void mp_switch_track_n(struct MPContext *mpctx, int order, enum stream_type type
+         reinit_sub(mpctx, track);
+     }
+ 
++done:
+     mp_notify(mpctx, MP_EVENT_TRACK_SWITCHED, NULL);
+     mp_wakeup_core(mpctx);
+ 
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 13f0c19..02a7409 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -306,6 +306,7 @@ struct priv {
+     // Only touched by the reader.
+     bool gives_way;      // a wait may be given up for a seek of the demuxer
+     bool gave_way;       // the last one was
++    int64_t waits_since; // when the last one began
+     bool watching;       // CMD_WATCH was sent
+     bool no_wait;        // opened before its reply was there, see take_reply()
+     int64_t reply_by;    // until then, or 0 for no limit
+@@ -2432,13 +2433,16 @@ int64_t mp_curl_line_rate(struct mpv_global *global, int *num)
+ static bool wait_for_news(struct priv *p)
+ {
+     /* Changed for SkyStream, 2026-12-28: nor has a seek of a film in one file to
+-     * wait for a server that takes its time, or has fallen silent. */
++     * wait for a server that takes its time, or has fallen silent. The same goes
++     * for a segment that hasn't sent anything for a second. */
+     atomic_bool *is_vain = p->opts->patience ? p->s->read_is_vain : NULL;
+-    if (!is_vain && (!p->lost_since || !p->gives_way)) {
++    if (!is_vain && !p->gives_way) {
+         mp_cond_wait(&p->cond, &p->mtx);
+         return true;
+     }
+-    if (is_vain ? atomic_load(is_vain) : demux_read_interrupted(p->demuxer))
++    if (is_vain ? atomic_load(is_vain) :
++        demux_read_interrupted(p->demuxer) &&
++        (p->lost_since || mp_time_ns() - p->waits_since >= MP_TIME_S_TO_NS(1)))
+         return false;
+     mp_cond_timedwait(&p->cond, &p->mtx, MP_TIME_MS_TO_NS(200));
+     return true;
+@@ -2465,6 +2469,7 @@ static int curl_fill_buffer(struct stream *s, void *buffer, int max_len)
+     mp_mutex_lock(&p->mtx);
+ 
+     p->gave_way = false;
++    p->waits_since = mp_time_ns();
+     bool resumed = false;
+     while (p->count == 0 && !p->stream_eof && !p->stream_error &&
+            !p->gave_way &&
+@@ -2581,6 +2586,7 @@ static int take_reply(stream_t *s)
+     struct priv *p = s->priv;
+ 
+     mp_mutex_lock(&p->mtx);
++    p->waits_since = mp_time_ns();
+     while (!p->probed && !p->gave_way && !p->is_late &&
+            !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+     {

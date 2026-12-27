@@ -32,6 +32,21 @@ android {
         versionName = flutter.versionName
     }
 
+    // Dev and preview builds install beside v2.9 and never touch its data (spec §4).
+    // Every build names one: `flutter run --flavor preview`; releases use `--flavor production`.
+    flavorDimensions += "channel"
+    productFlavors {
+        create("production") {
+            dimension = "channel"
+            manifestPlaceholders["appLabel"] = "SkyStream"
+        }
+        create("preview") {
+            dimension = "channel"
+            applicationIdSuffix = ".preview"
+            manifestPlaceholders["appLabel"] = "SkyStream Preview"
+        }
+    }
+
     val keystoreProperties = Properties()
     val keystorePropertiesFile = rootProject.file("key.properties")
     if (keystorePropertiesFile.exists()) {
@@ -52,12 +67,13 @@ android {
             // Require a real signing keystore for release. Falling back to
             // the debug key would silently ship an unsigned-for-Play APK
             // (audit H13). For CI/local debug-without-keystore use
-            // `flutter run --debug` or `flutter build apk --debug`.
+            // `flutter run --debug --flavor preview` or
+            // `flutter build apk --debug --flavor preview`.
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
-                // Build still runs (so `flutter build apk --release` works
-                // during local exploration without a key.properties) but the
+                // Build still runs (so `flutter build apk --release --flavor preview`
+                // works during local exploration without a key.properties) but the
                 // resulting APK is debug-signed — never publish it.
                 println("WARN: Release build is using DEBUG signing — " +
                         "key.properties not found. This APK MUST NOT be " +
@@ -75,6 +91,23 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // The release that tool/perf/start_list.sh records the start of: never one for people.
+            if (providers.gradleProperty("plainNames").isPresent) {
+                proguardFiles("plain-names.pro")
+                // Libraries bring profiles of their own, all of Compose among them. Android would count what those name as used.
+                baselineProfile { ignoreFromAllExternalDependencies = true }
+            }
+        }
+        // The perf harness measures profile builds (tool/perf/README.md). Flutter's Gradle plugin
+        // creates this build type from debug (`initWith(debugBuildType)` in its FlutterPlugin.kt), so
+        // it would be debuggable, and ART runs a debuggable app's Java and Kotlin uncompiled: every
+        // `cmd package compile` of it ends at verify (1J-7 fix round 2). Not debuggable, it runs the
+        // compiled code a release build runs. Profileable keeps Android Studio's CPU and memory
+        // profilers, on API 29 and up. What is lost: `run-as`, the Java debugger and Android Studio's
+        // inspectors. Dart DevTools still works, through the VM service (1J-7 Ruling C3).
+        getByName("profile") {
+            isDebuggable = false
+            isProfileable = true
         }
     }
 
@@ -128,8 +161,10 @@ configurations.configureEach {
 }
 
 dependencies {
-    implementation("androidx.tvprovider:tvprovider:1.0.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // V2Downloader.kt takes away the jobs that v2's downloader has left. The same version as
+    // background_downloader's own, which brings it into the app.
+    implementation("androidx.work:work-runtime:2.11.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
 }

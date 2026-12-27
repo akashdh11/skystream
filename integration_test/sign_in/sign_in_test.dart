@@ -7,6 +7,7 @@
 ///
 /// ```
 /// flutter test integration_test/sign_in/sign_in_test.dart -d DEVICE \
+///   --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview \
 ///   --dart-define=SIGN_IN_E2E=true [--dart-define-from-file=defines.json]
 /// ```
 ///
@@ -20,14 +21,18 @@ import 'dart:io';
 
 import 'package:challenge_browser/challenge_browser.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:skystream/core/config/sync_config.dart';
-import 'package:skystream/features/tracking/sign_in/sign_in_runner.dart';
+import 'package:skystream/common/tracking/tracker_clients.dart'
+    show kMalRedirect;
+import 'package:skystream/features/accounts/presentation/service_page.dart'
+    show showServicePage;
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
 const _live = bool.fromEnvironment('SIGN_IN_E2E');
+const _malClientId = String.fromEnvironment('MAL_CLIENT_ID');
+const _aniListClientId = String.fromEnvironment('ANILIST_CLIENT_ID');
 
 /// A stand-in for a provider's sign-in, on this device.
 class _Provider {
@@ -56,9 +61,27 @@ class _Provider {
 
   Future<void> close() => _server.close(force: true);
 
+  /// The address its cookies are for, and what the browser sent of them with
+  /// each request.
+  String get home => 'http://127.0.0.1:${_server.port}/';
+  final List<String> visits = [];
+
   Future<void> _serve(HttpRequest request) async {
     final response = request.response;
+    // A web view asks for a page's icon by itself, when the page stays for long.
+    if (request.uri.path == '/favicon.ico') {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
     final query = request.uri.queryParameters;
+    final brought = [for (final cookie in request.cookies) cookie.name];
+    visits.add('${request.uri.path} ${brought.join(' ')}'.trim());
+    // A service keeps whoever signed in on its page.
+    response.headers.add(
+      HttpHeaders.setCookieHeader,
+      'visitor=yes; Path=/; Max-Age=86400',
+    );
     switch (request.uri.path) {
       case '/authorize' when query['post'] == 'true':
         response.headers.contentType = ContentType.html;
@@ -135,8 +158,13 @@ void main() {
     var done = false;
     Object? failure;
     unawaited(
-      SignInRunner(context, provider: 'Test', tv: tv)
-          .call(authorize, redirect)
+      showServicePage(
+            context,
+            service: 'Test',
+            page: authorize,
+            redirect: redirect,
+            tv: tv,
+          )
           .then<void>(
             (url) => answer = url,
             onError: (Object e) {
@@ -167,13 +195,18 @@ void main() {
   testWidgets('the embedded sign-in stops the redirect: a code, and a token', (
     tester,
   ) async {
-    final redirect = Uri.parse(SyncConfig.signInRedirect);
+    final redirect = kMalRedirect;
     final code = await signIn(
       tester,
       provider.authorize(redirect, token: false, post: true),
       redirect,
     );
     expect(code!.queryParameters, {'code': 'c0de', 'state': 'st4te'});
+    expect(provider.visits, ['/authorize', '/login visitor']);
+    // Any page an extension opens there would be signed in as well.
+    final other = await ChallengeBrowser.create();
+    expect(await other.cookies(provider.home), isEmpty);
+    await other.dispose();
     final token = await signIn(
       tester,
       provider.authorize(redirect, token: true),
@@ -186,18 +219,18 @@ void main() {
     tester,
   ) async {
     final pages = {
-      if (SyncConfig.malClientId.isNotEmpty)
+      if (_malClientId.isNotEmpty)
         'MyAnimeList': Uri.https('myanimelist.net', '/v1/oauth2/authorize', {
           'response_type': 'code',
-          'client_id': SyncConfig.malClientId,
+          'client_id': _malClientId,
           'code_challenge': 'a' * 64,
           'code_challenge_method': 'plain',
-          'redirect_uri': SyncConfig.signInRedirect,
+          'redirect_uri': '$kMalRedirect',
           'state': 'st4te',
         }),
-      if (SyncConfig.anilistClientId.isNotEmpty)
+      if (_aniListClientId.isNotEmpty)
         'AniList': Uri.https('anilist.co', '/api/v2/oauth/authorize', {
-          'client_id': SyncConfig.anilistClientId,
+          'client_id': _aniListClientId,
           'response_type': 'token',
         }),
     };

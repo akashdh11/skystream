@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /*
  * Runs real Nuvio provider bundles inside a real QuickJS build using the exact
- * polyfill SkyStream ships (lib/core/nuvio/data/nuvio_polyfill.dart).
+ * polyfill SkyStream ships (packages/sky_extensions/lib/src/nuvio/worker/nuvio_polyfill_js.dart).
  *
  *   npm ci --prefix tool       (once: QuickJS and cheerio, from tool/package-lock.json)
  *   node tool/nuvio_qjs_harness.js <providers-dir> [--id 634649] [--type movie]
- *                                  [--only 4khdhub,hdhub4u] [--timeout 45]
+ *                                  [--only provider-a,provider-b] [--timeout 45]
+ *   The TMDB key is read from $TMDB_API_KEY only; there is no flag for it.
  *
  * The bridge channels mirror the Dart ones (fetch through node fetch, cheerio
  * through the cheerio package, crypto through node:crypto) so a provider that
@@ -31,7 +32,11 @@ const SEASON = flag('season', null);
 const EPISODE = flag('episode', null);
 const TIMEOUT_MS = Number(flag('timeout', 45)) * 1000;
 const ONLY = (flag('only', '') || '').split(',').filter(Boolean);
-const TMDB_KEY = flag('key', '439c478a771f35c05022f9feabcca01c');
+// The TMDB key comes from the environment (`TMDB_API_KEY`) only, never from a
+// flag (which a shell history keeps) or this file. With none, scrapers that
+// need one are skipped.
+const TMDB_KEY = process.env.TMDB_API_KEY || '';
+const NEEDS_TMDB_KEY = /TMDB_API_KEY|TMDB_KEY|api\.themoviedb\.org/;
 const VERBOSE = args.includes('--verbose');
 const CONCURRENCY = Number(flag('concurrency', 1));
 // Mirror flutter_js's bridge, which jsonDecodes every message.
@@ -45,19 +50,21 @@ args.forEach((a, i) => {
   }
 });
 
+// The polyfill is the Dart constant `kNuvioPolyfillJs`, a raw string between
+// `const String kNuvioPolyfillJs = r'''` and the closing `''';`. It holds no
+// run value: it reads them from the `nuvio_identity` channel, answered below.
 function loadPolyfill() {
   const dart = fs.readFileSync(
-    path.join(__dirname, '..', 'lib', 'core', 'nuvio', 'data', 'nuvio_polyfill.dart'),
+    path.join(__dirname, '..', 'packages', 'sky_extensions', 'lib', 'src', 'nuvio', 'worker', 'nuvio_polyfill_js.dart'),
     'utf8'
   );
-  const start = dart.indexOf('>>>NUVIO_POLYFILL_START');
-  const end = dart.indexOf('<<<NUVIO_POLYFILL_END');
-  if (start < 0 || end < 0) throw new Error('polyfill markers missing');
-  const chunk = dart.substring(start, end);
-  const open = chunk.indexOf("r'''");
-  const close = chunk.lastIndexOf("''';");
-  if (open < 0 || close < 0) throw new Error('polyfill string not found');
-  return chunk.substring(open + 4, close);
+  const marker = "const String kNuvioPolyfillJs = r'''";
+  const start = dart.indexOf(marker);
+  if (start < 0) throw new Error('polyfill constant missing');
+  const open = start + marker.length;
+  const close = dart.indexOf("''';", open);
+  if (close < 0) throw new Error('polyfill string not found');
+  return dart.substring(open, close);
 }
 
 const POLYFILL_FILE = flag('polyfill', null);
@@ -228,6 +235,9 @@ async function runProvider(QuickJS, file) {
     }
     let out = '';
     switch (channel) {
+      case 'nuvio_identity':
+        out = JSON.stringify({ scraperId: 'harness', settings: SETTINGS_VALUES, tmdbKey: TMDB_KEY });
+        break;
       case 'nuvio_log':
         logs.push(typeof payload === 'string' ? payload : message);
         if (VERBOSE) console.log('   [' + name + ']', message);
@@ -268,6 +278,11 @@ async function runProvider(QuickJS, file) {
   }
 
   const started = Date.now();
+  if (!TMDB_KEY && NEEDS_TMDB_KEY.test(code)) {
+    try { vm.dispose(); } catch (e) {}
+    try { runtime.dispose(); } catch (e) {}
+    return { name, status: 'skipped', count: 0, error: 'needs a TMDB key (set TMDB_API_KEY)', seconds: '0.0', sample: undefined, logs: [] };
+  }
   let status = 'ok';
   let streams = [];
   let error = null;
@@ -364,6 +379,9 @@ async function doFetch(payload) {
 }
 
 (async () => {
+  if (!TMDB_KEY) {
+    console.log('No TMDB key (TMDB_API_KEY is not set): scrapers that need one are skipped.');
+  }
   const QuickJS = await getQuickJS();
   let files = fs.readdirSync(providersDir).filter((f) => f.endsWith('.js'));
   if (ONLY.length) files = files.filter((f) => ONLY.includes(path.basename(f, '.js')));
@@ -399,6 +417,6 @@ async function doFetch(payload) {
   }
   console.log('\n--- ' + results.length + ' providers: links=' + by('links') +
     ' empty=' + by('empty') + ' error=' + by('error') +
-    ' crash=' + by('crash') + ' timeout=' + by('timeout'));
+    ' crash=' + by('crash') + ' timeout=' + by('timeout') + ' skipped=' + by('skipped'));
   fs.writeFileSync('/tmp/nuvio_harness_results.json', JSON.stringify(results, null, 2));
 })();

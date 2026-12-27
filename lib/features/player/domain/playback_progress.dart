@@ -5,13 +5,9 @@
 /// reported position is not safe to read at the moments progress most needs
 /// saving**.
 ///
-/// On libVLC, `setSource`, `stop()` and end-of-media each push a snapshot with
-/// `position = 0`. Worse, `VlcPlayerValue.fromEvent` merges into the previous
-/// value, so in the window between `setMedia()` returning and the first
-/// snapshot arriving, `controller.value` still describes the *previous* media —
-/// long enough to write the old episode's position under the new episode's key.
-/// The old media_kit path had the same shape of bug through `state.useExoPlayer`
-/// reading an idle handle and persisting a zero.
+/// A stop leaves an engine nowhere in the film, at zero. And until the engine
+/// has the next media its value still describes the *previous* one — long
+/// enough to write the old episode's position under the new episode's key.
 ///
 /// The answer to both is the same and is why [ProgressSample] carries a
 /// [ProgressSample.token]: sample only while playback is actually running,
@@ -21,26 +17,27 @@ library;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
+import 'package:sky_core/sky_core.dart'
+    show
+        Episode,
+        MultimediaContentType,
+        MultimediaItem,
+        kCompletedFraction,
+        isSeenAt,
+        kMinResumableDuration,
+        kMinResumeFraction,
+        kStartsOverFraction,
+        kWatchedAgainFraction,
+        isInCredits,
+        placeOnceSeen,
+        resumablePosition;
 
-import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../common/tracking/sync_progress_item.dart';
+import '../../../common/tracking/watch_tracker.dart';
+import '../../../core/storage/episode_watch_repository.dart';
 import '../../../core/storage/history_repository.dart';
-import '../../library/presentation/history_provider.dart';
-import '../../tracking/data/sync_manager.dart';
-import '../../tracking/domain/sync_progress_item.dart';
+import '../../library/library.dart' show watchHistoryProvider;
 import 'stream_resolver.dart' show ProviderReader;
-
-/// Shorter than this and there is nothing worth resuming — and a value this
-/// small usually means the engine has not determined the real duration yet.
-const Duration kMinResumableDuration = Duration(seconds: 30);
-
-/// How long a cross-device resume lookup may delay playback starting.
-///
-/// It runs before the engine is handed the media, so this is dead time the
-/// user watches a spinner for. Past it, the local resume point wins.
-const Duration _kSyncedResumeBudget = Duration(seconds: 3);
-
-/// Treated as finished. Matches the old controller's `progressPercent >= 90`.
-const double kCompletedFraction = 0.90;
 
 /// A position/duration pair known to belong to one specific media session.
 @immutable
@@ -72,108 +69,197 @@ class ProgressSample {
   }
 
   bool get isComplete => fraction >= kCompletedFraction;
+
+  /// Whether it is far enough into the title to be more than a look at it.
+  bool get isBegun => fraction >= kMinResumeFraction;
+
+  /// Whether a finished title is watched again from here.
+  bool get isAgain => fraction < kWatchedAgainFraction;
+
+  /// Whether whoever leaves here has seen the title, whose closing [credits] start
+  /// there.
+  bool isSeen(Iterable<Duration> credits) =>
+      isSeenAt(position, duration: duration, credits: credits);
+
+  /// Whether it is in the closing [credits], which start there.
+  bool isIn(Iterable<Duration> credits) =>
+      isInCredits(position, duration: duration, credits: credits);
+
+  /// The place to store for whoever is done with it: it starts over from there.
+  ProgressSample get onceSeen => ProgressSample(
+    position: placeOnceSeen(position, duration: duration),
+    duration: duration,
+    token: token,
+  );
 }
 
 /// Where a session should start, resolved once before the engine is handed the
 /// media so there is no seek to schedule and nothing to race.
 @immutable
 class ResumePoint {
-  const ResumePoint({required this.position, required this.total});
+  const ResumePoint({
+    required this.position,
+    required this.total,
+    this.isElsewhere = false,
+    this.isFinished = false,
+  }) : share = null;
+
+  /// A place that only another device has: a [share] of the title, whose length
+  /// nobody here knows before it plays.
+  const ResumePoint.atShare(double this.share)
+    : position = Duration.zero,
+      total = Duration.zero,
+      isElsewhere = true,
+      isFinished = false;
 
   final Duration position;
 
   /// The stored duration the position was recorded against, for display.
   final Duration total;
+
+  /// How much of the title was seen, where that is all there is to go by.
+  final double? share;
+
+  /// Whether another device was here, and not this one.
+  final bool isElsewhere;
+
+  /// Whether the title was finished here: it goes on for its last minutes, and
+  /// every list and every service has it as watched already.
+  final bool isFinished;
+
+  /// Whether nothing but the last minutes are left to see from here.
+  bool get isSeen => switch (share) {
+    final share? => share >= kCompletedFraction,
+    null => total > Duration.zero && position >= total * kCompletedFraction,
+  };
+
+  /// The same place in a source that is [total] long. Null while that is too
+  /// short to resume in: the first length of some films is a few seconds.
+  ResumePoint? within(Duration total) => total < kMinResumableDuration
+      ? null
+      : ResumePoint(
+          position:
+              total *
+              (share ?? position.inMicroseconds / this.total.inMicroseconds),
+          total: total,
+          isElsewhere: isElsewhere,
+        );
 }
 
 /// Reads the stored resume point for [item]/[episode], or null when there is
-/// nothing worth resuming.
+/// nothing worth resuming ([resumablePosition]).
 ///
-/// All three suppressions are read-side and deliberate. The old path had no
-/// explicit near-end guard, which let a finished episode resume at ~90% forever
-/// through the legacy `EP_` row.
+/// The rule is asked on the read side, and deliberately: a place is stored to the
+/// very end, and what is past the last one to go on from starts over.
 ResumePoint? resumePointFor({
   required ProviderReader read,
   required MultimediaItem item,
   required Episode? episode,
   required String videoUrl,
 }) {
-  if (item.contentType == MultimediaContentType.livestream) return null;
-
-  final stored = _storedProgress(
+  final stored = _storedPlace(
     read: read,
     item: item,
     episode: episode,
     videoUrl: videoUrl,
   );
-  if (stored.positionMs <= 0 || stored.durationMs <= 0) return null;
-  if (stored.durationMs < kMinResumableDuration.inMilliseconds) return null;
-
-  return _resumeAt(stored.positionMs / stored.durationMs, stored.durationMs);
+  if (stored == null) return null;
+  final point = _resumeAt(
+    Duration(milliseconds: stored.positionMs),
+    Duration(milliseconds: stored.durationMs),
+    live: item.contentType == MultimediaContentType.livestream,
+  );
+  if (point == null || !_isEnded(read, item, episode, videoUrl, point)) {
+    return point;
+  }
+  return ResumePoint(
+    position: point.position,
+    total: point.total,
+    isFinished: true,
+  );
 }
 
-/// The position/duration pair this device has on disk, whatever shape of row
-/// holds it. Series progress lives under a per-episode key, films under the
-/// title's own.
-({int positionMs, int durationMs}) _storedProgress({
+/// Whether what is about to play at [point] was watched to its end before, by its
+/// mark and not by its place: one that an older version left there wasn't.
+///
+/// A film loses its mark once it is watched again. An episode keeps its tick, so
+/// one that is left in its middle is being watched again, unless the viewer had
+/// only gone back a little in it: then its series still stands on another one.
+bool _isEnded(
+  ProviderReader read,
+  MultimediaItem item,
+  Episode? episode,
+  String videoUrl,
+  ResumePoint point,
+) {
+  if (!_isSeries(item)) {
+    return read(historyRepositoryProvider).isEnded(item.url);
+  }
+  if (point.position < point.total * kWatchedAgainFraction) return false;
+  final its = episode ?? Episode(name: '', url: videoUrl);
+  final marks = read(episodeWatchRepositoryProvider);
+  if (!(marks.getExplicitState(item.url, its) ?? false)) return false;
+  return point.position >= point.total * kCompletedFraction ||
+      !_standsOn(read, item, its);
+}
+
+/// Whether Continue watching has the series [item] at [episode].
+bool _standsOn(ProviderReader read, MultimediaItem item, Episode episode) {
+  final row = read(watchHistoryProvider)
+      .firstWhereOrNull((row) => row.item.url == item.url);
+  return row != null &&
+      (row.lastEpisodeUrl == episode.url ||
+          episode.hasNumber &&
+              row.season == episode.season &&
+              row.episode == episode.episode);
+}
+
+/// The place this device has on disk for what is about to play, and when it
+/// was stored: a series keeps one for each episode, a film its own.
+({int positionMs, int durationMs, int updatedAtMs})? _storedPlace({
   required ProviderReader read,
   required MultimediaItem item,
   required Episode? episode,
   required String videoUrl,
+}) => read(historyRepositoryProvider).placeOf(
+  item,
+  // Of an episode opened by its address alone, that is all there is to go by.
+  _isSeries(item) ? episode ?? Episode(name: '', url: videoUrl) : null,
+);
+
+/// The resume point at [position] of [total], for the local and the
+/// cross-device paths alike, or null where playback starts over.
+ResumePoint? _resumeAt(
+  Duration position,
+  Duration total, {
+  bool live = false,
+  bool isElsewhere = false,
 }) {
-  final repo = read(historyRepositoryProvider);
-  if (!_isSeries(item)) {
-    return (
-      positionMs: repo.getPosition(item.url),
-      durationMs: repo.getDuration(item.url),
-    );
-  }
-  final url = episode?.url ?? videoUrl;
-  return (
-    positionMs: repo.getEpisodePosition(
-      url,
-      mainUrl: item.url,
-      season: episode?.season,
-      episode: episode?.episode,
-    ),
-    durationMs: repo.getEpisodeDuration(
-      url,
-      mainUrl: item.url,
-      season: episode?.season,
-      episode: episode?.episode,
-    ),
+  final place = resumablePosition(
+    position: position,
+    duration: total,
+    live: live,
   );
+  return place == null
+      ? null
+      : ResumePoint(position: place, total: total, isElsewhere: isElsewhere);
 }
 
-/// Turns a fraction of [durationMs] into a resume point, applying the two
-/// read-side suppressions shared by the local and the cross-device paths.
-ResumePoint? _resumeAt(double fraction, int durationMs) {
-  // Near the start there is nothing to restore; near the end the user has
-  // finished and wants the next thing, not the last 30 seconds again.
-  if (fraction < 0.01 || fraction >= kCompletedFraction) return null;
-  return ResumePoint(
-    position: Duration(milliseconds: (durationMs * fraction).round()),
-    total: Duration(milliseconds: durationMs),
-  );
-}
-
-/// How much remote progress is worth acting on.
-///
-/// Five seconds of a two-hour film on another device is an accidental tap, not
-/// a place to resume from. Mirrors the local write threshold.
-const double _kMinSyncedFraction = 0.05;
-
-/// Resolves where to start, preferring whichever device wrote most recently.
+/// Resolves where to start, preferring whichever device wrote most recently:
+/// for an episode, the time of its own place and not that of its series.
 ///
 /// [resumePointFor] only ever sees this device's Hive, so a viewer who paused
-/// on the television and picked up their phone starts from scratch — even
-/// though the app already pulls remote playback progress. `syncedProgress` had
-/// no consumer outside the home dashboard; this is the old controller's
-/// local-versus-synced comparison (player_controller.dart:3239-3316) put back.
+/// on the television and picked up their phone would start from scratch. So
+/// what the trackers know is asked too ([WatchTracker.progress]), and compared
+/// here, the one place where that is done: the trackers move no stored place.
 ///
-/// Remote progress arrives as a bare percentage, so it is only usable when this
-/// device has a stored duration to scale it against. Without one the local
-/// answer stands rather than a guess being made.
+/// Remote progress arrives as a bare percentage. Without a stored duration to
+/// scale it against it is handed on as it is ([ResumePoint.atShare]), and the
+/// source that plays says what it is a share of.
+///
+/// The answer can come long after the film has started, and the trackers have
+/// their own limit for it. It goes by what this device knew when it was asked:
+/// the play that has begun since stores places as well.
 Future<ResumePoint?> resolveResumePoint({
   required ProviderReader read,
   required MultimediaItem item,
@@ -187,15 +273,16 @@ Future<ResumePoint?> resolveResumePoint({
     videoUrl: videoUrl,
   );
   if (item.contentType == MultimediaContentType.livestream) return local;
+  final stored = _storedPlace(
+    read: read,
+    item: item,
+    episode: episode,
+    videoUrl: videoUrl,
+  );
 
   final List<SyncProgressItem> synced;
   try {
-    // Every linked tracker is pulled sequentially here, and none of those
-    // services sets a Dio timeout - so on a flaky connection this sat in front
-    // of setMedia indefinitely, showing a spinner instead of the video. A
-    // resume point is a convenience; the local one is already in hand.
-    synced = await read(syncedProgressProvider.future)
-        .timeout(_kSyncedResumeBudget, onTimeout: () => const []);
+    synced = await read(watchTrackerProvider).progress();
   } catch (e) {
     // Trackers are optional and the pull is a network call. A tracker being
     // down must not cost the viewer the position this device already knows.
@@ -206,30 +293,28 @@ Future<ResumePoint?> resolveResumePoint({
   if (remote == null) return local;
 
   final fraction = remote.progressPercentage / 100;
-  if (fraction < _kMinSyncedFraction) return local;
+  // An accidental tap on another device is no place to resume from.
+  if (fraction < kMinResumeFraction) return local;
 
-  final repo = read(historyRepositoryProvider);
-  final localWrittenAt = repo
-      .getWatchHistory()
-      .firstWhereOrNull((h) => _sameRow(h, item, episode))
-      ?.timestamp;
-  if (localWrittenAt != null &&
-      localWrittenAt >= remote.pausedAt.millisecondsSinceEpoch) {
+  // A row without a place counts as none, however new it is: finishing the
+  // episode before this one stamps it.
+  if (stored != null &&
+      stored.positionMs > 0 &&
+      stored.updatedAtMs >= remote.pausedAt.millisecondsSinceEpoch) {
     return local;
   }
 
-  final durationMs = _storedProgress(
-    read: read,
-    item: item,
-    episode: episode,
-    videoUrl: videoUrl,
-  ).durationMs;
-  if (durationMs < kMinResumableDuration.inMilliseconds) return local;
+  final total = Duration(milliseconds: stored?.durationMs ?? 0);
+  if (total < kMinResumableDuration) {
+    return fraction < kStartsOverFraction
+        ? ResumePoint.atShare(fraction)
+        : null;
+  }
 
   // Null rather than [local] when the remote says finished: the remote entry is
   // the newer of the two, so resuming this device's stale mid-point would drop
   // the viewer back into something they have already watched elsewhere.
-  return _resumeAt(fraction, durationMs);
+  return _resumeAt(total * fraction, total, isElsewhere: true);
 }
 
 /// The remote entry describing this exact episode, or null.
@@ -238,12 +323,17 @@ Future<ResumePoint?> resolveResumePoint({
 /// The old controller wrote `p.tmdbId == _item.tmdbId?.toString()`, which is
 /// true when neither has one — so an untagged local title matched the first
 /// untagged remote entry and resumed at a stranger's position.
+///
+/// An episode is told by its number, so one whose number is only its place in
+/// the list ([Episode.numberIsPlace]) has none: the entry at that place on the
+/// day the tracker heard of it can be another one.
 SyncProgressItem? _syncedMatch(
   List<SyncProgressItem> synced,
   MultimediaItem item,
   Episode? episode,
 ) {
   final isSeries = _isSeries(item);
+  if (isSeries && (episode?.numberIsPlace ?? false)) return null;
   final tmdb = item.tmdbId?.toString();
   final imdb = item.imdbId;
   final title = item.title.toLowerCase();
@@ -263,13 +353,6 @@ SyncProgressItem? _syncedMatch(
   });
 }
 
-/// Whether a history row is the one this session is writing to.
-bool _sameRow(HistoryItem row, MultimediaItem item, Episode? episode) {
-  if (row.item.url != item.url) return false;
-  if (!_isSeries(item)) return true;
-  return row.season == episode?.season && row.episode == episode?.episode;
-}
-
 bool _isSeries(MultimediaItem item) =>
     item.contentType == MultimediaContentType.series ||
     item.contentType == MultimediaContentType.anime;
@@ -284,30 +367,24 @@ bool _isSeries(MultimediaItem item) =>
 /// previous one.
 ///
 /// Reading the stored values back and rewriting them keeps the card pointing at
-/// the right episode without touching its position.
+/// the right episode without touching its position. A place where [next] was
+/// finished is none to come to from the episode before: it starts over.
 void rollForwardHistory({
   required ProviderReader read,
   required MultimediaItem item,
   required Episode next,
 }) {
-  final repo = read(historyRepositoryProvider);
-  final positionMs = repo.getEpisodePosition(
-    next.url,
-    mainUrl: item.url,
-    season: next.season,
-    episode: next.episode,
-  );
-  final durationMs = repo.getEpisodeDuration(
-    next.url,
-    mainUrl: item.url,
-    season: next.season,
-    episode: next.episode,
-  );
+  final stored = read(historyRepositoryProvider).placeOf(item, next);
+  final place =
+      stored != null &&
+          stored.positionMs >= stored.durationMs * kCompletedFraction
+      ? null
+      : stored;
 
   read(watchHistoryProvider.notifier).saveProgress(
     item.copyWith(provider: item.provider ?? 'Unknown'),
-    positionMs > 0 ? positionMs : 0,
-    durationMs > 0 ? durationMs : 0,
+    place?.positionMs ?? 0,
+    place?.durationMs ?? 0,
     // The next episode's source is unknown until it resolves; leaving this null
     // makes the resolver pick fresh rather than reuse the finished episode's.
     lastStreamUrl: null,
@@ -357,7 +434,14 @@ class PlaybackProgressRecorder {
   /// per-tick listener does not hammer storage. Matches the old controller.
   static const double _writeThresholdFraction = 0.05;
 
-  Duration _lastWritten = Duration.zero;
+  /// Whether the last write was of a place far enough in to count
+  /// ([ProgressSample.isBegun]). The first one that is goes past the rate limit.
+  bool _isIn = false;
+
+  /// The place of the last write, which the next one has to move away from.
+  /// Null when the viewer has gone back into a finished title: the history has
+  /// moved on, so there may be no row left.
+  Duration? _lastWritten = Duration.zero;
 
   bool get isSeries =>
       item.contentType == MultimediaContentType.series ||
@@ -369,18 +453,45 @@ class PlaybackProgressRecorder {
   bool get isCompleted => _completed;
   bool _completed = false;
 
+  /// Whether [_completed] was so before this session.
+  bool _wasFinished = false;
+
+  /// The session goes on from [place], where the title was finished before, so it
+  /// stays so: the place is all that changes, until the viewer is back in its
+  /// first half ([ProgressSample.isAgain]). Null takes that back.
+  void resumesFinished(Duration? place) {
+    if (place == null && !_wasFinished) return;
+    _wasFinished = _completed = _isIn = place != null;
+    _lastWritten = place ?? Duration.zero;
+  }
+
+  bool _closed = false;
+
+  /// Ends the session: nothing is recorded any more. The engine reports on
+  /// until the player's page has faded out.
+  void close() => _closed = true;
+
   /// Records [sample] if it is worth recording.
   ///
   /// [force] skips the rate limit — use it at pause, teardown and episode
   /// change, where this is the last chance to write.
   ///
-  /// Returns true when a write was dispatched.
+  /// The first sample past [kCompletedFraction] skips it too, and is the last
+  /// one that moves anything: the history moves on from the title at that line,
+  /// and must not come back to it. The place alone is written on, for whoever
+  /// opens the title again to see its last minutes.
+  ///
+  /// So does the first one past [kMinResumeFraction]: from there on the title is
+  /// in Continue watching, and its series on this episode. What is before it is a
+  /// look at it, which is only written over a place of this very film or episode.
+  ///
+  /// Returns true when the title has a row in the history from this write on.
   bool record(
     ProgressSample sample, {
     String? lastStreamUrl,
     bool force = false,
   }) {
-    if (sample.token != token) return false;
+    if (_closed || sample.token != token) return false;
     if (item.contentType == MultimediaContentType.livestream) return false;
     if (!sample.isWritable) return false;
 
@@ -393,15 +504,27 @@ class PlaybackProgressRecorder {
     // the screen last held, which after completion still describes the finished
     // episode; letting that reopen the latch is exactly the bug the latch
     // exists for. A real rewind always announces itself on the live path first.
-    if (_completed && !force && !sample.isComplete) _completed = false;
+    //
+    // What was finished an earlier day takes more than a look back at what was
+    // before ([resumesFinished]).
+    if (_completed &&
+        !force &&
+        (_wasFinished ? sample.isAgain : !sample.isComplete)) {
+      _completed = _wasFinished = false;
+      _lastWritten = null;
+    }
 
     // Once this episode is finished, Continue Watching has been rolled forward
-    // to the next one. A later write - and dispose() always forces one - would
-    // point the row back at the episode just completed.
-    if (_completed) return false;
+    // to the next one. A later write that moved it - and dispose() always forces
+    // one - would point the row back at the episode just completed.
+    final moves = sample.isBegun && !_completed;
+    if (_completed && !_wasFinished && !sample.isComplete) return false;
 
-    if (!force) {
-      final moved = (sample.position - _lastWritten).abs();
+    final last = _lastWritten;
+    final isFirst =
+        sample.isBegun && !_isIn || sample.isComplete && !_completed;
+    if (!force && !isFirst && last != null) {
+      final moved = (sample.position - last).abs();
       final threshold =
           sample.duration.inMilliseconds * _writeThresholdFraction;
       if (moved.inMilliseconds < threshold) return false;
@@ -412,39 +535,73 @@ class PlaybackProgressRecorder {
     final position = sample.position > sample.duration
         ? sample.duration
         : sample.position;
+    // It would change nothing but the time.
+    if (!moves && position == last) return false;
 
     _lastWritten = position;
+    _isIn = sample.isBegun;
     if (sample.isComplete) _completed = true;
 
-    final provider = item.provider ?? 'Unknown';
-    final toSave = item.copyWith(provider: provider);
+    _save(sample, position, lastStreamUrl: lastStreamUrl, moves: moves);
+    return moves;
+  }
 
+  /// Stores [position] of what [sample] says. Unless it [moves] the history, only
+  /// over a place that this has there already.
+  void _save(
+    ProgressSample sample,
+    Duration position, {
+    required String? lastStreamUrl,
+    required bool moves,
+  }) {
+    // Found again by a number only where that says which episode it is.
+    final byNumber = moves || (episode?.hasNumber ?? false);
     read(watchHistoryProvider.notifier).saveProgress(
-      toSave,
+      item.copyWith(provider: item.provider ?? 'Unknown'),
       position.inMilliseconds,
       sample.duration.inMilliseconds,
       lastStreamUrl: lastStreamUrl,
-      // Series rows are keyed by episode as well as title; without this the
-      // per-episode row is never written and resume falls back to the title.
+      // A series has a row for each episode as well, by this address: without
+      // it none is written, and resume falls back to the title's.
+      lastEpisodeUrl: isSeries ? (episode?.url ?? videoUrl) : null,
+      season: byNumber ? episode?.season : null,
+      episode: byNumber ? episode?.episode : null,
+      episodeTitle: episode?.name,
+      episodePosterUrl: episode?.posterUrl,
+      moves: moves,
+    );
+  }
+
+  /// Records that a livestream was watched, without a position.
+  ///
+  /// One that its source calls a film or a series is one only by the engine's
+  /// word, [saidLive]. It keeps [lastStreamUrl], the link that played, and its
+  /// episode, as any other of its kind does. Should it become a recording, its
+  /// first place is written at once.
+  ///
+  /// [keeps] is a place that the title had before: the row is all there is of
+  /// it, and the word can be wrong.
+  void recordLivestream({
+    bool saidLive = false,
+    String? lastStreamUrl,
+    ResumePoint? keeps,
+  }) {
+    final typed = item.contentType == MultimediaContentType.livestream;
+    if (_closed || !(typed || saidLive)) return;
+    _completed = false;
+    _lastWritten = null;
+    final provider = item.provider ?? 'Unknown';
+    final place = typed || keeps?.total == Duration.zero ? null : keeps;
+    read(watchHistoryProvider.notifier).saveProgress(
+      item.copyWith(provider: provider),
+      place?.position.inMilliseconds ?? 0,
+      place?.total.inMilliseconds ?? 0,
+      lastStreamUrl: typed ? null : lastStreamUrl,
       lastEpisodeUrl: isSeries ? (episode?.url ?? videoUrl) : null,
       season: episode?.season,
       episode: episode?.episode,
       episodeTitle: episode?.name,
       episodePosterUrl: episode?.posterUrl,
-    );
-    return true;
-  }
-
-  /// Records that a livestream was watched, without a position.
-  void recordLivestream() {
-    if (item.contentType != MultimediaContentType.livestream) return;
-    final provider = item.provider ?? 'Unknown';
-    read(watchHistoryProvider.notifier).saveProgress(
-      item.copyWith(provider: provider),
-      0,
-      0,
-      lastStreamUrl: null,
-      lastEpisodeUrl: null,
     );
   }
 }

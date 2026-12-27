@@ -2,24 +2,28 @@
 // ignore_for_file: riverpod_lint/avoid_public_notifier_properties
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_core/sky_core.dart'
+    show Episode, MultimediaContentType, MultimediaItem, resumablePosition;
 import 'package:skystream/features/library/presentation/history_provider.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
 import 'package:skystream/features/player/domain/playback_progress.dart';
 import 'package:skystream/core/storage/history_repository.dart';
 import 'package:skystream/features/player/domain/stream_resolver.dart';
-import 'package:skystream/features/tracking/domain/sync_progress_item.dart';
+import 'package:skystream/common/tracking/sync_progress_item.dart';
+
+import '../../support/fake_watch_tracker.dart';
 
 void main() {
-  ProgressSample sample(int posMs, int durMs, {int token = 1}) => ProgressSample(
-    position: Duration(milliseconds: posMs),
-    duration: Duration(milliseconds: durMs),
-    token: token,
-  );
+  ProgressSample sample(int posMs, int durMs, {int token = 1}) =>
+      ProgressSample(
+        position: Duration(milliseconds: posMs),
+        duration: Duration(milliseconds: durMs),
+        token: token,
+      );
 
   group('ProgressSample', () {
     test('a stopped or freshly-swapped engine reports zero and is unwritable', () {
-      // libVLC pushes position 0 on setSource, stop() and end-of-media. This
-      // is the guard that stops a real position being overwritten with it.
+      // An engine says position 0 as it opens and once it has stopped. This is
+      // the guard that stops a real position being overwritten with it.
       expect(sample(0, 3600000).isWritable, isFalse);
     });
 
@@ -33,9 +37,9 @@ void main() {
       expect(sample(1800000, 3600000).fraction, 0.5);
     });
 
-    test('completion is 90 percent', () {
-      expect(sample(3239000, 3600000).isComplete, isFalse);
-      expect(sample(3240000, 3600000).isComplete, isTrue);
+    test('completion is 85 percent', () {
+      expect(sample(3059000, 3600000).isComplete, isFalse);
+      expect(sample(3060000, 3600000).isComplete, isTrue);
     });
 
     test('a zero duration never divides', () {
@@ -91,10 +95,11 @@ void main() {
       expect(recorder.record(sample(600000, 3600000)), isFalse);
     });
 
-    test('stops writing once completion latches, so the rollover survives', () {
+    test('moves nothing once completion latches, so the rollover survives', () {
       // dispose() always forces a final write. Without this guard that write
       // would point Continue Watching back at the episode just finished,
-      // undoing the roll-forward to the next one.
+      // undoing the roll-forward to the next one. The place itself is kept, for
+      // whoever comes back for the last minutes.
       final stub = _StubHistory();
       final recorder = PlaybackProgressRecorder(
         // The recorder reads exactly one provider; the cast fails loudly if
@@ -111,15 +116,56 @@ void main() {
         token: 1, // matches the sample() helper's default
       );
 
-      // Cross 90%: this write happens and latches completion.
+      // Cross 85%: this write happens and latches completion.
       expect(recorder.record(sample(3400000, 3600000)), isTrue);
       expect(recorder.isCompleted, isTrue);
-      expect(stub.writes, 1);
+      expect(stub.moved, [3400000]);
 
-      // Everything after is refused, including the forced teardown flush.
+      // Nothing after it moves the row, the forced teardown flush neither.
       expect(recorder.record(sample(3500000, 3600000), force: true), isFalse);
+      expect(recorder.record(sample(3500000, 3600000), force: true), isFalse);
+      expect(stub.placed, [3500000], reason: 'once, for it says nothing new');
       expect(recorder.record(sample(3000000, 3600000), force: true), isFalse);
-      expect(stub.writes, 1);
+      expect(stub.moved, [3400000]);
+      expect(stub.placed, [3500000], reason: 'a flush from before the line');
+    });
+
+    test('the first sample past the line is written, however near to the last '
+        'write, and only places after it', () {
+      final stub = _StubHistory();
+      final recorder = recorderFor(
+        MultimediaContentType.movie,
+        read: <T>(_) => stub as T,
+      );
+      bool at(double percent) =>
+          recorder.record(sample((percent * 36000).round(), 3600000, token: 7));
+
+      expect(at(80.1), isTrue);
+      expect(at(84.9), isFalse, reason: 'too near to the last write');
+      expect(at(85), isTrue);
+      expect(recorder.isCompleted, isTrue);
+      expect([at(85.2), at(90), at(94.9), at(100)], everyElement(isFalse));
+      expect(stub.moved, [2883600, 3060000]);
+      expect(stub.placed, [3240000, 3600000], reason: 'as rarely as before it');
+    });
+
+    test('a rewind out of the credits is written at once, however short', () {
+      // The history moved on at the line, and may have no row for this now.
+      final stub = _StubHistory();
+      final recorder = recorderFor(
+        MultimediaContentType.movie,
+        read: <T>(_) => stub as T,
+      );
+      bool at(double percent) =>
+          recorder.record(sample((percent * 36000).round(), 3600000, token: 7));
+      expect(at(86), isTrue);
+
+      expect(at(84), isTrue);
+      expect(stub.lastPosition, 3024000);
+      expect(at(84.5), isFalse, reason: 'and from there as ever');
+      expect(at(85), isTrue, reason: 'finished once more');
+      expect(at(85.5), isFalse);
+      expect(stub.writes, 3);
     });
 
     test('is not complete until a write actually happens', () {
@@ -186,6 +232,140 @@ void main() {
     });
   });
 
+  group('PlaybackProgressRecorder.close', () {
+    PlaybackProgressRecorder recorderFor(
+      _StubHistory history,
+      MultimediaContentType type,
+    ) => PlaybackProgressRecorder(
+      read: <T>(_) => history as T,
+      item: MultimediaItem(
+        title: 'T',
+        url: 'https://example.com/t',
+        posterUrl: '',
+        contentType: type,
+      ),
+      episode: null,
+      videoUrl: 'https://example.com/t',
+      token: 1,
+    );
+
+    // The player's page fades out for up to half a second after Back, and the
+    // engine plays on until it has gone.
+    test('nothing is recorded after it, forced or not', () {
+      final history = _StubHistory();
+      final recorder = recorderFor(history, MultimediaContentType.movie);
+      expect(recorder.record(sample(600000, 3600000), force: true), isTrue);
+
+      recorder.close();
+
+      expect(recorder.record(sample(1800000, 3600000)), isFalse);
+      expect(recorder.record(sample(1800000, 3600000), force: true), isFalse);
+      expect(history.writes, 1);
+      expect(history.lastPosition, 600000);
+    });
+
+    test('nor is a livestream', () {
+      final history = _StubHistory();
+      recorderFor(history, MultimediaContentType.livestream)
+        ..close()
+        ..recordLivestream();
+      expect(history.writes, 0);
+    });
+  });
+
+  // The title pages ask the same rule, so that their buttons say what the
+  // player does.
+  group('the resume rule', () {
+    const length = 6000000; // 100 minutes: a minute is one per cent
+
+    ResumePoint? stored(
+      int positionMs, {
+      int durationMs = length,
+      MultimediaContentType type = MultimediaContentType.movie,
+    }) => resumePointFor(
+      read: <T>(_) => _StubRepo(
+        positionMs: positionMs,
+        durationMs: durationMs,
+        timestamp: 0,
+      ) as T,
+      item: MultimediaItem(
+        title: 'Film',
+        url: 'https://example.com/film',
+        posterUrl: '',
+        contentType: type,
+      ),
+      episode: null,
+      videoUrl: 'https://example.com/film',
+    );
+
+    test('is what a stored place goes by', () {
+      for (final positionMs in [
+        0, 114000, 120000, 3000000, 5094000, 5400000, 5694000, 5700000, //
+        6000000, 6100000,
+      ]) {
+        final position = Duration(milliseconds: positionMs);
+        const duration = Duration(milliseconds: length);
+        final point = stored(positionMs);
+        expect(
+          point?.position,
+          resumablePosition(position: position, duration: duration),
+          reason: '$position of $duration',
+        );
+        if (point != null) expect(point.total, duration);
+      }
+      expect(stored(15000, durationMs: 29000), isNull, reason: 'too short');
+      expect(stored(15000, durationMs: 0), isNull, reason: 'length unknown');
+      expect(
+        stored(3000000, type: MultimediaContentType.livestream),
+        isNull,
+        reason: 'live',
+      );
+    });
+
+    // 95 % of this length is no whole millisecond: cut to one, it would fall
+    // just short of the line and start in the credits.
+    test(
+      'and so does a place from another device, to the line itself',
+      () async {
+        const uneven = 7200006;
+        Future<ResumePoint?> synced(double percent) => resolveResumePoint(
+          read: <T>(_) {
+            final repo = _StubRepo(
+              positionMs: 600000,
+              durationMs: uneven,
+              timestamp: DateTime(2026).millisecondsSinceEpoch,
+            );
+            if (repo is T) return repo as T;
+            return (FakeWatchTracker()
+                  ..places = () async => [
+                    SyncProgressItem(
+                      title: 'Film',
+                      progressPercentage: percent,
+                      pausedAt: DateTime(2026, 1, 2),
+                      type: MultimediaContentType.movie,
+                    ),
+                  ])
+                as T;
+          },
+          item: MultimediaItem(
+            title: 'Film',
+            url: 'https://example.com/film',
+            posterUrl: '',
+            contentType: MultimediaContentType.movie,
+          ),
+          episode: null,
+          videoUrl: 'https://example.com/film',
+        );
+
+        expect(await synced(95), isNull);
+        expect(
+          (await synced(94.9))?.position.inMilliseconds,
+          closeTo(uneven * 0.949, 1),
+        );
+      },
+    );
+  });
+
   group('resolveResumePoint', () {
     final movie = MultimediaItem(
       title: 'Film',
@@ -198,7 +378,7 @@ void main() {
     ProviderReader readerOf(_StubRepo repo, List<SyncProgressItem> synced) =>
         <T>(_) {
           if (repo is T) return repo as T;
-          return Future<List<SyncProgressItem>>.value(synced) as T;
+          return (FakeWatchTracker()..places = () async => synced) as T;
         };
 
     SyncProgressItem remote({
@@ -252,6 +432,44 @@ void main() {
       expect(resolved?.position, const Duration(minutes: 10));
     });
 
+    test("a row without a place doesn't count, however new it is", () async {
+      // Finishing an episode points the title at the next one, and stamps
+      // that one's row with the time of it.
+      final show = MultimediaItem(
+        title: 'Show',
+        url: 'https://example.com/show',
+        posterUrl: '',
+        contentType: MultimediaContentType.series,
+        tmdbId: 42,
+      );
+      final next = Episode(
+        name: 'Two',
+        url: 'https://example.com/show/2',
+        season: 1,
+        episode: 2,
+      );
+      final repo = _StubRepo(
+        positionMs: 0,
+        durationMs: 7200000,
+        timestamp: DateTime(2026, 1, 3).millisecondsSinceEpoch,
+      );
+      final resolved = await resolveResumePoint(
+        read: readerOf(repo, [
+          remote(
+            percent: 40,
+            pausedAt: DateTime(2026, 1, 2),
+            type: MultimediaContentType.series,
+            season: 1,
+            episode: 2,
+          ),
+        ]),
+        item: show,
+        episode: next,
+        videoUrl: next.url,
+      );
+      expect(resolved?.position, const Duration(minutes: 48));
+    });
+
     test('ignores a remote entry for a different title', () async {
       // Both sides carry a tmdbId, so the title fallback must never be reached.
       final repo = _StubRepo(
@@ -261,11 +479,7 @@ void main() {
       );
       final resolved = await resolveResumePoint(
         read: readerOf(repo, [
-          remote(
-            percent: 50,
-            pausedAt: DateTime(2026, 1, 2),
-            tmdbId: '999',
-          ),
+          remote(percent: 50, pausedAt: DateTime(2026, 1, 2), tmdbId: '999'),
         ]),
         item: movie,
         episode: null,
@@ -282,7 +496,7 @@ void main() {
       );
       final resolved = await resolveResumePoint(
         read: readerOf(repo, [
-          remote(percent: 2, pausedAt: DateTime(2026, 1, 2)),
+          remote(percent: 1.9, pausedAt: DateTime(2026, 1, 2)),
         ]),
         item: movie,
         episode: null,
@@ -308,6 +522,30 @@ void main() {
       expect(resolved, isNull);
     });
 
+    test('a remote share of a title never played here is handed on, but for '
+        'its first and last part', () async {
+      Future<ResumePoint?> elsewhere(double percent) => resolveResumePoint(
+        read: readerOf(_StubRepo(positionMs: 0, durationMs: 0, timestamp: 0), [
+          remote(percent: percent, pausedAt: DateTime(2026, 1, 2)),
+        ]),
+        item: movie,
+        episode: null,
+        videoUrl: movie.url,
+      );
+      final point = await elsewhere(40);
+      expect(point?.share, 0.4);
+      expect(point?.position, Duration.zero);
+      expect(
+        point?.within(const Duration(hours: 2))?.position,
+        const Duration(minutes: 48),
+      );
+      expect(point?.within(const Duration(seconds: 20)), isNull);
+      expect((await elsewhere(2))?.share, 0.02);
+      expect(await elsewhere(1.9), isNull);
+      expect((await elsewhere(94.9))?.share, closeTo(0.949, 1e-9));
+      expect(await elsewhere(95), isNull);
+    });
+
     test('falls back to local when the tracker pull throws', () async {
       final repo = _StubRepo(
         positionMs: 600000,
@@ -317,9 +555,8 @@ void main() {
       final resolved = await resolveResumePoint(
         read: <T>(_) {
           if (repo is T) return repo as T;
-          return Future<List<SyncProgressItem>>.error(
-                StateError('tracker down'),
-              )
+          return (FakeWatchTracker()
+                ..places = () => Future.error(StateError('tracker down')))
               as T;
         },
         item: movie,
@@ -417,6 +654,11 @@ class _StubHistory implements WatchHistory {
   int? lastPosition;
   int? lastDuration;
 
+  /// The places that moved the history on to their title, and those that were
+  /// written over one alone.
+  final List<int> moved = [];
+  final List<int> placed = [];
+
   @override
   Future<void> saveProgress(
     MultimediaItem item,
@@ -428,8 +670,10 @@ class _StubHistory implements WatchHistory {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {
     writes++;
+    (moves ? moved : placed).add(position);
     lastItem = item;
     lastPosition = position;
     lastDuration = duration;
@@ -440,7 +684,7 @@ class _StubHistory implements WatchHistory {
       throw UnsupportedError('not needed: ${invocation.memberName}');
 }
 
-/// One stored row, answering every lookup shape with the same numbers.
+/// One stored place, whatever it is asked for.
 class _StubRepo implements HistoryRepository {
   _StubRepo({
     required this.positionMs,
@@ -453,40 +697,14 @@ class _StubRepo implements HistoryRepository {
   final int timestamp;
 
   @override
-  int getPosition(String url) => positionMs;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) =>
+      (positionMs: positionMs, durationMs: durationMs, updatedAtMs: timestamp);
 
   @override
-  int getDuration(String url) => durationMs;
-
-  @override
-  int getEpisodePosition(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => positionMs;
-
-  @override
-  int getEpisodeDuration(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => durationMs;
-
-  @override
-  List<HistoryItem> getWatchHistory() => [
-    HistoryItem(
-      item: MultimediaItem(
-        title: 'Film',
-        url: 'https://example.com/film',
-        posterUrl: '',
-      ),
-      position: positionMs,
-      duration: durationMs,
-      timestamp: timestamp,
-    ),
-  ];
+  bool isEnded(String url) => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

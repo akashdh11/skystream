@@ -1,37 +1,31 @@
 import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:sky_data/sky_data.dart'
+    show PrefKey, PrefKeys, Preferences, ProfilePreferences;
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
+import 'package:skystream/common/profiles/last_restore.dart' show LastRestore;
 
 import '../../../core/storage/secure_token_storage.dart';
-import '../../../core/storage/settings_repository.dart';
 import '../../../core/storage/storage_service.dart'
     show kOsPasswordKey, kSubDlPasswordKey;
+import '../../player/data/subtitle_providers.dart' show OpenSubtitlesProvider;
 import '../../player/domain/network_buffer.dart';
 import '../../player/domain/subtitle_code_pages.dart';
 import '../../player/domain/track_language.dart';
-import '../../player/data/subtitle_providers.dart';
-import '../../../core/network/dio_client_provider.dart';
 
 part 'player_settings_provider.g.dart';
 
 enum PlayerGesture { brightness, volume, none }
 
+/// The quality on Wi-Fi and by cable of a viewer who has never chosen one: what
+/// the device itself can do. The names are what is stored, so whoever chose a
+/// quality keeps it.
+const QualityPreference kDefaultWifiQuality = QualityPreference.automatic;
+
 /// Preferred playback quality tier. Plugins don't guarantee a specific
 /// quality but sources are sorted so the preferred tier is tried first.
-/// Default Wi-Fi quality ceiling for users who have never opened the setting.
-///
-/// Was 4K. media_kit sizes its render target to the *source* resolution — the
-/// `videoParams` listener pushes the decoded width/height straight into
-/// SetSize/SetSurfaceSize and AndroidVideoController.setSize() throws
-/// UnsupportedError, so there is no in-app escape once a 4K stream is chosen.
-/// A 3840x2160 buffer is ~33 MB per frame, filled twice (render + composite),
-/// on every device including 1 GB TV sticks.
-///
-/// 1080p matches the existing mobile default and is a ceiling, not a floor:
-/// anyone who wants 4K can still select it, and an explicit stored choice is
-/// never overwritten — this only changes what happens when nothing was chosen.
-const QualityPreference kDefaultWifiQuality = QualityPreference.q1080;
-
 enum QualityPreference {
   any, // no preference — keep original order
   q360, // 360p
@@ -39,6 +33,7 @@ enum QualityPreference {
   q720, // 720p / HD
   q1080, // 1080p / FHD
   q4k, // 4K / UHD / 2160p
+  automatic, // by this device's screen, and the engine's own choice
 }
 
 /// Controls how the quality preference threshold is applied when streams are loaded.
@@ -57,11 +52,11 @@ enum QualityFilterMode {
 ///
 /// Applied per opened media, which is what "by default" has to mean here:
 /// every failover, recovery, rendition step-down, live reconnect and episode
-/// advance hands libVLC brand-new media that re-selects a subtitle on its own,
-/// so the default is re-applied to each. See `VlcPlayerScreen`'s
+/// advance opens media anew, which selects a subtitle on its own, so the
+/// default is re-applied to each. See `PlayerScreen`'s
 /// `_applySubtitleDefault` for the whole rule.
 enum SubtitleDefault {
-  /// Today's behaviour, unchanged: whatever the source and libVLC select is
+  /// Today's behaviour, unchanged: whatever the source and the engine select is
   /// what plays, including the preferred-language side-car match in
   /// `preferredSubtitleIndex`.
   auto,
@@ -72,8 +67,8 @@ enum SubtitleDefault {
 
 /// How heavily subtitle letters are outlined.
 ///
-/// Both renderers take it, each in its own unit: libVLC as a share of the
-/// glyph, SkyStream's own subtitles as a stroke - see `subtitle_style.dart`.
+/// The engine and SkyStream's own subtitles draw it at one width: see
+/// `subtitle_style.dart`.
 /// [thin] is the outline every install had before this was a setting.
 enum SubtitleOutline { none, thin, normal, thick }
 
@@ -92,6 +87,10 @@ const List<double> kSubtitleRaises = <double>[0, 0.05, 0.1, 0.15, 0.2];
 /// least: text nobody can see is not a style.
 const List<double> kSubtitleTextOpacities = <double>[1, 0.75, 0.5, 0.25];
 
+/// Every encoding the player offers: Auto, then each code page there is a
+/// table for, in code page order.
+final List<String> kSubtitleEncodings = <String>['', ...subtitleCodePages.keys];
+
 class PlayerSettings {
   final PlayerGesture leftGesture;
   final PlayerGesture rightGesture;
@@ -104,7 +103,8 @@ class PlayerSettings {
   final int subtitleBackgroundColor;
   final double subtitleBackgroundOpacity;
 
-  /// How heavily the letters are outlined.
+  /// How heavily the letters are outlined. While nobody has chosen that, they have
+  /// a line round them only where they have no box: see [usualOutline].
   final SubtitleOutline subtitleOutline;
 
   /// How far the lines are lifted from the bottom, as a share of the picture's
@@ -112,11 +112,6 @@ class PlayerSettings {
   final double subtitleRaise;
 
   /// Whether the letters are bold.
-  ///
-  /// This, [subtitleFont], [subtitleTextOpacity] and [subtitleEncoding] reach
-  /// libVLC only when a player is created, so a track inside the video takes
-  /// them the next time the player opens. SkyStream's own subtitle files
-  /// follow all four at once.
   final bool subtitleBold;
 
   final SubtitleFont subtitleFont;
@@ -124,9 +119,9 @@ class PlayerSettings {
   /// How opaque the letters are: one of [kSubtitleTextOpacities].
   final double subtitleTextOpacity;
 
-  /// The code page subtitle files that are not Unicode are read in, by
-  /// libVLC's name for it (`Windows-1251`), or empty for Auto - Windows-1252,
-  /// which is what every install read them as before this was a setting.
+  /// The code page subtitle files that are not Unicode are read in, by its name
+  /// (`Windows-1251`), or empty for Auto - Windows-1252, which is what every
+  /// install read them as before this was a setting.
   ///
   /// A change reads the files already fetched again, so the one showing
   /// changes at once - see `SideCarSubtitles.encoding`.
@@ -141,7 +136,6 @@ class PlayerSettings {
   /// ISO language code prefers a matching track on each newly opened video.
   final String preferredAudioLanguage;
 
-  final bool hardwareDecoding;
   final String?
   preferredPlayer; // null = internal, 'vlc' / 'mpv' etc. = external
 
@@ -188,11 +182,8 @@ class PlayerSettings {
   ///
   /// Old installs may still hold `player_readahead` and the five
   /// `player_hdr_*` / `player_tone_map` / `player_inverse_tone_map` keys in the
-  /// Hive settings box; they are never read, and nothing enumerates that box,
-  /// so they cost one unread value each and need no migration. libVLC 3 has
-  /// neither a read-ahead-in-seconds control nor mpv's tone mapping, so the
-  /// settings that wrote them went away with the engine that could have
-  /// honoured them.
+  /// stored settings; they are never read, so they cost one unread value each
+  /// and need no migration.
   final bool showVolume;
   final bool showPip;
   final bool showResize;
@@ -219,8 +210,9 @@ class PlayerSettings {
     this.subtitleSize = 22.0,
     this.subtitleColor = 0xFFFFFFFF, // White
     this.subtitleBackgroundColor = 0x00000000, // Transparent
-    this.subtitleBackgroundOpacity = 0.5, // Default opacity (50%)
-    this.subtitleOutline = SubtitleOutline.thin,
+    // White letters on a black box, as YouTube has them.
+    this.subtitleBackgroundOpacity = 0.75,
+    this.subtitleOutline = SubtitleOutline.none,
     this.subtitleRaise = 0.0,
     this.subtitleBold = false,
     this.subtitleFont = SubtitleFont.standard,
@@ -228,7 +220,6 @@ class PlayerSettings {
     this.subtitleEncoding = '',
     this.subtitleDefault = SubtitleDefault.auto,
     this.preferredAudioLanguage = '',
-    this.hardwareDecoding = true,
     this.preferredPlayer,
     this.wifiQuality = kDefaultWifiQuality,
     this.mobileQuality = QualityPreference.q1080,
@@ -251,6 +242,15 @@ class PlayerSettings {
     this.subsourceApiKey = '',
   });
 
+  /// Whether a box of [opacity] is to be seen behind the subtitles.
+  static bool isBox(double opacity) =>
+      (opacity.clamp(0.0, 1.0) * 100).round() > 0;
+
+  /// The outline while nobody has chosen one: none in a box, and a thin one
+  /// without it. Bare white letters can't be read on a bright film.
+  static SubtitleOutline usualOutline({required double boxOpacity}) =>
+      isBox(boxOpacity) ? SubtitleOutline.none : SubtitleOutline.thin;
+
   PlayerSettings copyWith({
     PlayerGesture? leftGesture,
     PlayerGesture? rightGesture,
@@ -270,7 +270,6 @@ class PlayerSettings {
     String? subtitleEncoding,
     SubtitleDefault? subtitleDefault,
     String? preferredAudioLanguage,
-    bool? hardwareDecoding,
     String? preferredPlayer,
     bool clearPreferredPlayer = false,
     QualityPreference? wifiQuality,
@@ -316,7 +315,6 @@ class PlayerSettings {
       subtitleDefault: subtitleDefault ?? this.subtitleDefault,
       preferredAudioLanguage:
           preferredAudioLanguage ?? this.preferredAudioLanguage,
-      hardwareDecoding: hardwareDecoding ?? this.hardwareDecoding,
       preferredPlayer: clearPreferredPlayer
           ? null
           : (preferredPlayer ?? this.preferredPlayer),
@@ -356,10 +354,13 @@ class PlayerSettings {
 
 @Riverpod(keepAlive: true)
 class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
-  SettingsRepository get _repository => ref.read(settingsRepositoryProvider);
+  /// Each setting is a typed key of [PrefKeys], under the name and with the
+  /// default that v2 gave it. A value of another kind than its key's reads as
+  /// the default, and costs no other setting its own.
+  Preferences get _preferences => ref.read(preferencesProvider);
 
   /// Keychain (iOS/macOS) / Keystore (Android) / libsecret / Credentials API,
-  /// with the one-shot migration out of the plaintext Hive box built in.
+  /// with the one-shot migration out of the plaintext settings built in.
   ///
   /// The same store the OAuth tokens already use — deliberately not a second
   /// mechanism.
@@ -373,223 +374,117 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   /// those routes built the player from `const PlayerSettings()` and the
   /// viewer's subtitle appearance, resize mode and decode preference were the
   /// factory defaults for the rest of the session. Every value here therefore
-  /// comes out of the already-open Hive box. The two account passwords are the
+  /// comes out of the already-open preferences. The two account passwords are the
   /// exception - they live in the platform secure store, which is a channel
   /// call - so they are folded in by [_loadAccountPasswords] when they arrive.
+  ///
+  /// It follows the preferences from then on, whoever changes them: a setter
+  /// below, the sync, or a backup that is restored.
   @override
   FutureOr<PlayerSettings> build() {
-    final storage = _repository;
-    final l =
-        storage.getPlayerSetting<String>(
-          'player_gesture_left',
-          defaultValue: 'brightness',
-        ) ??
-        'brightness';
-    final r =
-        storage.getPlayerSetting<String>(
-          'player_gesture_right',
-          defaultValue: 'volume',
-        ) ??
-        'volume';
-    final dt =
-        storage.getPlayerSetting<bool>(
-          'player_double_tap',
-          defaultValue: true,
-        ) ??
-        true;
-    final dur =
-        storage.getPlayerSetting<int>(
-          'player_seek_duration',
-          defaultValue: 10,
-        ) ??
-        10;
-    final resize =
-        storage.getPlayerSetting<String>(
-          'player_default_resize',
-          defaultValue: 'Fit',
-        ) ??
-        'Fit';
-    final subSize =
-        (storage.getPlayerSetting('player_sub_size') as num?)?.toDouble() ??
-        22.0;
-    final subColor =
-        storage.getPlayerSetting<int>(
-          'player_sub_color',
-          defaultValue: 0xFFFFFFFF,
-        ) ??
-        0xFFFFFFFF;
-    final subBg =
-        (storage.getPlayerSetting('player_sub_bg') as num?)?.toInt() ??
-        0x00000000;
-    final subBgOpacity =
-        (storage.getPlayerSetting('player_sub_bg_opacity') as num?)
-            ?.toDouble() ??
-        0.5;
+    final Preferences prefs = _preferences;
+    final Set<PrefKey<Object?>> keys = {};
+    final PlayerSettings settings = _read(<T>(PrefKey<T> key) {
+      keys.add(key);
+      return prefs.peek(key);
+    });
+    final changes = prefs
+        .changesOf(keys)
+        .listen(
+          (_) => _update(
+            (PlayerSettings current) => _read(prefs.peek).copyWith(
+              osPassword: current.osPassword,
+              subdlPassword: current.subdlPassword,
+            ),
+          ),
+        );
+    ref.onDispose(changes.cancel);
+    _loadAccountPasswords();
+    return settings;
+  }
+
+  /// Every setting as [peek] gives it, without the two passwords.
+  PlayerSettings _read(T Function<T>(PrefKey<T> key) peek) {
     // A name this build does not know - written by a newer one, or a
-    // corrupted box - reads as the default, as the subtitle default does.
+    // corrupted store - reads as the default, as the subtitle default does.
+    final String? outline = peek(PrefKeys.playerSubOutline);
+    final double boxOpacity = peek(PrefKeys.playerSubBgOpacity);
     final subOutline = SubtitleOutline.values.firstWhere(
-      (e) => e.name == storage.getPlayerSetting<String>('player_sub_outline'),
-      orElse: () => SubtitleOutline.thin,
+      (e) => e.name == outline,
+      orElse: () => PlayerSettings.usualOutline(boxOpacity: boxOpacity),
     );
-    final subRaise =
-        (storage.getPlayerSetting('player_sub_raise') as num?)?.toDouble() ??
-        0.0;
-    final subBold =
-        storage.getPlayerSetting<bool>(
-          'player_sub_bold',
-          defaultValue: false,
-        ) ??
-        false;
+    final String? font = peek(PrefKeys.playerSubFont);
     final subFont = SubtitleFont.values.firstWhere(
-      (e) => e.name == storage.getPlayerSetting<String>('player_sub_font'),
+      (e) => e.name == font,
       orElse: () => SubtitleFont.standard,
     );
-    final subTextOpacity =
-        (storage.getPlayerSetting('player_sub_text_opacity') as num?)
-            ?.toDouble() ??
-        1.0;
-    final subEncoding = _knownEncoding(
-      storage.getPlayerSetting<String>('player_sub_encoding'),
-    );
     // Absent (a fresh install, or an upgrade from before this setting) and
-    // unrecognised (a value written by a newer build, or a corrupted box) both
-    // land on Auto, which is the behaviour every install already had.
+    // unrecognised (a value written by a newer build, or a corrupted store)
+    // both land on Auto, which is the behaviour every install already had.
+    final String? startsWith = peek(PrefKeys.playerSubtitleDefault);
     final subtitleDefault = SubtitleDefault.values.firstWhere(
-      (e) =>
-          e.name == storage.getPlayerSetting<String>('player_subtitle_default'),
+      (e) => e.name == startsWith,
       orElse: () => SubtitleDefault.auto,
     );
-    final savedAudioLanguage = storage.getPlayerSetting<String>(
-      'player_audio_language',
-    );
-    final preferredAudioLanguage = languageCodeOf(savedAudioLanguage) ?? '';
-    final prefPlayer = storage.getPlayerSetting<String>('player_preferred');
-    final swipeSeek =
-        storage.getPlayerSetting<bool>(
-          'player_swipe_seek',
-          defaultValue: true,
-        ) ??
-        true;
-    final hwDec =
-        storage.getPlayerSetting<bool>('player_hw_dec', defaultValue: true) ??
-        true;
-    final wifiQ = _parseQuality(
-      storage.getPlayerSetting<String>('player_wifi_quality'),
-      kDefaultWifiQuality,
-    );
-    final mobileQ = _parseQuality(
-      storage.getPlayerSetting<String>('player_mobile_quality'),
-      QualityPreference.q1080,
-    );
-    final showRemaining =
-        storage.getPlayerSetting<bool>(
-          'player_show_remaining',
-          defaultValue: false,
-        ) ??
-        false;
-    final osUser = storage.getPlayerSetting<String>('player_os_user') ?? '';
-    final osKey = storage.getPlayerSetting<String>('player_os_key') ?? '';
-    final dlEmail =
-        storage.getPlayerSetting<String>('player_subdl_email') ?? '';
-    final dlKey = storage.getPlayerSetting<String>('player_subdl_key') ?? '';
-    final ssKey = storage.getPlayerSetting<String>('player_ss_key') ?? '';
-    final filterMode = _parseFilterMode(
-      storage.getPlayerSetting<String>('player_quality_filter_mode'),
-    );
-
-    final showVolume =
-        storage.getPlayerSetting<bool>(
-          'player_show_volume',
-          defaultValue: true,
-        ) ??
-        true;
-    final showPip =
-        storage.getPlayerSetting<bool>('player_show_pip', defaultValue: true) ??
-        true;
-    final showResize =
-        storage.getPlayerSetting<bool>(
-          'player_show_resize',
-          defaultValue: true,
-        ) ??
-        true;
-    final showRotate =
-        storage.getPlayerSetting<bool>(
-          'player_show_rotate',
-          defaultValue: true,
-        ) ??
-        true;
-    final showPlaybackSpeed =
-        storage.getPlayerSetting<bool>(
-          'player_show_playback_speed',
-          defaultValue: true,
-        ) ??
-        true;
-    final showEpisodes =
-        storage.getPlayerSetting<bool>(
-          'player_show_episodes',
-          defaultValue: true,
-        ) ??
-        true;
-
-    // No defaultValue: an absent key has to stay absent, because null is what
-    // Auto is stored as. The old key, player_network_buffer_mb, is never read.
-    final bufferOverrideMb = storage.getPlayerSetting<int>(
-      'player_buffer_override_mb',
-    );
-    final maxVolumePercent =
-        storage.getPlayerSetting<int>('player_max_volume', defaultValue: 200) ??
-        200;
-
-    _loadAccountPasswords();
 
     return PlayerSettings(
-      leftGesture: _parse(l),
-      rightGesture: _parse(r),
-      doubleTapEnabled: dt,
-      swipeSeekEnabled: swipeSeek,
-      seekDuration: dur,
-      defaultResizeMode: resize,
-      subtitleSize: subSize,
-      subtitleColor: subColor,
-      subtitleBackgroundColor: subBg,
-      subtitleBackgroundOpacity: subBgOpacity,
+      leftGesture: _parse(peek(PrefKeys.playerGestureLeft)),
+      rightGesture: _parse(peek(PrefKeys.playerGestureRight)),
+      doubleTapEnabled: peek(PrefKeys.playerDoubleTap),
+      swipeSeekEnabled: peek(PrefKeys.playerSwipeSeek),
+      seekDuration: peek(PrefKeys.playerSeekDuration),
+      defaultResizeMode: peek(PrefKeys.playerDefaultResize),
+      subtitleSize: peek(PrefKeys.playerSubSize),
+      subtitleColor: peek(PrefKeys.playerSubColor),
+      subtitleBackgroundColor: peek(PrefKeys.playerSubBg),
+      subtitleBackgroundOpacity: boxOpacity,
       subtitleOutline: subOutline,
-      subtitleRaise: subRaise,
-      subtitleBold: subBold,
+      subtitleRaise: peek(PrefKeys.playerSubRaise),
+      subtitleBold: peek(PrefKeys.playerSubBold),
       subtitleFont: subFont,
-      subtitleTextOpacity: subTextOpacity,
-      subtitleEncoding: subEncoding,
+      subtitleTextOpacity: peek(PrefKeys.playerSubTextOpacity),
+      subtitleEncoding: _knownEncoding(peek(PrefKeys.playerSubEncoding)),
       subtitleDefault: subtitleDefault,
-      preferredAudioLanguage: preferredAudioLanguage,
-      hardwareDecoding: hwDec,
-      preferredPlayer: prefPlayer,
-      wifiQuality: wifiQ,
-      mobileQuality: mobileQ,
-      qualityFilterMode: filterMode,
-      bufferOverrideMb: bufferOverrideMb,
-      maxVolumePercent: maxVolumePercent,
-      showRemainingTime: showRemaining,
-      showVolume: showVolume,
-      showPip: showPip,
-      showResize: showResize,
-      showRotate: showRotate,
-      showPlaybackSpeed: showPlaybackSpeed,
-      showEpisodes: showEpisodes,
-      osUsername: osUser,
-      osApiKey: osKey,
-      subdlEmail: dlEmail,
-      subdlApiKey: dlKey,
-      subsourceApiKey: ssKey,
+      preferredAudioLanguage:
+          languageCodeOf(peek(PrefKeys.playerAudioLanguage)) ?? '',
+      preferredPlayer: peek(PrefKeys.playerPreferred),
+      wifiQuality: _parseQuality(
+        peek(PrefKeys.playerWifiQuality),
+        kDefaultWifiQuality,
+      ),
+      mobileQuality: _parseQuality(
+        peek(PrefKeys.playerMobileQuality),
+        QualityPreference.q1080,
+      ),
+      qualityFilterMode: _parseFilterMode(
+        peek(PrefKeys.playerQualityFilterMode),
+      ),
+      // Null when nothing is stored, which is what Auto is stored as. The old
+      // key, player_network_buffer_mb, is never read.
+      bufferOverrideMb: peek(PrefKeys.playerBufferOverrideMb),
+      maxVolumePercent: peek(PrefKeys.playerMaxVolume),
+      showRemainingTime: peek(PrefKeys.playerShowRemaining),
+      showVolume: peek(PrefKeys.playerShowVolume),
+      showPip: peek(PrefKeys.playerShowPip),
+      showResize: peek(PrefKeys.playerShowResize),
+      showRotate: peek(PrefKeys.playerShowRotate),
+      showPlaybackSpeed: peek(PrefKeys.playerShowPlaybackSpeed),
+      showEpisodes: peek(PrefKeys.playerShowEpisodes),
+      osUsername: peek(PrefKeys.playerOsUser) ?? '',
+      osApiKey: peek(PrefKeys.playerOsKey) ?? '',
+      subdlEmail: peek(PrefKeys.playerSubdlEmail) ?? '',
+      subdlApiKey: peek(PrefKeys.playerSubdlKey) ?? '',
+      subsourceApiKey: peek(PrefKeys.playerSsKey) ?? '',
     );
   }
 
   /// Folds the two subtitle account passwords in once the platform secure
   /// store answers.
   ///
-  /// Reusable account passwords, not tokens, so they never touch the Hive
-  /// settings box. [SecureTokenStorage.read] migrates a value an older build
-  /// left in that box on first read and deletes the plaintext copy, so nothing
-  /// is lost on upgrade. See [kOsPasswordKey].
+  /// Reusable account passwords, not tokens, so they never touch the
+  /// preferences. [SecureTokenStorage.read] migrates a value an older build
+  /// left there on first read and deletes the plaintext copy, so nothing is
+  /// lost on upgrade. See [kOsPasswordKey].
   ///
   /// A sign-in that lands while the store is being read wins: it is the newer
   /// of the two, and it has already been written back.
@@ -616,17 +511,23 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     );
   }
 
+  /// Looks for OpenSubtitles' password once more, as the person presses its row:
+  /// a key ring that was locked while the settings were read may be open by now.
+  Future<void> findOpenSubtitlesPassword() async {
+    _credentials.askAgain();
+    final String pass = await _credentials.read(kOsPasswordKey) ?? '';
+    _update(
+      (PlayerSettings current) => current.osPassword.isEmpty
+          ? current.copyWith(osPassword: pass)
+          : current,
+    );
+  }
+
   /// Applies [change] to the settings already in hand, or does nothing.
   ///
-  /// `state.requireValue` throws whenever the state is not [AsyncData] - which
-  /// a failed `build` leaves it as permanently - and every setter here is
-  /// called fire-and-forget from a row's `onChanged`, so the throw would escape
-  /// as an unhandled async error and lose the in-memory update after the write
-  /// to Hive had already succeeded. The stored value is the durable one either
-  /// way; this only decides whether the screen catches up before the next
-  /// launch.
-  ///
-  /// Also the disposal guard for the writes that resume after an await.
+  /// It is for what the store tells of and for the two passwords: a setter below
+  /// only stores its value. Nobody waits for either, so a state without a value,
+  /// which a failed `build` leaves, must not throw here.
   void _update(PlayerSettings Function(PlayerSettings) change) {
     if (!ref.mounted) return;
     final PlayerSettings? current = state.value;
@@ -635,33 +536,27 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   }
 
   Future<void> setLeftGesture(PlayerGesture g) async {
-    await _repository.setPlayerSetting('player_gesture_left', g.name);
-    _update((PlayerSettings c) => c.copyWith(leftGesture: g));
+    await _preferences.set(PrefKeys.playerGestureLeft, g.name);
   }
 
   Future<void> setRightGesture(PlayerGesture g) async {
-    await _repository.setPlayerSetting('player_gesture_right', g.name);
-    _update((PlayerSettings c) => c.copyWith(rightGesture: g));
+    await _preferences.set(PrefKeys.playerGestureRight, g.name);
   }
 
   Future<void> setDoubleTapEnabled(bool val) async {
-    await _repository.setPlayerSetting('player_double_tap', val);
-    _update((PlayerSettings c) => c.copyWith(doubleTapEnabled: val));
+    await _preferences.set(PrefKeys.playerDoubleTap, val);
   }
 
   Future<void> setSwipeSeekEnabled(bool val) async {
-    await _repository.setPlayerSetting('player_swipe_seek', val);
-    _update((PlayerSettings c) => c.copyWith(swipeSeekEnabled: val));
+    await _preferences.set(PrefKeys.playerSwipeSeek, val);
   }
 
   Future<void> setSeekDuration(int seconds) async {
-    await _repository.setPlayerSetting('player_seek_duration', seconds);
-    _update((PlayerSettings c) => c.copyWith(seekDuration: seconds));
+    await _preferences.set(PrefKeys.playerSeekDuration, seconds);
   }
 
   Future<void> setDefaultResizeMode(String mode) async {
-    await _repository.setPlayerSetting('player_default_resize', mode);
-    _update((PlayerSettings c) => c.copyWith(defaultResizeMode: mode));
+    await _preferences.set(PrefKeys.playerDefaultResize, mode);
   }
 
   /// Whether the next video the player opens starts with a subtitle showing.
@@ -669,8 +564,7 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   /// Takes effect on the next media the player opens, not on the one already
   /// on screen: the rule is applied while media is being handed to the engine.
   Future<void> setSubtitleDefault(SubtitleDefault value) async {
-    await _repository.setPlayerSetting('player_subtitle_default', value.name);
-    _update((PlayerSettings c) => c.copyWith(subtitleDefault: value));
+    await _preferences.set(PrefKeys.playerSubtitleDefault, value.name);
   }
 
   /// Applies to the next opened media, not the track already playing.
@@ -678,22 +572,13 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   /// that can never match any language the UI offers.
   Future<void> setPreferredAudioLanguage(String language) async {
     final normalized = languageCodeOf(language) ?? '';
-    await _repository.setPlayerSetting('player_audio_language', normalized);
-    _update(
-      (PlayerSettings c) => c.copyWith(preferredAudioLanguage: normalized),
-    );
-  }
-
-  Future<void> setHardwareDecoding(bool val) async {
-    await _repository.setPlayerSetting('player_hw_dec', val);
-    _update((PlayerSettings c) => c.copyWith(hardwareDecoding: val));
+    await _preferences.set(PrefKeys.playerAudioLanguage, normalized);
   }
 
   /// Picks a read-ahead size, or Auto with null.
   Future<void> setBufferOverrideMb(int? megabytes) async {
     if (megabytes == null) {
-      await _repository.setPlayerSetting('player_buffer_override_mb', null);
-      _update((PlayerSettings c) => c.copyWith(clearBufferOverride: true));
+      await _preferences.set(PrefKeys.playerBufferOverrideMb, null);
       return;
     }
     // The ends of [kNetworkBufferChoicesMb]. Clamped rather than validated so
@@ -703,44 +588,36 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       kNetworkBufferChoicesMb.first,
       kNetworkBufferChoicesMb.last,
     );
-    await _repository.setPlayerSetting('player_buffer_override_mb', clamped);
-    _update((PlayerSettings c) => c.copyWith(bufferOverrideMb: clamped));
+    await _preferences.set(PrefKeys.playerBufferOverrideMb, clamped);
   }
 
   Future<void> setMaxVolumePercent(int percent) async {
     final clamped = percent.clamp(100, 200);
-    await _repository.setPlayerSetting('player_max_volume', clamped);
-    _update((PlayerSettings c) => c.copyWith(maxVolumePercent: clamped));
+    await _preferences.set(PrefKeys.playerMaxVolume, clamped);
   }
 
   Future<void> setShowVolume(bool val) async {
-    await _repository.setPlayerSetting('player_show_volume', val);
-    _update((PlayerSettings c) => c.copyWith(showVolume: val));
+    await _preferences.set(PrefKeys.playerShowVolume, val);
   }
 
   Future<void> setShowPip(bool val) async {
-    await _repository.setPlayerSetting('player_show_pip', val);
-    _update((PlayerSettings c) => c.copyWith(showPip: val));
+    await _preferences.set(PrefKeys.playerShowPip, val);
   }
 
   Future<void> setShowResize(bool val) async {
-    await _repository.setPlayerSetting('player_show_resize', val);
-    _update((PlayerSettings c) => c.copyWith(showResize: val));
+    await _preferences.set(PrefKeys.playerShowResize, val);
   }
 
   Future<void> setShowRotate(bool val) async {
-    await _repository.setPlayerSetting('player_show_rotate', val);
-    _update((PlayerSettings c) => c.copyWith(showRotate: val));
+    await _preferences.set(PrefKeys.playerShowRotate, val);
   }
 
   Future<void> setShowPlaybackSpeed(bool val) async {
-    await _repository.setPlayerSetting('player_show_playback_speed', val);
-    _update((PlayerSettings c) => c.copyWith(showPlaybackSpeed: val));
+    await _preferences.set(PrefKeys.playerShowPlaybackSpeed, val);
   }
 
   Future<void> setShowEpisodes(bool val) async {
-    await _repository.setPlayerSetting('player_show_episodes', val);
-    _update((PlayerSettings c) => c.copyWith(showEpisodes: val));
+    await _preferences.set(PrefKeys.playerShowEpisodes, val);
   }
 
   Future<void> setSubtitleSettings(
@@ -749,53 +626,36 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     int bg, [
     double? opacity,
   ]) async {
-    await _repository.setPlayerSetting('player_sub_size', size);
-    await _repository.setPlayerSetting('player_sub_color', color);
-    await _repository.setPlayerSetting('player_sub_bg', bg);
+    await _preferences.set(PrefKeys.playerSubSize, size);
+    await _preferences.set(PrefKeys.playerSubColor, color);
+    await _preferences.set(PrefKeys.playerSubBg, bg);
     if (opacity != null) {
-      await _repository.setPlayerSetting('player_sub_bg_opacity', opacity);
+      await _preferences.set(PrefKeys.playerSubBgOpacity, opacity);
     }
-    _update(
-      (PlayerSettings current) => current.copyWith(
-        subtitleSize: size,
-        subtitleColor: color,
-        subtitleBackgroundColor: bg,
-        subtitleBackgroundOpacity: opacity ?? current.subtitleBackgroundOpacity,
-      ),
-    );
   }
 
   /// Saves only the size, without rewriting the viewer's colour and
   /// background choices: the player's Subtitle style page steps it on its own.
   Future<void> setSubtitleSize(double size) async {
     final value = size.round().clamp(10, 80).toDouble();
-    await _repository.setPlayerSetting('player_sub_size', value);
-    _update((PlayerSettings current) => current.copyWith(subtitleSize: value));
+    await _preferences.set(PrefKeys.playerSubSize, value);
   }
 
   /// Saves only the text colour, as [setSubtitleSize] saves only the size.
   Future<void> setSubtitleColor(int color) async {
-    await _repository.setPlayerSetting('player_sub_color', color);
-    _update((PlayerSettings c) => c.copyWith(subtitleColor: color));
+    await _preferences.set(PrefKeys.playerSubColor, color);
   }
 
   /// The box behind the text: its colour and its opacity together, because
   /// neither means anything alone - zero opacity is no box, whatever the
   /// colour says.
   Future<void> setSubtitleBackground(int color, double opacity) async {
-    await _repository.setPlayerSetting('player_sub_bg', color);
-    await _repository.setPlayerSetting('player_sub_bg_opacity', opacity);
-    _update(
-      (PlayerSettings c) => c.copyWith(
-        subtitleBackgroundColor: color,
-        subtitleBackgroundOpacity: opacity,
-      ),
-    );
+    await _preferences.set(PrefKeys.playerSubBg, color);
+    await _preferences.set(PrefKeys.playerSubBgOpacity, opacity);
   }
 
   Future<void> setSubtitleOutline(SubtitleOutline outline) async {
-    await _repository.setPlayerSetting('player_sub_outline', outline.name);
-    _update((PlayerSettings c) => c.copyWith(subtitleOutline: outline));
+    await _preferences.set(PrefKeys.playerSubOutline, outline.name);
   }
 
   /// Held to [kSubtitleRaises]' range, so a lift from an older or newer build
@@ -804,18 +664,15 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     final value = raise
         .clamp(kSubtitleRaises.first, kSubtitleRaises.last)
         .toDouble();
-    await _repository.setPlayerSetting('player_sub_raise', value);
-    _update((PlayerSettings c) => c.copyWith(subtitleRaise: value));
+    await _preferences.set(PrefKeys.playerSubRaise, value);
   }
 
   Future<void> setSubtitleBold(bool bold) async {
-    await _repository.setPlayerSetting('player_sub_bold', bold);
-    _update((PlayerSettings c) => c.copyWith(subtitleBold: bold));
+    await _preferences.set(PrefKeys.playerSubBold, bold);
   }
 
   Future<void> setSubtitleFont(SubtitleFont font) async {
-    await _repository.setPlayerSetting('player_sub_font', font.name);
-    _update((PlayerSettings c) => c.copyWith(subtitleFont: font));
+    await _preferences.set(PrefKeys.playerSubFont, font.name);
   }
 
   /// Held to [kSubtitleTextOpacities]' range: a quarter at the least.
@@ -823,123 +680,87 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     final value = opacity
         .clamp(kSubtitleTextOpacities.last, kSubtitleTextOpacities.first)
         .toDouble();
-    await _repository.setPlayerSetting('player_sub_text_opacity', value);
-    _update((PlayerSettings c) => c.copyWith(subtitleTextOpacity: value));
+    await _preferences.set(PrefKeys.playerSubTextOpacity, value);
   }
 
-  /// A code page this build has no table for is stored as Auto: libVLC would
-  /// be handed a name SkyStream's own reader cannot follow.
+  /// A code page this build has no table for is stored as Auto: SkyStream's own
+  /// reader couldn't follow it.
   Future<void> setSubtitleEncoding(String encoding) async {
     final value = _knownEncoding(encoding);
-    await _repository.setPlayerSetting('player_sub_encoding', value);
-    _update((PlayerSettings c) => c.copyWith(subtitleEncoding: value));
+    await _preferences.set(PrefKeys.playerSubEncoding, value);
   }
 
   Future<void> setPreferredPlayer(String? playerId) async {
-    if (playerId == null) {
-      await _repository.setPlayerSetting('player_preferred', null);
-      _update(
-        (PlayerSettings current) =>
-            current.copyWith(clearPreferredPlayer: true),
-      );
-    } else {
-      await _repository.setPlayerSetting('player_preferred', playerId);
-      _update(
-        (PlayerSettings current) => current.copyWith(preferredPlayer: playerId),
-      );
-    }
+    await _preferences.set(PrefKeys.playerPreferred, playerId);
   }
 
   Future<void> setSubtitleBackgroundOpacity(double val) async {
-    await _repository.setPlayerSetting('player_sub_bg_opacity', val);
-    _update((PlayerSettings c) => c.copyWith(subtitleBackgroundOpacity: val));
+    await _preferences.set(PrefKeys.playerSubBgOpacity, val);
   }
 
   /// Every subtitle appearance setting back to what a fresh install has, and
   /// nothing else.
   Future<void> resetSubtitleSettings() async {
     const PlayerSettings fresh = PlayerSettings();
-    await _repository.setPlayerSetting('player_sub_size', fresh.subtitleSize);
-    await _repository.setPlayerSetting('player_sub_color', fresh.subtitleColor);
-    await _repository.setPlayerSetting(
-      'player_sub_bg',
-      fresh.subtitleBackgroundColor,
-    );
-    await _repository.setPlayerSetting(
-      'player_sub_bg_opacity',
+    await _preferences.set(PrefKeys.playerSubSize, fresh.subtitleSize);
+    await _preferences.set(PrefKeys.playerSubColor, fresh.subtitleColor);
+    await _preferences.set(PrefKeys.playerSubBg, fresh.subtitleBackgroundColor);
+    await _preferences.set(
+      PrefKeys.playerSubBgOpacity,
       fresh.subtitleBackgroundOpacity,
     );
-    await _repository.setPlayerSetting(
-      'player_sub_outline',
-      fresh.subtitleOutline.name,
-    );
-    await _repository.setPlayerSetting('player_sub_raise', fresh.subtitleRaise);
-    await _repository.setPlayerSetting('player_sub_bold', fresh.subtitleBold);
-    await _repository.setPlayerSetting(
-      'player_sub_font',
-      fresh.subtitleFont.name,
-    );
-    await _repository.setPlayerSetting(
-      'player_sub_text_opacity',
+    // Nobody has chosen one then, so that whoever takes the box away gets a line.
+    await _preferences.set(PrefKeys.playerSubOutline, null);
+    await _preferences.set(PrefKeys.playerSubRaise, fresh.subtitleRaise);
+    await _preferences.set(PrefKeys.playerSubBold, fresh.subtitleBold);
+    await _preferences.set(PrefKeys.playerSubFont, fresh.subtitleFont.name);
+    await _preferences.set(
+      PrefKeys.playerSubTextOpacity,
       fresh.subtitleTextOpacity,
     );
-    await _repository.setPlayerSetting(
-      'player_sub_encoding',
-      fresh.subtitleEncoding,
-    );
-
-    _update(
-      (PlayerSettings current) => current.copyWith(
-        subtitleSize: fresh.subtitleSize,
-        subtitleColor: fresh.subtitleColor,
-        subtitleBackgroundColor: fresh.subtitleBackgroundColor,
-        subtitleBackgroundOpacity: fresh.subtitleBackgroundOpacity,
-        subtitleOutline: fresh.subtitleOutline,
-        subtitleRaise: fresh.subtitleRaise,
-        subtitleBold: fresh.subtitleBold,
-        subtitleFont: fresh.subtitleFont,
-        subtitleTextOpacity: fresh.subtitleTextOpacity,
-        subtitleEncoding: fresh.subtitleEncoding,
-      ),
-    );
+    await _preferences.set(PrefKeys.playerSubEncoding, fresh.subtitleEncoding);
   }
 
   Future<void> setWifiQuality(QualityPreference q) async {
-    await _repository.setPlayerSetting('player_wifi_quality', q.name);
-    _update((PlayerSettings c) => c.copyWith(wifiQuality: q));
+    await _preferences.set(PrefKeys.playerWifiQuality, q.name);
   }
 
   Future<void> setMobileQuality(QualityPreference q) async {
-    await _repository.setPlayerSetting('player_mobile_quality', q.name);
-    _update((PlayerSettings c) => c.copyWith(mobileQuality: q));
+    await _preferences.set(PrefKeys.playerMobileQuality, q.name);
   }
 
   Future<void> setQualityFilterMode(QualityFilterMode mode) async {
-    await _repository.setPlayerSetting('player_quality_filter_mode', mode.name);
-    _update((PlayerSettings c) => c.copyWith(qualityFilterMode: mode));
+    await _preferences.set(PrefKeys.playerQualityFilterMode, mode.name);
   }
 
   Future<void> setShowRemainingTime(bool val) async {
-    await _repository.setPlayerSetting('player_show_remaining', val);
-    _update((PlayerSettings c) => c.copyWith(showRemainingTime: val));
+    await _preferences.set(PrefKeys.playerShowRemaining, val);
   }
 
+  /// Keeps what OpenSubtitles is signed in to with. An empty [pass] leaves no
+  /// password behind, rather than an empty one.
   Future<void> setOpenSubtitlesCredentials(
     String user,
     String pass, [
     String? key,
   ]) async {
-    await _repository.setPlayerSetting('player_os_user', user);
+    // Not for the person's own key alone, which lies in the settings.
+    final String before = _preferences.peek(PrefKeys.playerOsUser) ?? '';
+    if (pass.isNotEmpty || before.isNotEmpty) _credentials.askAgain();
+    await _preferences.set(PrefKeys.playerOsUser, user);
     // Secure store, and [SecureTokenStorage.write] clears any legacy plaintext
     // copy as it goes.
-    await _credentials.write(kOsPasswordKey, pass);
-    if (key != null) {
-      await _repository.setPlayerSetting('player_os_key', key);
+    if (pass.isEmpty) {
+      await _credentials.delete(kOsPasswordKey);
+      LastRestore.noteSignOut(kOsPasswordKey);
+    } else {
+      await _credentials.write(kOsPasswordKey, pass);
+      LastRestore.noteSignIn(kOsPasswordKey);
     }
-    _update(
-      (PlayerSettings current) =>
-          current.copyWith(osUsername: user, osPassword: pass, osApiKey: key),
-    );
+    if (key != null) {
+      await _preferences.set(PrefKeys.playerOsKey, key);
+    }
+    _update((PlayerSettings current) => current.copyWith(osPassword: pass));
   }
 
   Future<void> setSubDlAuth({
@@ -947,37 +768,39 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     String? email,
     String? pass,
   }) async {
-    await _repository.setPlayerSetting('player_subdl_key', apiKey);
+    await _preferences.set(PrefKeys.playerSubdlKey, apiKey);
     if (email != null) {
-      await _repository.setPlayerSetting('player_subdl_email', email);
+      await _preferences.set(PrefKeys.playerSubdlEmail, email);
     }
     if (pass != null) {
       await _credentials.write(kSubDlPasswordKey, pass);
+      LastRestore.noteSignIn(kSubDlPasswordKey);
+      _update(
+        (PlayerSettings current) => current.copyWith(subdlPassword: pass),
+      );
     }
-
-    _update(
-      (PlayerSettings current) => current.copyWith(
-        subdlApiKey: apiKey,
-        subdlEmail: email ?? current.subdlEmail,
-        subdlPassword: pass ?? current.subdlPassword,
-      ),
-    );
   }
 
+  /// Keeps SubDL's [key], which is all that a search needs. The e-mail address
+  /// and the password that v2 kept beside it go.
   Future<void> setSubDlApiKey(String key) async {
-    await _repository.setPlayerSetting('player_subdl_key', key);
-    _update((PlayerSettings c) => c.copyWith(subdlApiKey: key));
+    await _preferences.set(PrefKeys.playerSubdlKey, key);
+    await _preferences.set(PrefKeys.playerSubdlEmail, '');
+    await _credentials.delete(kSubDlPasswordKey);
+    key.isEmpty
+        ? LastRestore.noteSignOut(kSubDlPasswordKey)
+        : LastRestore.noteSignIn(kSubDlPasswordKey);
+    _update((PlayerSettings current) => current.copyWith(subdlPassword: ''));
   }
 
   Future<void> setSubSourceApiKey(String key) async {
-    await _repository.setPlayerSetting('player_ss_key', key);
-    _update((PlayerSettings c) => c.copyWith(subsourceApiKey: key));
+    await _preferences.set(PrefKeys.playerSsKey, key);
   }
 
   /// Removes the two subtitle account passwords from the platform secure
   /// store.
   ///
-  /// "Reset Data" empties the Hive box, which takes the usernames with it and
+  /// "Reset Data" empties the settings, which takes the usernames with it and
   /// leaves both rows reading "Not logged in" while the passwords are still on
   /// the device. Named keys only: the OAuth tokens share this store, and a
   /// reset that keeps extensions keeps those sessions too.
@@ -988,42 +811,6 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       (PlayerSettings current) =>
           current.copyWith(osPassword: '', subdlPassword: ''),
     );
-  }
-
-  Future<bool> verifyOpenSubtitles(
-    String user,
-    String pass, [
-    String? key,
-  ]) async {
-    final dio = ref.read(dioClientProvider);
-    final provider = OpenSubtitlesProvider(
-      dio,
-      username: user,
-      password: pass,
-      apiKey: key,
-    );
-    return await provider.verifyCredentials();
-  }
-
-  Future<({String? key, String? error})> verifySubDl(
-    String email,
-    String pass,
-  ) async {
-    final dio = ref.read(dioClientProvider);
-    final provider = SubDLProvider(dio, email: email, password: pass);
-    return await provider.login(email, pass);
-  }
-
-  Future<bool> verifySubDlKey(String key) async {
-    final dio = ref.read(dioClientProvider);
-    final provider = SubDLProvider(dio, apiKey: key);
-    return await provider.verifyKey();
-  }
-
-  Future<bool> verifySubSource(String key) async {
-    final dio = ref.read(dioClientProvider);
-    final provider = SubSourceProvider(dio, apiKey: key);
-    return await provider.verifyKey();
   }
 
   PlayerGesture _parse(String s) {

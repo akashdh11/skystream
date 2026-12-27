@@ -1,12 +1,12 @@
 /// Where a volume request actually lands: the operating system's media
-/// stream, libVLC's own gain, or both.
+/// stream, the engine's own gain, or both.
 ///
 /// The three form factors want three different answers, and the reason is the
 /// hardware each of them has rather than anything about the player.
 ///
 ///  * A **handset** has a rocker, and a viewer who presses it expects the same
 ///    number the player is showing them to move. So the player's own scale
-///    *is* the system's up to 100 %, and only above that does libVLC's
+///    *is* the system's up to 100 %, and only above that does the engine's
 ///    amplifier come in.
 ///  * A **desktop** has a system mixer with a per-application slider in it.
 ///    Reaching past that from inside the app is how one window ends up
@@ -23,20 +23,20 @@
 /// platform channel anywhere near it.
 library;
 
-import '../presentation/player_platform_service.dart';
+import '../data/player_platform_service.dart';
 
 /// How one form factor routes a volume request.
 enum VolumeRouting {
-  /// 0..100 is the system's media stream and 100..max is libVLC's gain on top
-  /// of a system stream held at full. A handset.
+  /// 0..100 is the system's media stream and 100..max is the engine's gain on
+  /// top of a system stream held at full. A handset.
   systemThenBoost,
 
-  /// Everything is libVLC's own gain; the system's mixer is never written to.
-  /// A desktop.
+  /// Everything is the engine's own gain; the system's mixer is never written
+  /// to. A desktop.
   engineOnly,
 
-  /// libVLC's gain again, but never below unity: the platform owns everything
-  /// under 100 % and the app only amplifies. A television.
+  /// The engine's gain again, but never below unity: the platform owns
+  /// everything under 100 % and the app only amplifies. A television.
   boostOnly;
 
   /// The routing [form] calls for.
@@ -77,8 +77,8 @@ enum VolumeRouting {
 class VolumeSplit {
   const VolumeSplit({required this.engine, this.system});
 
-  /// The percentage handed to libVLC. 100 means unity - no amplification and
-  /// no attenuation.
+  /// The percentage handed to the engine. 100 means unity - no amplification
+  /// and no attenuation.
   final int engine;
 
   /// The system media stream's new level, 0..1, or null where this routing
@@ -100,19 +100,19 @@ class VolumeSplit {
 ///
 /// The handset case is the only interesting one, and the shape of it is why
 /// this is a function rather than two lines at the call site: under unity the
-/// *system* carries the level and libVLC is pinned at 100, because attenuating
-/// twice would make the bottom of the scale useless. Over unity the system is
-/// already as loud as it goes, so it is pinned at full and libVLC carries the
-/// rest.
+/// *system* carries the level and the engine is pinned at 100, because
+/// attenuating twice would make the bottom of the scale useless. Over unity the
+/// system is already as loud as it goes, so it is pinned at full and the engine
+/// carries the rest.
 VolumeSplit splitVolume(int level, {required VolumeRouting routing}) {
   final clamped = level < routing.minimum ? routing.minimum : level;
   return switch (routing) {
-    VolumeRouting.engineOnly || VolumeRouting.boostOnly => VolumeSplit(
-      engine: clamped,
-    ),
-    VolumeRouting.systemThenBoost => clamped <= 100
-        ? VolumeSplit(engine: 100, system: clamped / 100)
-        : VolumeSplit(engine: clamped, system: 1),
+    VolumeRouting.engineOnly ||
+    VolumeRouting.boostOnly => VolumeSplit(engine: clamped),
+    VolumeRouting.systemThenBoost =>
+      clamped <= 100
+          ? VolumeSplit(engine: 100, system: clamped / 100)
+          : VolumeSplit(engine: clamped, system: 1),
   };
 }
 

@@ -27,7 +27,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"skystream", origin, size)) {
+  // A preview build names its channel (windows/CMakeLists.txt).
+#ifdef SKYSTREAM_PREVIEW
+  const wchar_t* title = L"SkyStream Preview";
+#else
+  const wchar_t* title = L"SkyStream";
+#endif
+  if (!window.Create(title, origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
@@ -37,6 +43,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
+
+  // The app can end with its window still there (System.exitApplication only posts
+  // WM_QUIT). The engine and the plugins go here then, as they do with a window that
+  // is closed: before COM, and not in the window's destructor, where the view's end
+  // would still reach the window's own message handler.
+  window.Destroy();
 
   ::CoUninitialize();
   return EXIT_SUCCESS;

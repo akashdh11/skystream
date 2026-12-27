@@ -1,0 +1,23 @@
+name: sky_test
+description: "Test support for the app and the packages: form-factor presets, `pumpNf` and `pumpNfRouter`, `skipGoldens` and the comparator of golden pictures, the D-pad driver, a loopback HTTP server, TMDB's stand-in, AniList's and ani.zip's, and Trakt's on one, and the record of each request a stand-in answered, a scripted dio adapter, a guard that holds a test's sockets to the loopback and keeps a proxy off it, the scan of a folder's files for a needle, a tick-gap probe, a directory fingerprint, and the byte helpers that find the frames of a Hive box and damage its file."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  nightfall: ^0.1.0
+  dio: ^5.11.1
+  crypto: ^3.0.7
+  # pumpNf's MaterialApp, and the delegates it adds (plan 2U): Flutter 3.50
+  # deprecates package:flutter/material.dart.
+  material_ui: ^1.11.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

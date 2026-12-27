@@ -1,0 +1,23 @@
+name: sky_downloads
+description: "The app's own download engine: the port the app talks to, the recipe and the journal of a download, the disk under them, and for tests a server that misbehaves and a disk that loses what was not synced. Plain Dart."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  sky_net: ^0.1.0
+  clock: ^1.1.2
+  collection: ^1.19.1
+  ffi: ^2.2.0
+  meta: ^1.19.0
+  path: ^1.9.1
+
+dev_dependencies:
+  test: ^1.26.0
+  lints: ^6.0.0
+  fake_async: ^1.3.3
+  # Another's AES, to check ours against.
+  pointycastle: ^4.0.0

@@ -8,7 +8,6 @@ import android.widget.Toast
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.CommonActivity
 import dev.akash.cs3engine.Engine
-import dev.akash.cs3engine.Json
 import dev.akash.cs3engine.android.ui.AndroidUiHost
 import dev.akash.cs3engine.android.ui.ExtensionPageFactory
 import dev.akash.cs3engine.android.ui.WindowHook
@@ -21,10 +20,11 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Hosts the engine in the app process; Dart talks to it over the `cs3_engine` channel. */
 class Cs3EnginePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
@@ -58,17 +58,7 @@ class Cs3EnginePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activity
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method != "call") return result.notImplemented()
         val request = call.argument<String>("request")!!
-        scope.launch {
-            val response = withContext(Dispatchers.IO) {
-                // Engine start-up failures must reach Dart as errors, not crash the app.
-                try {
-                    engine(appContext).respond(request)
-                } catch (t: Throwable) {
-                    Json.error(null, t)
-                }
-            }
-            result.success(response)
-        }
+        answer(scope, request, result) { engine(appContext).respond(it) }
     }
 
     // Plugins that build settings UI need the real activity, like in CloudStream.
@@ -84,11 +74,36 @@ class Cs3EnginePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activity
     companion object {
         private const val TAG = "cs3"
 
+        /**
+         * Answers [request] with what [respond], the engine, says, from the engine's thread: a reply may be sent from
+         * any thread, and the main one is also the UI's (Flutter 3.50), where encoding a long answer would hold up
+         * frames. A call [scope]'s end cancels (the plugin detaching) isn't answered.
+         */
+        internal fun answer(
+            scope: CoroutineScope,
+            request: String,
+            result: MethodChannel.Result,
+            respond: suspend (String) -> String,
+        ): Job = scope.launch(Dispatchers.IO) {
+            // Engine start-up failures must reach Dart as errors, not crash the app; so must a request whose error
+            // couldn't be written. Either answers with the request's id.
+            val response = try {
+                respond(request)
+            } catch (t: Throwable) {
+                Engine.answerFailure(request, t)
+            }
+            ensureActive()
+            result.success(response)
+        }
+
         @Volatile
         private var engine: Engine? = null
 
         @Volatile
         private var ui: AndroidUiHost? = null
+
+        /** Without an engine there is no extension's page. */
+        internal fun pagesMayEnd(ready: Collection<android.webkit.WebView>): Boolean = ui?.pagesMayEnd(ready) ?: true
 
         /** One engine per process: plugins register providers into process-wide state. */
         @Synchronized
@@ -108,8 +123,18 @@ class Cs3EnginePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activity
             Cs3EnginePlugin.ui = ui
             Engine(AndroidPluginLoader(context), { CommonActivity.activity ?: context }, "android", ui).also { created ->
                 engine = created
-                PluginCrashGuard.install(created::pluginIn)
+                PluginCrashGuard.install(
+                    created::pluginIn,
+                    windows = {
+                        if (WindowHook.installed) WindowHook.windows() else listOfNotNull(CommonActivity.activity?.window?.peekDecorView())
+                    },
+                    fragments = { (CommonActivity.activity as? androidx.fragment.app.FragmentActivity)?.supportFragmentManager },
+                )
                 RestartGuard.start(extensionCalling = { created.pluginFileIn(Throwable()) != null })
+                LinkGuard.start(
+                    calling = { created.pluginFileIn(Throwable()) },
+                    opened = { plugin, url -> created.notice("openUrl", plugin, mapOf("url" to url)) },
+                )
                 WindowHook.install(ui)
                 if (!WindowHook.installed) (CommonActivity.activity as? androidx.fragment.app.FragmentActivity)?.let(ui::watchFragments)
             }

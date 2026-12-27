@@ -112,7 +112,7 @@ void main() {
       await browser.dispose();
     });
 
-    test('on Windows, evaluateIsolated builds an isolated world over DevTools, kept until the next load', () async {
+    test('on Windows, evaluateIsolated asks for the document\'s isolated world over DevTools each time', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       host.devToolsReplies = {
         'Page.getFrameTree': '{"frameTree":{"frame":{"id":"F1","url":"http://127.0.0.1/"}}}',
@@ -128,17 +128,34 @@ void main() {
       final evaluate = jsonDecode(host.callsOf('devTools')[2][2] as String) as Map;
       expect(evaluate, {'expression': '[1, "a"]', 'contextId': 7, 'returnByValue': true});
 
-      // The world is kept for the document.
+      // The engine has one of that name for each document: which one stands now, only it knows.
       expect(await browser.evaluateIsolated('[1, "a"]'), '[1,"a"]');
-      expect(methods(), hasLength(4));
-      expect(methods().last, 'Runtime.evaluate');
-
-      // A new document needs a new world.
-      await host.emit(browser.id, PageEvent(kind: PageEventKind.pageStarted, url: 'http://127.0.0.1/next'));
-      await pumpEventQueue();
-      await browser.evaluateIsolated('1');
-      expect(methods().sublist(4), ['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate']);
+      expect(methods().sublist(3), ['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate']);
       expect(host.callsOf('evaluateIsolated'), isEmpty);
+      await browser.dispose();
+    });
+
+    test('on Windows, a world made while a page starts is not asked once its document is there', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      const tree = '{"frameTree":{"frame":{"id":"F1"}}}';
+      const answer = '{"result":{"type":"string","value":"here"}}';
+      Map<String, String> document(int world) => {
+        'Page.getFrameTree': tree,
+        'Page.createIsolatedWorld': '{"executionContextId":$world}',
+        'Runtime.evaluate': answer,
+      };
+      final browser = await ChallengeBrowser.create();
+      // Said as the navigation starts: the old document stands until the new one's first bytes are here.
+      await host.emit(browser.id, PageEvent(kind: PageEventKind.pageStarted, url: 'http://127.0.0.1/'));
+      host.devToolsReplies = document(2);
+      await browser.evaluateIsolated('1');
+      host.devToolsReplies = document(5);
+      await browser.evaluateIsolated('1');
+      final asked = [
+        for (final call in host.callsOf('devTools'))
+          if (call[1] == 'Runtime.evaluate') (jsonDecode(call[2] as String) as Map)['contextId'],
+      ];
+      expect(asked, [2, 5]);
       await browser.dispose();
     });
 
@@ -151,6 +168,49 @@ void main() {
       };
       final browser = await ChallengeBrowser.create();
       expect(await browser.evaluateIsolated('undefined'), 'null');
+      await browser.dispose();
+    });
+
+    test('on Windows, DevTools holds what goes to a web stop, and it is waited for', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final browser = await ChallengeBrowser.create();
+      List<Object?> asked() => [
+        for (final call in host.callsOf('devTools')) [call[1], jsonDecode(call[2] as String)],
+      ];
+      await browser.setNavigationStops(const []);
+      expect(asked(), isEmpty, reason: 'nothing was held');
+
+      await browser.setNavigationStops(const ['http://localhost/a?b*', 'dev.example.app://']);
+      expect(host.callsOf('setNavigationStops').last[1], ['http://localhost/a?b*', 'dev.example.app://']);
+      expect(asked(), [
+        [
+          'Fetch.enable',
+          {
+            'patterns': [
+              {'resourceType': 'Document', 'urlPattern': r'http://localhost/a\?b\**'},
+            ],
+          },
+        ],
+      ]);
+
+      await browser.setNavigationStops(const []);
+      await browser.setNavigationStops(const []);
+      expect(asked().skip(1), [
+        ['Fetch.disable', <String, Object?>{}],
+      ]);
+
+      // A page that can't hold them says so, before anything is loaded.
+      host.devToolsReplies = {'Fetch.enable': 'no JSON'};
+      await expectLater(browser.setNavigationStops(const ['http://localhost/']), throwsFormatException);
+      await browser.dispose();
+    });
+
+    test('elsewhere the engine stops by itself, and DevTools is asked nothing', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      final browser = await ChallengeBrowser.create();
+      await browser.setNavigationStops(const ['http://localhost/']);
+      expect(host.callsOf('setNavigationStops'), hasLength(1));
+      expect(host.callsOf('devTools'), isEmpty);
       await browser.dispose();
     });
 

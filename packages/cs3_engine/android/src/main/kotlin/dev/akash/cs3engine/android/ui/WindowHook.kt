@@ -1,13 +1,15 @@
 package dev.akash.cs3engine.android.ui
 
+import android.os.Looper
 import android.view.View
 import android.view.WindowManager
+import dev.akash.cs3engine.android.MainQueue
 import dev.akash.cs3engine.host.HostHooks
 
 /**
  * Sees every window the app adds, before it exists, and every change to its parameters (as Square's
  * Curtains does): WindowManagerGlobal's `mViews` and `mParams` lists, swapped for lists that tell a
- * [Listener]. Both fields are on Android's "unsupported" hidden-API list, allowed at targetSdk 37
+ * [Listener]. Both fields are on Android's "unsupported" hidden-API list, allowed at any targetSdk
  * (API 36). A plain wrapped WindowManager can't do this: `Window.setWindowManager` casts it to the
  * final `WindowManagerImpl`. The calls come on the thread adding the window (the main thread), under
  * WindowManagerGlobal's lock: a listener must be quick, and must not add or remove windows.
@@ -30,6 +32,12 @@ internal object WindowHook {
     var installed: Boolean = false
         private set
 
+    @Volatile
+    private var roots: Roots? = null
+
+    /** The roots of all the process' windows now; none without the hook. Main thread, as the windows' changes. */
+    fun windows(): List<View> = roots?.toList().orEmpty()
+
     /** Installs the hook once for the process; true when it's in place. */
     @Synchronized
     fun install(listener: Listener): Boolean {
@@ -48,6 +56,7 @@ internal object WindowHook {
                 val all = Params(params.get(instance) as List<WindowManager.LayoutParams>, roots) { this.listener }
                 views.set(instance, roots)
                 params.set(instance, all)
+                this.roots = roots
             }
             true.also { HostHooks.log("window hook installed: extension windows are hidden as they're added") }
         } catch (t: Throwable) {
@@ -60,6 +69,7 @@ internal object WindowHook {
     /** The windows' roots, in WindowManagerGlobal's order. */
     internal class Roots(old: List<View>, private val listener: () -> Listener?) : ArrayList<View>(old) {
         override fun add(element: View): Boolean {
+            passFirst()
             (element.layoutParams as? WindowManager.LayoutParams)?.let { params ->
                 runCatching { listener()?.adding(element, params) }
             }
@@ -71,6 +81,15 @@ internal object WindowHook {
         override fun remove(element: View): Boolean = super.remove(element).also { removed ->
             if (removed) runCatching { listener()?.removed(element) }
         }
+    }
+
+    /**
+     * A new window's first layout pass is where an extension's code fails most, and an error in it takes the passes that
+     * were asked for after it along, for good ([MainQueue]). So the app's own window asks for its pass before that.
+     */
+    private fun List<View>.passFirst() {
+        if (Looper.myLooper() !== Looper.getMainLooper()) return
+        forEach { root -> if (MainQueue.isOwn(root)) runCatching { root.requestLayout() } }
     }
 
     /** The windows' parameters, index for index with [roots]: an update replaces one in place. */

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] http: send a custom Cookie header after a redirect too
+
+Written for SkyStream, 2026-12-22, and under the curl license, like the file
+it changes.
+
+curl leaves two of the headers in CURLOPT_HTTPHEADER out once a redirect has
+led to another origin: Authorization and Cookie. A film's address often
+redirects to another host, and that host wants the film's cookie. FFmpeg's own
+http reader and the player on Android send it there.
+
+Authorization stays behind, as in browsers: some hosts refuse a signed address
+that comes with one. So CURLOPT_UNRESTRICTED_AUTH, which frees both, is no
+way out.
+---
+ lib/http.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/lib/http.c b/lib/http.c
+--- a/lib/http.c
++++ b/lib/http.c
+@@ -1743,10 +1743,11 @@
+           curlx_str_casecompare2(name, STRCONST("Transfer-Encoding")))
+     /* HTTP/2 does not support chunked requests */
+     goto out;
+-  else if((curlx_str_casecompare2(name, STRCONST("Authorization")) ||
+-           curlx_str_casecompare2(name, STRCONST("Cookie"))) &&
++  else if(curlx_str_casecompare2(name, STRCONST("Authorization")) &&
+           /* be careful of sending this potentially sensitive header to
+              other hosts */
++          /* Changed for SkyStream, 2026-12-22: a custom Cookie header is no
++             longer held back here. */
+           !Curl_auth_allowed_to_host(x->data))
+     goto out;
+ 

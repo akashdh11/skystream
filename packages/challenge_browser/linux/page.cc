@@ -3,15 +3,29 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace {
 
-// The document's own controls. Not frames: focusing a frame element reaches none of its controls.
-#define FOCUSABLE "a[href],button,input,select,textarea,[tabindex]:not([tabindex=\"-1\"])"
-constexpr char kFocusFirst[] = "(function(){var e=document.querySelector('" FOCUSABLE "');if(e)e.focus();})()";
-constexpr char kFocusLast[] =
-    "(function(){var e=document.querySelectorAll('" FOCUSABLE "');if(e.length)e[e.length-1].focus();})()";
-#undef FOCUSABLE
+// The script world of our own scripts, out of the page's reach.
+constexpr char kWorld[] = "skystream";
+
+// The document starts over: no control has its focus, so the next Tab goes to the first, Shift+Tab to the last. When
+// none had it, WebKit goes on from the last place that had it or was pressed, if [used]: only focus on the document
+// itself lets go of that place. In a script world of its own, out of the page's reach.
+constexpr char kStartOver[] = R"js((function(used){
+  window.focus();
+  var active = document.activeElement, root = document.documentElement;
+  if (active && active !== document.body) {
+    active.blur();
+  } else if (used && root) {
+    var before = root.getAttribute("tabindex");
+    root.tabIndex = -1;
+    root.focus({preventScroll: true});
+    root.blur();
+    if (before === null) root.removeAttribute("tabindex"); else root.setAttribute("tabindex", before);
+  }
+}))js";
 
 ChallengeBrowserPageEvent* Event(ChallengeBrowserPageEventKind kind, const gchar* url = nullptr) {
   return challenge_browser_page_event_new(kind, url, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -67,6 +81,11 @@ Page::Page(WebKitWebContext* context,
   web_view_ = WEBKIT_WEB_VIEW(g_object_ref_sink(
       g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "user-content-manager", content_, nullptr)));
   webkit_user_content_manager_register_script_message_handler(content_, channel);
+  // WebKit lets go of a script world that nothing holds, after each script in it. This one does nothing but hold it.
+  g_autoptr(WebKitUserScript) holds =
+      webkit_user_script_new_for_world(";", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, kWorld, nullptr, nullptr);
+  webkit_user_content_manager_add_script(content_, holds);
   g_autofree gchar* message = g_strdup_printf("script-message-received::%s", channel);
   g_signal_connect(content_, message, G_CALLBACK(OnScriptMessage), this);
   g_signal_connect(web_view_, "load-changed", G_CALLBACK(OnLoadChanged), this);
@@ -77,8 +96,11 @@ Page::Page(WebKitWebContext* context,
   g_signal_connect(web_view_, "resource-load-started", G_CALLBACK(OnResourceLoadStarted), this);
   g_signal_connect(web_view_, "focus-in-event", G_CALLBACK(OnFocusIn), this);
   g_signal_connect(web_view_, "focus-out-event", G_CALLBACK(OnFocusOut), this);
+  g_signal_connect(web_view_, "button-press-event", G_CALLBACK(OnPress), this);
+  g_signal_connect(web_view_, "touch-event", G_CALLBACK(OnPress), this);
   g_signal_connect(web_view_, "key-press-event", G_CALLBACK(OnKey), this);
   g_signal_connect(web_view_, "key-release-event", G_CALLBACK(OnKey), this);
+  g_signal_connect_after(web_view_, "size-allocate", G_CALLBACK(OnAllocated), this);
   g_signal_connect(web_view_, "script-dialog", G_CALLBACK(OnScriptDialog), this);
   gtk_overlay_add_overlay(overlay_, widget());
   Hide();
@@ -130,7 +152,7 @@ void Page::Evaluate(const gchar* script, ChallengeBrowserPageHostApiResponseHand
 
 void Page::EvaluateIsolated(const gchar* script, ChallengeBrowserPageHostApiResponseHandle* response) {
   webkit_web_view_evaluate_javascript(
-      web_view_, script, -1, "skystream", nullptr, nullptr,
+      web_view_, script, -1, kWorld, nullptr, nullptr,
       [](GObject* web_view, GAsyncResult* result, gpointer data) {
         g_autoptr(ChallengeBrowserPageHostApiResponseHandle) response = CHALLENGE_BROWSER_PAGE_HOST_API_RESPONSE_HANDLE(data);
         g_autoptr(GError) error = nullptr;
@@ -190,6 +212,38 @@ void SendPointer(GtkWidget* widget, GdkEventType type, double x, double y) {
   gdk_event_set_device(event, pointer);
   gtk_widget_event(widget, event);
   gdk_event_free(event);
+}
+
+// WebKitGTK doesn't scroll the page to a control in a frame of another site: the frame comes into sight, or the closed
+// shadow root round it. Only then is no control of the document itself focused. One taller than the view stays as it
+// is while any of it shows: where in it the control is, nobody knows.
+constexpr char kReveal[] = R"js((function(){
+  var active = document.activeElement;
+  if (!active || active === document.body || active.matches(":focus-within")) return;
+  var at = active.getBoundingClientRect();
+  if (at.height < innerHeight || at.bottom <= 0 || at.top >= innerHeight) active.scrollIntoView({block: "nearest"});
+})())js";
+
+// Tab as a person presses it, sent straight to [widget]; with Shift when not [forward].
+void SendTab(GtkWidget* widget, bool forward) {
+  GdkWindow* window = gtk_widget_get_window(widget);
+  if (!window) return;
+  GdkDisplay* display = gdk_window_get_display(window);
+  g_autofree GdkKeymapKey* keys = nullptr;
+  gint count = 0;
+  gdk_keymap_get_entries_for_keyval(gdk_keymap_get_for_display(display), GDK_KEY_Tab, &keys, &count);
+  for (const GdkEventType type : {GDK_KEY_PRESS, GDK_KEY_RELEASE}) {
+    GdkEvent* event = gdk_event_new(type);
+    event->key.window = GDK_WINDOW(g_object_ref(window));
+    event->key.send_event = FALSE;
+    event->key.time = static_cast<guint32>(g_get_monotonic_time() / 1000);
+    event->key.state = forward ? 0 : GDK_SHIFT_MASK;
+    event->key.keyval = forward ? GDK_KEY_Tab : GDK_KEY_ISO_Left_Tab;
+    event->key.hardware_keycode = count > 0 ? static_cast<guint16>(keys[0].keycode) : 23;
+    gdk_event_set_device(event, gdk_seat_get_keyboard(gdk_display_get_default_seat(display)));
+    gtk_widget_event(widget, event);
+    gdk_event_free(event);
+  }
 }
 
 gboolean TapStep(gpointer data) {
@@ -350,6 +404,7 @@ void Page::Serve(WebKitURISchemeRequest* request) {
 
 void Page::SetFrame(ChallengeBrowserPageFrame* frame) {
   shown_ = frame != nullptr;
+  placed_ = false;
   if (frame) {
     const double left = challenge_browser_page_frame_get_left(frame);
     const double top = challenge_browser_page_frame_get_top(frame);
@@ -357,20 +412,33 @@ void Page::SetFrame(ChallengeBrowserPageFrame* frame) {
     const int y = static_cast<int>(std::lround(top));
     frame_ = {x, y, static_cast<int>(std::lround(left + challenge_browser_page_frame_get_width(frame))) - x,
               static_cast<int>(std::lround(top + challenge_browser_page_frame_get_height(frame))) - y};
-    gtk_widget_set_opacity(widget(), 1);
-    gtk_overlay_set_overlay_pass_through(overlay_, widget(), FALSE);
+    gtk_widget_set_opacity(widget(), covered_ ? 0 : 1);
+    gtk_overlay_set_overlay_pass_through(overlay_, widget(), covered_);
     gtk_widget_set_can_focus(widget(), TRUE);
   } else {
     // A page out of sight keeps no keys.
     Blur();
     Hide();
   }
+  // OnAllocated follows, even for the same size.
   gtk_widget_queue_resize(widget());
-  if (shown_ && pending_focus_) {
-    const bool forward = *pending_focus_;
-    pending_focus_.reset();
-    Focus(forward);
-  }
+}
+
+void Page::SetGround(const int64_t* color) {
+  // WebKit has a background colour to set, but the first page of an app shows white before it all the same
+  // (WebKitGTK of Ubuntu 26.04, 2026-12-27).
+  covered_ = color != nullptr;
+  if (!shown_) return;
+  gtk_widget_set_opacity(widget(), covered_ ? 0 : 1);
+  gtk_overlay_set_overlay_pass_through(overlay_, widget(), covered_);
+}
+
+void Page::OnAllocated(GtkWidget*, GdkRectangle*, Page* self) {
+  self->placed_ = self->shown_;
+  if (!self->placed_ || !self->pending_focus_) return;
+  const bool forward = *self->pending_focus_;
+  self->pending_focus_.reset();
+  self->Focus(forward);
 }
 
 void Page::Hide() {
@@ -382,14 +450,24 @@ void Page::Hide() {
 }
 
 void Page::Focus(bool forward) {
-  if (!shown_) {
+  // The page scrolls to its control by the size it has: it gets the keys once it has its place.
+  if (!placed_) {
     pending_focus_ = forward;
     return;
   }
   gtk_widget_grab_focus(widget());
-  // WebKitGTK picks no control by itself: the page's document does, its first or its last.
-  webkit_web_view_evaluate_javascript(web_view_, forward ? kFocusFirst : kFocusLast, -1, nullptr, nullptr, nullptr,
-                                      nullptr, nullptr);
+  // WebKitGTK picks no control by itself. A Tab does, with the controls no script of the document can see: those of
+  // a closed shadow root, such as Cloudflare's checkbox, and those of a frame.
+  const std::string start_over = std::string(kStartOver) + (used_ ? "(true)" : "(false)");
+  webkit_web_view_evaluate_javascript(web_view_, start_over.c_str(), -1, kWorld, nullptr, nullptr, nullptr,
+                                      nullptr);
+  SendTab(widget(), forward);
+  entering_ = true;
+}
+
+void Page::Refocus() {
+  // The document keeps its own focus while the widget is without.
+  if (shown_) gtk_widget_grab_focus(widget());
 }
 
 void Page::Blur() {
@@ -398,6 +476,8 @@ void Page::Blur() {
 }
 
 void Page::Leave(GtkDirectionType direction) {
+  // A page without a control has nothing for the Tab that enters it. It keeps the keys: it may only be loading.
+  if (std::exchange(entering_, false)) return;
   gtk_widget_grab_focus(GTK_WIDGET(view_));
   ChallengeBrowserFocusDirection towards = direction == GTK_DIR_TAB_BACKWARD
                                                ? CHALLENGE_BROWSER_FOCUS_DIRECTION_BACKWARD
@@ -446,6 +526,7 @@ void Page::OnLoadChanged(WebKitWebView* web_view, WebKitLoadEvent load_event, Pa
     webkit_web_view_stop_loading(web_view);
     return;
   }
+  if (load_event == WEBKIT_LOAD_COMMITTED) self->used_ = false;
   if (load_event == WEBKIT_LOAD_STARTED) {
     self->failed_ = false;
     self->Emit(Event(CHALLENGE_BROWSER_PAGE_EVENT_KIND_PAGE_STARTED, webkit_web_view_get_uri(web_view)));
@@ -509,7 +590,19 @@ gboolean Page::OnFocusOut(GtkWidget*, GdkEventFocus*, Page* self) {
   return FALSE;
 }
 
+gboolean Page::OnPress(GtkWidget*, GdkEvent*, Page* self) {
+  self->used_ = true;
+  return FALSE;
+}
+
 gboolean Page::OnKey(GtkWidget*, GdkEventKey* event, Page* self) {
+  if (event->type == GDK_KEY_PRESS) {
+    self->used_ = true;
+    // From here on it is the person's Tab that leaves the page, not the one that entered it.
+    self->entering_ = false;
+  } else if (event->keyval == GDK_KEY_Tab || event->keyval == GDK_KEY_ISO_Left_Tab) {
+    webkit_web_view_evaluate_javascript(self->web_view_, kReveal, -1, kWorld, nullptr, nullptr, nullptr, nullptr);
+  }
   if (event->keyval != GDK_KEY_Escape) return FALSE;
   // Escape belongs to Flutter, to close what shows the page: it gets the key as if pressed there.
   return gtk_widget_event(GTK_WIDGET(self->view_), reinterpret_cast<GdkEvent*>(event));

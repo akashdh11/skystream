@@ -1,55 +1,43 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/network/link_probe_service.dart';
+import 'package:sky_player_platform_interface/sky_player_platform_interface.dart';
 import 'package:skystream/features/player/domain/hls_quality.dart';
 
+TrackInfo _video(int? height) => TrackInfo(
+  ref: TrackRef(TrackType.video, '${height ?? 'none'}'),
+  label: '',
+  height: height,
+);
+
 void main() {
-  group('qualityLadderOf', () {
+  group('videoLadderOf', () {
     test('each height once, tallest first', () {
       // Apple's sample lists 1080p six times over: three audio groups, two
       // bitrates each.
-      expect(
-        qualityLadderOf(const [
-          HlsVariant(height: 540, bandwidth: 2227464),
-          HlsVariant(height: 1080, bandwidth: 8178040),
-          HlsVariant(height: 1080, bandwidth: 6453202),
-          HlsVariant(height: 720, bandwidth: 3289288),
-          HlsVariant(height: 540, bandwidth: 2448841),
-        ]),
-        [1080, 720, 540],
-      );
-    });
-
-    test('a variant with no RESOLUTION is left out, so a master without '
-        'them offers no choice', () {
-      expect(
-        qualityLadderOf(const [
-          HlsVariant(bandwidth: 1),
-          HlsVariant(bandwidth: 2),
-        ]),
-        isEmpty,
-      );
-      expect(qualityLadderOf(const [HlsVariant(height: 720), HlsVariant()]), [
+      expect(videoLadderOf([540, 1080, 1080, 720, 540].map(_video)), [
+        1080,
         720,
+        540,
       ]);
     });
 
-    test('read straight off a master playlist', () {
-      // Mux's test stream. NAME says 380 where RESOLUTION says 288, and
-      // RESOLUTION is the picture.
-      const mux =
-          '#EXTM3U\n'
-          '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=2149280,RESOLUTION=1280x720,NAME="720"\n'
-          'url_0/hd.m3u8\n'
-          '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=246440,RESOLUTION=320x184,NAME="240"\n'
-          'url_2/ld.m3u8\n'
-          '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=460560,RESOLUTION=512x288,NAME="380"\n'
-          'url_4/sd.m3u8\n'
-          '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=836280,RESOLUTION=848x480,NAME="480"\n'
-          'url_6/hq.m3u8\n'
-          '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=6221600,RESOLUTION=1920x1080,NAME="1080"\n'
-          'url_8/fhd.m3u8\n';
+    test('a track that says no height is left out, so a stream without them '
+        'offers no choice', () {
+      expect(videoLadderOf([null, null].map(_video)), isEmpty);
+      expect(videoLadderOf([720, null, 0].map(_video)), [720]);
+    });
 
-      expect(qualityLadderOf(hlsVariantsOf(mux)), [1080, 720, 480, 288, 184]);
+    test('of the video tracks alone', () {
+      expect(
+        videoLadderOf([
+          _video(720),
+          const TrackInfo(
+            ref: TrackRef(TrackType.text, 't'),
+            label: '',
+            height: 1080,
+          ),
+        ]),
+        [720],
+      );
     });
   });
 

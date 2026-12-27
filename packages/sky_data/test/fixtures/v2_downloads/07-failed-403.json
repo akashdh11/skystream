@@ -1,0 +1,11 @@
+{
+ "what": "403 on every try",
+ "tasks": {
+  "1858872025": "forbidden film"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/1858872025": "{\"url\":\"http://10.0.2.2:18481/403/sample-forbidden.mp4\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":0,\"creationTime\":1797925601306,\"taskId\":\"1858872025\",\"filename\":\"Sample Film.mp4\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-forbidden\",\"displayName\":\"Sample Film.mp4\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":4,\"progress\":-1.0,\"expectedFileSize\":-1,\"exception\":{\"type\":\"TaskHttpException\",\"description\":\"Forbidden: this link is not for you\",\"httpResponseCode\":403}}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{}</string>\n</map>\n"
+ },
+ "disk": {}
+}

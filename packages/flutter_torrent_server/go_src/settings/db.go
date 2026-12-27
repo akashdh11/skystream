@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,24 +16,23 @@ type TDB struct {
 	db   *bolt.DB
 }
 
-func NewTDB() *TDB {
+func NewTDB() (*TDB, error) {
 	db, err := bolt.Open(filepath.Join(Path, "config.db"), 0o666, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		log.TLogln(err)
-		return nil
+		return nil, err
 	}
 
 	tdb := new(TDB)
 	tdb.db = db
 	tdb.Path = Path
-	return tdb
+	return tdb, nil
 }
 
+// CloseDB closes the database. A request still at work then gets an error from
+// it.
 func (v *TDB) CloseDB() {
-	if v.db != nil {
-		v.db.Close()
-		v.db = nil
-	}
+	v.db.Close()
 }
 
 func (v *TDB) Get(xpath, name string) []byte {
@@ -57,7 +57,9 @@ func (v *TDB) Get(xpath, name string) []byte {
 			}
 		}
 
-		ret = buckt.Get([]byte(name))
+		// A copy: what Get gives is the database's own memory, and a read there
+		// once it has closed ends the process.
+		ret = bytes.Clone(buckt.Get([]byte(name)))
 		return nil
 	})
 	if err != nil {

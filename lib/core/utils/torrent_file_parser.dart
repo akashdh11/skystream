@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 
 class TorrentFileParser {
@@ -50,7 +51,30 @@ class TorrentFileParser {
     }
 
     final encodedName = Uri.encodeComponent(name);
-    return "magnet:?xt=urn:btih:$hashHex&dn=$encodedName";
+    final trackers = [
+      for (final tracker in _trackersOf(decoded))
+        '&tr=${Uri.encodeComponent(tracker)}',
+    ].join();
+    return "magnet:?xt=urn:btih:$hashHex&dn=$encodedName$trackers";
+  }
+
+  /// The file's trackers, `announce` first and then every tier of
+  /// `announce-list`, each once. A magnet without them finds peers through
+  /// DHT alone, slowly, and a private torrent (DHT off) through nothing.
+  static List<String> _trackersOf(Map<dynamic, dynamic> torrent) {
+    final trackers = <String>{};
+    void add(Object? value) {
+      if (value is Uint8List) {
+        final tracker = utf8.decode(value, allowMalformed: true).trim();
+        if (tracker.isNotEmpty) trackers.add(tracker);
+      } else if (value is List) {
+        value.forEach(add);
+      }
+    }
+
+    add(torrent['announce']);
+    add(torrent['announce-list']);
+    return trackers.toList();
   }
 
   // --- Bencode Decoder ---

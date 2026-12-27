@@ -3,8 +3,9 @@ package com.lagradost.cloudstream3.utils
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
-import com.lagradost.cloudstream3.utils.AppUtils.toJson
+import com.lagradost.cloudstream3.utils.AppUtils.toJsonLiteral
 
 const val PREFERENCES_NAME = "rebuild_preference"
 
@@ -47,8 +48,10 @@ object DataStore {
         return keys.size
     }
 
+    /** As JSON, a string too (in quotes), as CloudStream writes it: the getters inlined in extensions read only JSON. */
+    @OptIn(InternalAPI::class)
     fun <T> Context.setKey(path: String, value: T) {
-        getSharedPrefs().edit().putString(path, value?.toJson()).apply()
+        getSharedPrefs().edit().putString(path, value?.toJsonLiteral()).apply()
     }
 
     fun <T : Any> Context.getKey(path: String, valueType: Class<T>): T? = try {

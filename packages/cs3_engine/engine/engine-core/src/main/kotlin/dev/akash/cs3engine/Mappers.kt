@@ -48,6 +48,7 @@ internal object Mappers {
         "types" to api.supportedTypes.map { it.name },
         "hasMainPage" to api.hasMainPage,
         "sections" to api.mainPage.map { it.name }.filter { it.isNotBlank() },
+        "sequentialMainPage" to api.sequentialMainPage,
         "plugin" to api.sourcePlugin?.let { File(it).nameWithoutExtension },
     )
 
@@ -129,7 +130,8 @@ internal object Mappers {
         "runTime" to episode.runTime,
     )
 
-    fun link(link: ExtractorLink): Map<String, Any?> {
+    /** [interceptor] is the handle of the link's video interceptor (`VideoInterceptors`), when it has one. */
+    fun link(link: ExtractorLink, interceptor: String? = null): Map<String, Any?> {
         val out = linkedMapOf<String, Any?>(
             "source" to link.source,
             "name" to link.name,
@@ -147,6 +149,7 @@ internal object Mappers {
                 "licenseUrl" to link.licenseUrl,
             )
         }
+        if (interceptor != null) out["interceptor"] = interceptor
         return out
     }
 

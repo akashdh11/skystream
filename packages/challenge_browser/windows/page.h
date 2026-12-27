@@ -51,8 +51,9 @@ class Page {
   std::optional<FlutterError> SetUserAgent(const std::string& agent);
   void SetCapture(bool enabled);
 
-  // Main-frame URLs starting with one of [prefixes] are stopped and reported, not loaded.
-  void SetNavigationStops(std::vector<std::string> prefixes) { navigation_stops_ = std::move(prefixes); }
+  // Main-frame URLs starting with one of [prefixes] are stopped and reported, not loaded. What Dart has DevTools hold is
+  // never asked for, in a frame of the page either.
+  void SetNavigationStops(std::vector<std::string> prefixes);
 
   // Serves [folder] read-only at https://[name].example/ (Phase 7c's §6) and returns that base. Only this page's
   // WebView maps the name.
@@ -72,8 +73,14 @@ class Page {
   // it again when [frame] is null.
   void SetFrame(const PageFrame* frame);
 
+  // What shows of the page where it has painted nothing: an ARGB color, or white for null.
+  void SetGround(const int64_t* color);
+
   // Moves keyboard focus into the page: to its first control, or its last when going back.
   void Focus(bool forward);
+
+  // Moves keyboard focus into the page again, where the page's own focus was.
+  void Refocus();
 
   // Gives keyboard focus back to Flutter's view, if the page has it.
   void Blur();
@@ -109,6 +116,8 @@ class Page {
   bool focused_ = false;
   bool capturing_ = false;
   std::vector<std::string> navigation_stops_;
+  // DevTools' word that a request to a stop is held, once there was one.
+  Microsoft::WRL::ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> held_requests_;
 
   // A focus request that came before the page was shown: forward or backward.
   std::optional<bool> pending_focus_;

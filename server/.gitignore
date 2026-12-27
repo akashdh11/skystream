@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+.dev.vars
+/wrangler*.jsonc
+!/wrangler.example.jsonc

@@ -156,8 +156,8 @@ Page::Page(ComPtr<ICoreWebView2Environment> environment,
             LPWSTR uri = nullptr;
             args->get_Uri(&uri);
             const std::string url = Take(uri);
-            // Raised for the main frame's navigations and each of their redirects: a sign-in's
-            // redirect is caught here before anything is requested from it.
+            // Raised for the main frame's navigations and each of their redirects. WebView2 may ask for
+            // the address meanwhile all the same: SetNavigationStops holds that request.
             for (const auto& prefix : navigation_stops_) {
               if (url.rfind(prefix, 0) == 0) {
                 args->put_Cancel(TRUE);
@@ -598,6 +598,56 @@ void Page::AnswerDialog(int64_t id, bool accept, const std::string* text) {
   held.deferral->Complete();
 }
 
+namespace {
+
+// What [key] is in what DevTools says: an id, which has nothing escaped in it. Empty when there is none.
+std::string IdAfter(const std::string& json, const std::string& key) {
+  const std::string quoted = "\"" + key + "\":\"";
+  const size_t from = json.find(quoted);
+  if (from == std::string::npos) return {};
+  const size_t start = from + quoted.size();
+  return json.substr(start, json.find('"', start) - start);
+}
+
+}  // namespace
+
+void Page::SetNavigationStops(std::vector<std::string> prefixes) {
+  navigation_stops_ = std::move(prefixes);
+  if (held_requests_ ||
+      FAILED(webview_->GetDevToolsProtocolEventReceiver(L"Fetch.requestPaused", &held_requests_))) {
+    return;
+  }
+  // Cancelled in NavigationStarting, a redirect is still asked for: "For performance reasons, GET HTTP requests may
+  // happen, while the host is responding". A sign-in's code would go to whatever answers at the redirect's address on
+  // this computer. DevTools holds the request before it is sent, and there it ends. Dart says which ones are held, and
+  // waits until they are (_holdStops in browser.dart).
+  EventRegistrationToken token;
+  held_requests_->add_DevToolsProtocolEventReceived(
+      Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+          [this](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+            LPWSTR json = nullptr;
+            if (FAILED(args->get_ParameterObjectAsJson(&json))) return S_OK;
+            const std::string held = Take(json);
+            const std::string request = IdAfter(held, "requestId");
+            if (request.empty()) return S_OK;
+            // A frame inside the page goes where it likes, as on the other systems. The page's own frame has the id of
+            // its target; where that can't be told, the request ends.
+            DevTools("Target.getTargetInfo", "{}",
+                     [this, alive = alive_, request, frame = IdAfter(held, "frameId")](ErrorOr<std::string> page) {
+                       if (!*alive) return;
+                       const std::string own = page.has_error() ? std::string() : IdAfter(page.value(), "targetId");
+                       const bool is_inside = !own.empty() && !frame.empty() && frame != own;
+                       DevTools(is_inside ? "Fetch.continueRequest" : "Fetch.failRequest",
+                                std::string(is_inside ? "{" : R"({"errorReason":"Aborted",)") + R"("requestId":")" +
+                                    request + R"("})",
+                                [](ErrorOr<std::string>) {});
+                     });
+            return S_OK;
+          })
+          .Get(),
+      &token);
+}
+
 void Page::SetCapture(bool enabled) {
   if (enabled == capturing_) return;
   capturing_ = enabled;
@@ -641,6 +691,15 @@ void Page::SetFrame(const PageFrame* frame) {
   }
 }
 
+void Page::SetGround(const int64_t* color) {
+  ComPtr<ICoreWebView2Controller2> grounded;
+  if (FAILED(controller_.As(&grounded))) return;
+  const int64_t argb = color ? *color : 0xFFFFFFFF;
+  // Its alpha is none or all of it: WebView2 takes nothing between.
+  grounded->put_DefaultBackgroundColor({255, static_cast<BYTE>(argb >> 16), static_cast<BYTE>(argb >> 8),
+                                        static_cast<BYTE>(argb)});
+}
+
 void Page::FollowMonitorScale(bool follow) {
   ComPtr<ICoreWebView2Controller3> scaled;
   if (FAILED(controller_.As(&scaled))) return;
@@ -655,6 +714,11 @@ void Page::Focus(bool forward) {
   }
   // WebView2 focuses the page's first control (its last going back), in frames too.
   controller_->MoveFocus(forward ? COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT : COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS);
+}
+
+void Page::Refocus() {
+  // Neither NEXT nor PREVIOUS: the page's own focus stays where it was.
+  if (shown_) controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
 
 void Page::Blur() {

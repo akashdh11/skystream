@@ -1,0 +1,443 @@
+What build.sh changes in the build program of https://github.com/edde746/MPVKit, commit b9e88e8:
+
+- FFmpeg n8.1.4 instead of n8.0.1, with the filter acompressor. The project's patch 0015 goes, since this FFmpeg has
+  that change already. Its other patches apply as they are.
+- mpv as a library only, and without the time of the build in it. No ffplay, and so no SDL.
+- No OpenGL, Vulkan, Blu-ray or Lua: the picture always goes through vo_avfoundation, nothing comes from a disc, and
+  there are no scripts. So MoltenVK, shaderc, libbluray and LuaJIT aren't needed. pkgconfig/ has the names of the
+  first two for libplacebo, which asks for them although only its Vulkan part, which nobody calls, would use them.
+- One library for one platform at a time, and nothing packed at the end: merge_dylib.py links the libraries themselves.
+- Tools, temporary files and libraries of the system only from where build.sh says. It took Homebrew's.
+- No path of this machine in what is built: not in the options that are kept, and not in the names of files.
+- No simulator for Intel Macs.
+- The libass that the changes of mpv need, which build.sh takes from the project's newer repository.
+
+diff --git a/Sources/BuildScripts/XCFrameworkBuild/base.swift b/Sources/BuildScripts/XCFrameworkBuild/base.swift
+index cfe311c..a08777d 100644
+--- a/Sources/BuildScripts/XCFrameworkBuild/base.swift
++++ b/Sources/BuildScripts/XCFrameworkBuild/base.swift
+@@ -197,7 +197,9 @@ final class BinaryManifest {
+ }
+ 
+ class BaseBuild {
+-    static let defaultPath = "/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
++    // SkyMpv: build.sh's own tools, and nothing of Homebrew's. It also says how many jobs run at once.
++    static let defaultPath = ProcessInfo.processInfo.environment["PATH"]!
++    static let jobs = ProcessInfo.processInfo.environment["JOBS"]!
+     static var platforms = PlatformType.allCases.filter { $0 != .xros && $0 != .xrsimulator }
+     static var options = ArgumentOptions()
+     static let splitPlatformGroups = [
+@@ -299,16 +301,13 @@ class BaseBuild {
+         }
+         print("Build \(library.rawValue) \(library.version) from source")
+         try beforeBuild()
+-        try? FileManager.default.removeItem(at: URL.currentDirectory + library.rawValue)
+-        try? FileManager.default.removeItem(at: directoryURL.appendingPathExtension("log"))
++        // SkyMpv: the other platforms' results stay, and nothing is packed: merge_dylib.py links the thin libraries.
+         for platform in BaseBuild.platforms {
++            try? FileManager.default.removeItem(at: URL.currentDirectory + [library.rawValue, platform.rawValue])
+             for arch in architectures(platform) {
+                 try build(platform: platform, arch: arch)
+             }
+         }
+-        try createXCFramework()
+-        try packageRelease()
+-        try afterBuild()
+     }
+ 
+     /// Manifest entry to restore this library from, or nil when it has to be compiled.
+@@ -414,7 +413,7 @@ class BaseBuild {
+     }
+ 
+     func afterBuild() throws {
+-        try generatePackageManagerFile()
++        // SkyMpv: no Package.swift, for which it asks the network for checksums.
+     }
+ 
+     func architectures(_ platform: PlatformType) -> [ArchType] {
+@@ -441,8 +440,9 @@ class BaseBuild {
+             let crossFile = createMesonCrossFile(platform: platform, arch: arch)
+             let meson = Utility.shell("which meson", isOutput: true)!
+             try Utility.launch(path: meson, arguments: ["setup", buildURL.path, "--cross-file=\(crossFile.path)"] + arguments(platform: platform, arch: arch), currentDirectoryURL: directoryURL, environment: environ)
++            try hidePath(in: buildURL + "config.h")
+             try Utility.launch(path: meson, arguments: ["compile", "--clean"], currentDirectoryURL: buildURL, environment: environ)
+-            try Utility.launch(path: meson, arguments: ["compile", "--verbose"], currentDirectoryURL: buildURL, environment: environ)
++            try Utility.launch(path: meson, arguments: ["compile", "--verbose", "--jobs", BaseBuild.jobs], currentDirectoryURL: buildURL, environment: environ)
+             try Utility.launch(path: meson, arguments: ["install"], currentDirectoryURL: buildURL, environment: environ)
+         } else if FileManager.default.fileExists(atPath: (directoryURL + wafPath()).path) {
+             let waf = (directoryURL + wafPath()).path
+@@ -451,9 +451,19 @@ class BaseBuild {
+             try Utility.launch(path: waf, arguments: ["install"] + wafInstallArg(), currentDirectoryURL: directoryURL, environment: environ)
+         } else {
+             try configure(buildURL: buildURL, environ: environ, platform: platform, arch: arch)
+-            try Utility.launch(path: "/usr/bin/make", arguments: ["-j8"], currentDirectoryURL: buildURL, environment: environ)
+-            try Utility.launch(path: "/usr/bin/make", arguments: ["-j8", "install"], currentDirectoryURL: buildURL, environment: environ)
++            try hidePath(in: buildURL + "config.h")
++            try Utility.launch(path: "/usr/bin/make", arguments: ["-j\(BaseBuild.jobs)"], currentDirectoryURL: buildURL, environment: environ)
++            try Utility.launch(path: "/usr/bin/make", arguments: ["-j\(BaseBuild.jobs)", "install"], currentDirectoryURL: buildURL, environment: environ)
++        }
++    }
++
++    /// SkyMpv: FFmpeg and mpv keep the options they were built with. This machine's paths must not come with them.
++    private func hidePath(in config: URL) throws {
++        var text = try String(contentsOf: config, encoding: .utf8)
++        for path in [URL.currentDirectory.path, ProcessInfo.processInfo.environment["TMPDIR"]!] {
++            text = text.replacingOccurrences(of: path, with: "")
+         }
++        try text.write(to: config, atomically: true, encoding: .utf8)
+     }
+ 
+     func wafPath() -> String {
+@@ -519,7 +529,8 @@ class BaseBuild {
+         let cFlags = cFlags(platform: platform, arch: arch).joined(separator: " ")
+         let ldFlags = ldFlags(platform: platform, arch: arch).joined(separator: " ")
+         let pkgConfigPath = platform.pkgConfigPath(arch: arch)
+-        let pkgConfigPathDefault = Utility.shell("pkg-config --variable pc_path pkg-config", isOutput: true)!
++        // SkyMpv: of the system only what every Mac and iPhone has. Homebrew's libraries were found here.
++        let pkgConfigPathDefault = (URL.currentDirectory + ["..", "pkgconfig"]).path
+         return [
+             "LC_CTYPE": "C",
+             "CC": "/usr/bin/clang",
+@@ -540,6 +551,8 @@ class BaseBuild {
+ 
+     func cFlags(platform: PlatformType, arch: ArchType) -> [String] {
+         var cFlags = platform.cFlags(arch: arch)
++        // SkyMpv: an assertion keeps the name of its file. So the same sources give the same library in every folder.
++        cFlags.append("-fmacro-prefix-map=\(URL.currentDirectory.path)/=")
+         let librarys = flagsDependencelibrarys()
+         for library in librarys {
+             let path = URL.currentDirectory + [library.rawValue, platform.rawValue, "thin", arch.rawValue]
+@@ -1294,7 +1307,9 @@ enum PlatformType: String, CaseIterable {
+             return [.arm64, .arm64e]
+         case .xrsimulator:
+             return [.arm64]
+-        case .isimulator, .tvsimulator:
++        case .isimulator:
++            return [.arm64]  // SkyMpv: no simulator on an Intel Mac
++        case .tvsimulator:
+             return [.arm64, .x86_64]  
+         case .macos:
+             // macos 不能用arm64，不然打包release包会报错，不能通过
+@@ -1525,6 +1540,7 @@ enum Utility {
+         if ProcessInfo.processInfo.environment.keys.contains("HOME") {
+             environment["HOME"] = ProcessInfo.processInfo.environment["HOME"]
+         }
++        environment["TMPDIR"] = ProcessInfo.processInfo.environment["TMPDIR"]  // SkyMpv
+         if !environment.keys.contains("PATH") {
+             environment["PATH"] = BaseBuild.defaultPath
+         }
+diff --git a/Sources/BuildScripts/XCFrameworkBuild/main.swift b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+index 97ace1c..bd426fc 100644
+--- a/Sources/BuildScripts/XCFrameworkBuild/main.swift
++++ b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+@@ -13,15 +13,10 @@ do {
+         BuildHarfbuzz(),
+         BuildASS(),
+ 
+-        // libbluray
+-        BuildBluray(),
+-
+         // ffmpeg
+         BuildOpenSSL(),
+         try BuildUavs3d(),
+         try BuildDovi(),
+-        BuildVulkan(),
+-        try BuildShaderc(),
+         BuildLittleCms(),
+         BuildPlacebo(),
+         BuildDav1d(),
+@@ -29,7 +24,6 @@ do {
+ 
+         // mpv
+         BuildUchardet(),
+-        BuildLuaJIT(),
+         BuildMPV(),
+     ]
+ 
+@@ -40,10 +34,16 @@ do {
+         print("use-prebuilt: self-built libraries outside libs= are restored from binaries.json when it covers them")
+     }
+ 
+-    // No library is ever skipped: `buildALL()` restores it from the manifest when that is
+-    // possible and compiles it otherwise, so an unlisted, unpublished library still builds.
++    // SkyMpv: a call with `libs=` compiles these libraries and nothing else. One without it gets everything ready:
++    // the prebuilt libraries, and the patched sources of the two we compile.
+     for build in builds {
+-        try build.buildALL()
++        if !options.libs.isEmpty {
++            if options.libs.contains(build.library) { try build.buildALL() }
++        } else if [.FFmpeg, .libmpv].contains(build.library) {
++            try build.beforeBuild()
++        } else {
++            try build.buildALL()
++        }
+     }
+ } catch {
+     print(error.localizedDescription)
+@@ -58,7 +58,7 @@ enum Library: String, CaseIterable {
+         case .libmpv:
+             return "v0.41.0"
+         case .FFmpeg:
+-            return "n8.0.1"
++            return "n8.1.4"
+         case .openssl:
+             return "3.3.5"
+         case .libass:
+@@ -389,12 +389,18 @@ private class BuildMPV: BaseBuild {
+     override func arguments(platform: PlatformType, arch: ArchType) -> [String] {
+         var array = [
+             "-Dlibmpv=true",
+-            "-Dgl=enabled",
+-            "-Dplain-gl=enabled",
++            // SkyMpv: the picture always goes through vo_avfoundation, without scripts, and never comes from a disc.
++            "-Dgl=disabled",
++            "-Dplain-gl=disabled",
+             "-Diconv=enabled",
+             "-Duchardet=enabled",
+-            "-Dvulkan=enabled",
+-            "-Dmoltenvk=enabled",  // from patch option
++            "-Dvulkan=disabled",
++            "-Dmoltenvk=disabled",  // from patch option
++            "-Dvideotoolbox-gl=disabled",
++            "-Dvideotoolbox-pl=disabled",
++            "-Dlibbluray=disabled",
++            "-Dlua=disabled",
++            "-Dspatial-audio=disabled",
+ 
+             "-Djavascript=disabled",
+             "-Dzimg=disabled",
+@@ -403,45 +409,33 @@ private class BuildMPV: BaseBuild {
+             "-Drubberband=disabled",
+         ]
+         array.append("-Dgpl=true")
+-        let blurayLibPath =
+-            URL.currentDirectory + [
+-                Library.libbluray.rawValue, platform.rawValue, "thin", arch.rawValue,
+-            ]
+-        if FileManager.default.fileExists(atPath: blurayLibPath.path) {
+-            array.append("-Dlibbluray=enabled")
+-        } else {
+-            array.append("-Dlibbluray=disabled")
+-        }
+-        if !(platform == .macos && arch.executable) {
+-            array.append("-Dcplayer=false")
+-        }
++        // SkyMpv: only the library, and no time of the build in it.
++        array.append("-Dcplayer=false")
++        array.append("-Dbuild-date=false")
+         if platform == .macos {
++            // SkyMpv: Swift keeps its module cache outside TMPDIR if nobody tells it where. And it reads mpv's headers,
++            // with the names of their files in them, by itself.
++            let modules = ProcessInfo.processInfo.environment["TMPDIR"]! + "/modules"
+             array.append(
+-                "-Dswift-flags=-sdk \(platform.isysroot) -target \(platform.deploymentTarget(arch))"
++                "-Dswift-flags=-sdk \(platform.isysroot) -target \(platform.deploymentTarget(arch)) -module-cache-path \(modules) -Xcc -fmacro-prefix-map=\(URL.currentDirectory.path)/="
+             )
+             array.append("-Dcocoa=enabled")
+             array.append("-Dcoreaudio=enabled")
+             array.append("-Davfoundation=enabled")
+             array.append("-Dvo-avfoundation=enabled")
+-            array.append("-Dgl-cocoa=enabled")
+-            array.append("-Dvideotoolbox-gl=enabled")
+-            array.append("-Dvideotoolbox-pl=enabled")
++            array.append("-Dgl-cocoa=disabled")
+             array.append("-Dmacos-touchbar=disabled")
+             array.append("-Dmacos-media-player=disabled")
+-            array.append("-Dlua=luajit")
+         } else {
+-            array.append("-Dvideotoolbox-gl=disabled")
+-            array.append("-Dvideotoolbox-pl=enabled")
+             array.append("-Dswift-build=disabled")
+             array.append("-Daudiounit=enabled")
+             array.append("-Davfoundation=enabled")
+             array.append("-Dvo-avfoundation=enabled")
+-            array.append("-Dlua=disabled")
+             if platform == .maccatalyst {
+                 array.append("-Dcocoa=disabled")
+                 array.append("-Dcoreaudio=disabled")
+             } else {
+-                array.append("-Dios-gl=enabled")
++                array.append("-Dios-gl=disabled")
+             }
+         }
+         return array
+@@ -457,13 +451,6 @@ private class BuildFFMPEG: BaseBuild {
+     override func beforeBuild() throws {
+         try super.beforeBuild()
+ 
+-        if Utility.shell("which nasm") == nil {
+-            Utility.shell("brew install nasm")
+-        }
+-        if Utility.shell("which sdl2-config") == nil {
+-            Utility.shell("brew install sdl2")
+-        }
+-
+         let lldbFile = URL.currentDirectory + "LLDBInitFile"
+         try? FileManager.default.removeItem(at: lldbFile)
+         FileManager.default.createFile(atPath: lldbFile.path, contents: nil, attributes: nil)
+@@ -586,22 +573,12 @@ private class BuildFFMPEG: BaseBuild {
+             arguments.append("--enable-neon")
+             arguments.append("--enable-asm")
+         }
+-        if platform == .macos, arch.executable {
+-            arguments.append("--enable-ffplay")
+-            arguments.append("--enable-sdl2")
+-            arguments.append("--enable-decoder=rawvideo")
+-            arguments.append("--enable-filter=color")
+-            arguments.append("--enable-filter=lut")
+-            arguments.append("--enable-filter=testsrc")
+-        } else {
+-            arguments.append("--disable-programs")
+-        }
++        arguments.append("--disable-programs")
+         //        if platform == .isimulator || platform == .tvsimulator {
+         //            arguments.append("--assert-level=1")
+         //        }
+         let dependencyLibrary = [
+-            Library.libfreetype, .libharfbuzz, .libfribidi, .libass, .vulkan,
+-            .libshaderc, .lcms2, .libplacebo, .libdav1d, .libuavs3d, .openssl,
++            Library.libfreetype, .libharfbuzz, .libfribidi, .libass, .lcms2, .libdav1d, .libuavs3d, .openssl,
+         ]
+         for library in dependencyLibrary {
+             let path =
+@@ -666,7 +643,7 @@ private class BuildFFMPEG: BaseBuild {
+         // ,"--disable-fft"
+         // Hardware accelerators:
+         "--disable-d3d11va", "--disable-d3d12va", "--disable-dxva2", "--disable-vaapi",
+-        "--disable-vdpau",
++        "--disable-vdpau", "--disable-vulkan",
+         // Individual component options:
+         // ,"--disable-everything"
+         // ./configure --list-muxers
+@@ -684,7 +661,7 @@ private class BuildFFMPEG: BaseBuild {
+ 
+         // ./configure --list-filters
+         "--disable-filters",
+-        "--enable-filter=crop",
++        "--enable-filter=acompressor", "--enable-filter=crop",
+         "--enable-filter=aformat", "--enable-filter=amix", "--enable-filter=anull",
+         "--enable-filter=aresample",
+         "--enable-filter=areverse", "--enable-filter=asetrate", "--enable-filter=atempo",
+@@ -704,13 +681,6 @@ private class BuildFFMPEG: BaseBuild {
+         "--enable-filter=vflip", "--enable-filter=volume", "--enable-filter=loudnorm",
+         "--enable-filter=w3fdif",
+         "--enable-filter=yadif",
+-        "--enable-filter=avgblur_vulkan", "--enable-filter=blend_vulkan",
+-        "--enable-filter=bwdif_vulkan",
+-        "--enable-filter=chromaber_vulkan", "--enable-filter=flip_vulkan",
+-        "--enable-filter=gblur_vulkan",
+-        "--enable-filter=hflip_vulkan", "--enable-filter=nlmeans_vulkan",
+-        "--enable-filter=overlay_vulkan",
+-        "--enable-filter=vflip_vulkan", "--enable-filter=xfade_vulkan",
+     ]
+ 
+ }
+diff --git a/Sources/BuildScripts/binaries.json b/Sources/BuildScripts/binaries.json
+index 2e5b382..9d302d7 100644
+--- a/Sources/BuildScripts/binaries.json
++++ b/Sources/BuildScripts/binaries.json
+@@ -45,18 +45,18 @@
+     "libass": {
+       "frameworks": {
+         "Libass": {
+-          "asset": "Libass-f68b62c236eb.xcframework.zip",
+-          "checksum": "1dfeaca2518dfb364d678635f60c5bc67a77fe3a4dbdca6712a4fe8be4b57f6e"
++          "asset": "Libass-5eeb94544c02.xcframework.zip",
++          "checksum": "b3573eaf3e3c4c979d57cd0da79e3fd0ef18cce32eeffab0748b4993d0c88b71"
+         }
+       },
+-      "key": "f68b62c236eb",
++      "key": "5eeb94544c02",
+       "prebuilt": {
+-        "ios": "libass-all-f68b62c236eb-ios.zip",
+-        "isimulator": "libass-all-f68b62c236eb-isimulator.zip",
+-        "maccatalyst": "libass-all-f68b62c236eb-maccatalyst.zip",
+-        "macos": "libass-all-f68b62c236eb-macos.zip",
+-        "tvos": "libass-all-f68b62c236eb-tvos.zip",
+-        "tvsimulator": "libass-all-f68b62c236eb-tvsimulator.zip"
++        "ios": "libass-all-5eeb94544c02-ios.zip",
++        "isimulator": "libass-all-5eeb94544c02-isimulator.zip",
++        "maccatalyst": "libass-all-5eeb94544c02-maccatalyst.zip",
++        "macos": "libass-all-5eeb94544c02-macos.zip",
++        "tvos": "libass-all-5eeb94544c02-tvos.zip",
++        "tvsimulator": "libass-all-5eeb94544c02-tvsimulator.zip"
+       }
+     },
+     "libmpv": {
+diff --git a/Sources/BuildScripts/patch/FFmpeg/0015-hevc-downlevel-skipped-nal-log.patch b/Sources/BuildScripts/patch/FFmpeg/0015-hevc-downlevel-skipped-nal-log.patch
+deleted file mode 100644
+index efb09e9..0000000
+--- a/Sources/BuildScripts/patch/FFmpeg/0015-hevc-downlevel-skipped-nal-log.patch
++++ /dev/null
+@@ -1,33 +0,0 @@
+-From 1b95bd7e78bd4da0f4b0989e1e9e0eb8d715f6de Mon Sep 17 00:00:00 2001
+-From: edde746 <86283021+edde746@users.noreply.github.com>
+-Date: Sat, 13 Jun 2026 19:10:00 +0200
+-Subject: [PATCH] hevc: downlevel skipped NAL unit log
+-
+-Dolby Vision profile 7 enhancement-layer NALs are intentionally skipped by
+-FFmpeg's HEVC parser when they are not handled by the active decode path. These
+-can appear once per frame in remuxes, so logging each skipped NAL at info level
+-floods libmpv clients during verbose playback diagnostics.
+-
+-Keep decode behavior unchanged, but emit the benign skipped-NAL message only at
+-verbose level.
+-
+-SPDX-License-Identifier: GPL-3.0-only
+-Copyright (C) 2025-2026 edde746
+----
+- libavcodec/hevc/hevcdec.c | 2 +-
+- 1 file changed, 1 insertion(+), 1 deletion(-)
+-
+-diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+---- a/libavcodec/hevc/hevcdec.c
+-+++ b/libavcodec/hevc/hevcdec.c
+-@@ -3666,7 +3666,7 @@ static int decode_nal_unit(HEVCContext *s, int nal_idx)
+-     case HEVC_NAL_UNSPEC62:
+-         break;
+-     default:
+--        av_log(s->avctx, AV_LOG_INFO,
+-+        av_log(s->avctx, AV_LOG_VERBOSE,
+-                "Skipping NAL unit %d\n", s->nal_unit_type);
+-     }
+- 
+--- 
+-2.50.1 (Apple Git-155)
+diff --git a/pkgconfig/libxml-2.0.pc b/pkgconfig/libxml-2.0.pc
+new file mode 100644
+index 0000000..7e2bed6
+--- /dev/null
++++ b/pkgconfig/libxml-2.0.pc
+@@ -0,0 +1,4 @@
++Name: libxml2
++Description: the one in every SDK
++Version: 2.9
++Libs: -lxml2
+diff --git a/pkgconfig/shaderc.pc b/pkgconfig/shaderc.pc
+new file mode 100644
+index 0000000..ddebc6c
+--- /dev/null
++++ b/pkgconfig/shaderc.pc
+@@ -0,0 +1,3 @@
++Name: shaderc
++Description: not here. libplacebo.pc asks for it, for a part that nothing of ours calls
++Version: 2023.8.1
+diff --git a/pkgconfig/vulkan.pc b/pkgconfig/vulkan.pc
+new file mode 100644
+index 0000000..4c39a09
+--- /dev/null
++++ b/pkgconfig/vulkan.pc
+@@ -0,0 +1,3 @@
++Name: vulkan
++Description: not here. libplacebo.pc asks for it, for a part that nothing of ours calls
++Version: 1.4.334
+diff --git a/pkgconfig/zlib.pc b/pkgconfig/zlib.pc
+new file mode 100644
+index 0000000..a0382da
+--- /dev/null
++++ b/pkgconfig/zlib.pc
+@@ -0,0 +1,4 @@
++Name: zlib
++Description: the one in every SDK
++Version: 1.2.12
++Libs: -lz

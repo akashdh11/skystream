@@ -1,6 +1,7 @@
 package dev.akash.cs3engine.stubs;
 
 import android.view.View;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -36,7 +37,9 @@ public final class Ui {
             this.root = root;
             this.kind = kind;
             this.fragment = fragment;
-            this.shownFrom = new Throwable("window shown");
+            // Said for this one showing: kept, it would keep the extension's code in memory.
+            Throwable from = origins.remove(owner);
+            this.shownFrom = from != null ? from : new Throwable("window shown");
         }
     }
 
@@ -47,15 +50,28 @@ public final class Ui {
         void dismissed(Window window);
     }
 
+    /** What a page drawn with Compose has to hear, on the main thread. */
+    public interface Watcher {
+        /** A window shows, or something else changed: a page's view may be inside a showing window now, or no longer. */
+        void look();
+
+        /** The person is about to act on what is shown. */
+        void acts();
+    }
+
     private interface Telling {
         void to(Listener listener);
     }
 
     private static final List<Window> windows = new CopyOnWriteArrayList<>();
-    private static final Map<Object, Object> fragments = Collections.synchronizedMap(new WeakHashMap<>());
+    /** Weak on both sides: an entry whose dialog is gone stays until the next look at the map, and would hold the extension. */
+    private static final Map<Object, WeakReference<Object>> fragments = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, Throwable> origins = Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicBoolean dirty = new AtomicBoolean();
     private static final AtomicBoolean wakePosted = new AtomicBoolean();
+    private static final AtomicBoolean lookPosted = new AtomicBoolean();
     private static volatile Listener listener;
+    private static volatile Watcher watcher;
     private static volatile boolean personActing;
 
     private Ui() {}
@@ -64,11 +80,26 @@ public final class Ui {
         listener = value;
     }
 
+    /**
+     * [value] looks as a window shows, after the listener has heard of it (a page may show a dialog at once, which stands
+     * over it), and soon after anything else changed. Null for none, which is how it stands while no such page is open.
+     */
+    public static void setWatcher(Watcher value) {
+        watcher = value;
+    }
+
+    /** [dialog], when it shows, was shown by the code on [where]'s stack: for one the engine shows for an extension. */
+    public static void shownFrom(Object dialog, Throwable where) {
+        origins.put(dialog, where);
+    }
+
     /** [window] shows: registered at once; the listener hears on the main thread. */
     public static void shown(Window window) {
         windows.add(window);
-        changed();
         tell(l -> l.shown(window));
+        changed();
+        Watcher now = watcher;
+        if (now != null && MainThread.isMainThread()) now.look();
     }
 
     /** [owner]'s window goes. */
@@ -93,11 +124,12 @@ public final class Ui {
 
     /** [dialog] is [fragment]'s, a DialogFragment's: its window will say so. */
     public static void own(Object dialog, Object fragment) {
-        fragments.put(dialog, fragment);
+        fragments.put(dialog, new WeakReference<>(fragment));
     }
 
     public static Object fragmentOf(Object dialog) {
-        return fragments.get(dialog);
+        WeakReference<Object> fragment = fragments.get(dialog);
+        return fragment == null ? null : fragment.get();
     }
 
     /**
@@ -106,6 +138,13 @@ public final class Ui {
      */
     public static void changed() {
         dirty.set(true);
+        if (watcher != null && lookPosted.compareAndSet(false, true)) {
+            MainThread.post(() -> {
+                lookPosted.set(false);
+                Watcher now = watcher;
+                if (now != null) now.look();
+            });
+        }
         if (!MainThread.isMainThread() && wakePosted.compareAndSet(false, true)) MainThread.post(() -> wakePosted.set(false));
     }
 
@@ -122,6 +161,8 @@ public final class Ui {
     /** Runs [action] as the person's. Main thread. */
     public static void acting(Runnable action) {
         boolean before = personActing;
+        Watcher now = watcher;
+        if (!before && now != null) now.acts();
         personActing = true;
         try {
             action.run();

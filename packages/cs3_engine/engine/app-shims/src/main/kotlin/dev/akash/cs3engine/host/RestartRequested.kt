@@ -10,7 +10,7 @@ package dev.akash.cs3engine.host
 class RestartRequested : Error("the extension asked to restart the app; SkyStream reloads it instead") {
     /**
      * Whoever threw it has told the engine already ([HostHooks.restartRequested]). Some extensions catch
-     * every Throwable around their restart (NetNaija's and RaghavAnime's), which would hide it otherwise.
+     * every Throwable around their restart (NetNarva's and RowanAnime's), which would hide it otherwise.
      */
     @Volatile
     var reported: Boolean = false

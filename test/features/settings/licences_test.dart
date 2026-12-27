@@ -1,104 +1,105 @@
-import 'dart:io';
+/// What the licences' page has to show, from Flutter's registry (plan 6F, R5).
+/// The page itself is licences_page_test.dart's.
+library;
 
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'dart:async';
+import 'dart:io' show File;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderContainer;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hive_flutter/hive_flutter.dart';
-import 'package:skystream/core/storage/settings_repository.dart';
-import 'package:skystream/core/storage/storage_service.dart';
-import 'package:skystream/core/theme/theme_provider.dart';
-import 'package:skystream/features/settings/presentation/app_version_provider.dart';
-import 'package:skystream/features/settings/presentation/cache_provider.dart';
-import 'package:skystream/features/settings/presentation/general_settings_provider.dart';
-import 'package:skystream/features/settings/presentation/settings_screen.dart';
-import 'package:skystream/l10n/generated/app_localizations.dart';
+import 'package:sky_test/sky_test.dart' show kFrameBudget, lowestMaxHold;
+import 'package:skystream/features/settings/application/licences.dart';
 
-/// SkyStream is GPL-3.0, and the GPL asks an interactive program to show its
-/// legal notices: who holds the copyright, that there is no warranty, that it
-/// may be shared under the GPL, and where the licence is. Settings' About
-/// group is where they are, on Flutter's licence page.
+LicenseEntry _entry(List<String> names, [String text = 'A text.']) =>
+    LicenseEntryWithLineBreaks(names, text);
+
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(LicenseRegistry.reset);
+  tearDown(LicenseRegistry.reset);
 
-  final messenger =
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  late Directory dir;
-  late StorageService storage;
-
-  setUp(() async {
-    dir = Directory.systemTemp.createTempSync('licences');
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => dir.path,
-    );
-    storage = StorageService();
-    await storage.init();
-  });
-
-  tearDown(() async {
-    await Hive.close();
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      null,
-    );
-    if (dir.existsSync()) dir.deleteSync(recursive: true);
-  });
-
-  Future<void> pumpSettings(WidgetTester tester) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          settingsRepositoryProvider.overrideWithValue(
-            SettingsRepository(storage),
-          ),
-          appThemeModeProvider.overrideWithValue(ThemeMode.dark),
-          generalSettingsProvider.overrideWithValue(const GeneralSettings()),
-          appVersionProvider.overrideWith((ref) async => '2.8.1 +1'),
-          cacheSizeProvider.overrideWith((ref) async => 0),
-        ],
-        child: const MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: SettingsScreen(),
-        ),
-      ),
-    );
-    await tester.pump();
+  Future<List<LicencedPackage>> read() {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(licencedPackagesProvider, (_, _) {});
+    return container.read(licencedPackagesProvider.future);
   }
 
-  testWidgets('About opens the licence page with SkyStream\'s notice', (
-    tester,
-  ) async {
-    await pumpSettings(tester);
-    final row = find.text('Open-source licences');
-    await tester.scrollUntilVisible(
-      row,
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    // The list jumps the row into view; the tap needs the frame that lays the
-    // jump out.
-    await tester.pump();
-    expect(
-      find.text('SkyStream is free software under the GNU GPL v3'),
-      findsOneWidget,
-    );
+  test(
+    'the app stands first, then the rest by name, whatever its letters, each '
+    'with all of its licences',
+    () async {
+      LicenseRegistry.addLicense(
+        () => Stream.fromIterable([
+          _entry(['zlib'], 'One.'),
+          _entry(['cs3_engine', 'skystream'], 'The GPL.'),
+          _entry(['Kotlin']),
+          _entry(['async']),
+          _entry(['zlib'], 'Two.'),
+        ]),
+      );
+      LicenseRegistry.addLicense(() => Stream.value(_entry(['Outfit'])));
+      final packages = await read();
+      expect(
+        [for (final package in packages) package.name],
+        ['skystream', 'async', 'cs3_engine', 'Kotlin', 'Outfit', 'zlib'],
+      );
+      expect(
+        [
+          for (final entry in packages.last.entries)
+            entry.paragraphs.single.text,
+        ],
+        ['One.', 'Two.'],
+      );
+    },
+  );
 
-    await tester.tap(row);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
+  test('a registry that fails says so', () async {
+    LicenseRegistry.addLicense(() => Stream.error(StateError('no bundle')));
+    await expectLater(read(), throwsStateError);
+  });
 
-    expect(find.byType(LicensePage), findsOneWidget);
+  test('the paragraphs come licence by licence', () async {
+    final licences = await licenceParagraphs([
+      _entry(['a'], 'One,\nin two lines.\n\n    Set in.'),
+      _entry(['a'], 'Two.'),
+    ]);
     expect(
-      find.textContaining('GNU General Public License, version 3'),
-      findsOneWidget,
-      reason: 'the notice says which licence applies',
-    );
-    expect(
-      find.textContaining('ABSOLUTELY NO WARRANTY'),
-      findsOneWidget,
-      reason: 'and that there is no warranty',
+      [
+        for (final licence in licences)
+          [for (final part in licence) (part.text, part.indent)],
+      ],
+      [
+        [('One, in two lines.', 0), ('Set in.', 1)],
+        [('Two.', 0)],
+      ],
     );
   });
+
+  // Flutter's bundle has 1,750 entries, which arrive at once.
+  test('neither gathering them nor splitting many holds the isolate for a '
+      'frame', () async {
+    final file = File('licenses/third_party.txt').readAsStringSync();
+    final texts = [
+      for (final entry in file.split('\n${'-' * 80}\n'))
+        entry.substring(entry.indexOf('\n\n') + 2),
+    ];
+    final entries = [
+      for (var i = 0; i < 1800; i++)
+        _entry(['package ${i % 400}'], texts[i % texts.length]),
+    ];
+    LicenseRegistry.addLicense(() {
+      final all = StreamController<LicenseEntry>();
+      all.onListen = () {
+        entries.forEach(all.add);
+        unawaited(all.close());
+      };
+      return all.stream;
+    });
+    expect(await lowestMaxHold(read), lessThan(kFrameBudget));
+    expect(
+      await lowestMaxHold(() => licenceParagraphs(entries.sublist(0, 400))),
+      lessThan(kFrameBudget),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
 }

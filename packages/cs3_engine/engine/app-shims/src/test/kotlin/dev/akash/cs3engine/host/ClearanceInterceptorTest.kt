@@ -2,17 +2,22 @@ package dev.akash.cs3engine.host
 
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.sun.net.httpserver.HttpServer
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
 import java.net.InetSocketAddress
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -40,7 +45,7 @@ class ClearanceInterceptorTest {
     /** How the site answers a request carrying [cookie]. */
     private var site: (cookie: String?) -> Answer = { Answer(200, "ok", null) }
     private val browser = FakeBrowser()
-    private val shared = OkHttpClient.Builder().addInterceptor(ClearanceInterceptor).build()
+    private val shared = ClearanceInterceptor.on(OkHttpClient.Builder()).build()
 
     /** Where the server sends a request for a host and path instead, and with which status; null answers it. */
     private var redirect: (host: String, path: String) -> Pair<Int, String>? = { _, _ -> null }
@@ -51,10 +56,8 @@ class ClearanceInterceptorTest {
     private val events = mutableListOf<String>()
 
     /** Every name is this machine, so `old.test` and `new.test` are two sites on the one server. */
-    private val anyHost = OkHttpClient.Builder()
-        .dns { listOf(java.net.InetAddress.getByName("127.0.0.1")) }
-        .addInterceptor(ClearanceInterceptor)
-        .build()
+    private val anyHost =
+        ClearanceInterceptor.on(OkHttpClient.Builder().dns { listOf(java.net.InetAddress.getByName("127.0.0.1")) }).build()
 
     private fun at(host: String, path: String) = "http://$host:${server.address.port}$path"
 
@@ -124,8 +127,50 @@ class ClearanceInterceptorTest {
     }
 
     @Test
+    fun `the app hears each time that a request is no page load, as its address can hold a key`() {
+        // One the app held is refused, so the app is asked again.
+        site = { cookie -> if (cookie?.contains("cf_clearance=new") == true) Answer(200, "the list", null) else challenge }
+        val path = "/of-one-person/list?for=them"
+        fun solvedAs(request: Request.Builder): List<Boolean> {
+            WebClearanceStore.clear()
+            browser.solves.clear()
+            browser.pages.clear()
+            browser.answer = ::heldThenEarned
+            shared.newCall(request.url(url(path)).build()).execute().use { assertEquals("the list", it.body.string()) }
+            assertEquals(List(2) { url(path) }, browser.solves, "solved where the request ended")
+            return browser.pages.toList()
+        }
+        val none = listOf(false, false)
+        assertEquals(none, solvedAs(Request.Builder().header("ACCEPT", "application/json, text/plain, */*")))
+        assertEquals(none, solvedAs(Request.Builder().header("Accept", "*/*").addHeader("accept", "Application/JSON")))
+        assertEquals(none, solvedAs(Request.Builder().header("x-requested-with", "XMLHttpRequest")))
+        assertEquals(none, solvedAs(Request.Builder().post("q=naruto".toRequestBody())))
+        assertEquals(listOf(true, true), solvedAs(Request.Builder().header("Accept", "*/*")))
+    }
+
+    @Test
+    fun `it hears so behind CloudflareKiller too, once the site's page has got through`() {
+        site = { accessDenied }
+        browser.answer = ::heldThenEarned
+        browser.page = { request -> PageResponse(200, request.url, mapOf("Content-Type" to "text/plain"), "the results") }
+        val killer = shared.newBuilder().addInterceptor(CloudflareKiller()).build()
+        val form = "q=naruto".toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        killer.newCall(Request.Builder().url(url("/search")).post(form).build()).execute().use {
+            assertEquals("the results", it.body.string())
+        }
+        assertEquals(listOf(false, false), browser.pages)
+    }
+
+    /** One the app held when no clearance was refused, and one its browser earns after that. */
+    private fun heldThenEarned(failed: WebClearance?) = if (failed == null) {
+        WebClearance(mapOf("cf_clearance" to "old"), "Browser/1.0", earned = false)
+    } else {
+        WebClearance(mapOf("cf_clearance" to "new"), "Browser/1.0")
+    }
+
+    @Test
     fun `a challenge marked in its headers is cleared and sent again, its body never read`() {
-        // Moflix's API: Cloudflare says so in `cf-mitigated`, and the body stays unread. A second
+        // Moplix's API: Cloudflare says so in `cf-mitigated`, and the body stays unread. A second
         // request on the call while that response is open is refused by OkHttp.
         site = { cookie ->
             if (cookie?.contains("cf_clearance=ok") == true) {
@@ -142,7 +187,7 @@ class ClearanceInterceptorTest {
         assertEquals(1, browser.solves.size)
     }
 
-    /** Kinoger's: the site's own refusal of clients, through Cloudflare, with none of its marks. */
+    /** Kinolar's: the site's own refusal of clients, through Cloudflare, with none of its marks. */
     private val accessDenied = Answer(403, "<html><head><title>Access Denied</title></head><body>Access Denied</body></html>")
 
     @Test
@@ -194,7 +239,7 @@ class ClearanceInterceptorTest {
 
     @Test
     fun `behind CloudflareKiller, a refusal its page gets through lets only the browser through, and the app hears it`() {
-        // Kinoger: an "Access Denied" with none of Cloudflare's marks, which its pages get past.
+        // Kinolar: an "Access Denied" with none of Cloudflare's marks, which its pages get past.
         site = { accessDenied }
         browser.clearance = WebClearance(mapOf("session" to "ok"), "Browser/1.0")
         browser.page = { request -> PageResponse(200, request.url, mapOf("Content-Type" to "text/html"), "the results") }
@@ -326,6 +371,144 @@ class ClearanceInterceptorTest {
         assertEquals(listOf<Map<String, String>?>(mapOf("cf_clearance" to "lapsed")), browser.failed.map { it?.cookies })
     }
 
+    /** A clearance with one cookie for https alone. */
+    private val halfSecure =
+        WebClearance(mapOf("cf_clearance" to "ok", "seen" to "1"), "Browser/1.0", secure = setOf("cf_clearance"))
+
+    @Test
+    fun `a cookie for https alone stays off plain http, on the shared clients and on an extension's own`() {
+        WebClearanceStore.setSites(mapOf("127.0.0.1" to halfSecure))
+        val got = mutableListOf<String?>()
+        site = { cookie -> Answer(200, "ok", null).also { got += cookie } }
+        // The request itself keeps it: a redirect may send it on to https.
+        get("/a").use { assertEquals("cf_clearance=ok; seen=1", it.request.header("Cookie")) }
+        // So it does behind `CloudflareKiller` there. On a client of the extension's own nobody would take it off later.
+        get("/a", shared.newBuilder().addInterceptor(CloudflareKiller()).build())
+            .use { assertEquals("cf_clearance=ok; seen=1", it.request.header("Cookie")) }
+        get("/a", OkHttpClient.Builder().addInterceptor(CloudflareKiller()).build())
+            .use { assertEquals("seen=1", it.request.header("Cookie")) }
+        assertEquals(listOf<String?>("seen=1", "seen=1", "seen=1"), got)
+        assertEquals("seen=1", CloudflareKiller().getCookieHeaders(url("/a"))["Cookie"])
+        assertEquals("cf_clearance=ok; seen=1", CloudflareKiller().getCookieHeaders("https://127.0.0.1/a")["Cookie"])
+        // The browser's jar keeps what other tests gave this machine: a site of this one's own.
+        WebClearanceStore.setSites(mapOf("jar.test" to halfSecure))
+        val jar = android.webkit.CookieManager.getInstance()
+        assertEquals("seen=1", jar.getCookie("http://jar.test/a"))
+        assertEquals("cf_clearance=ok; seen=1", jar.getCookie("https://jar.test/a"))
+    }
+
+    @Test
+    fun `a redirect to https brings the cookies for https alone along, and one to http leaves them behind on any host`() {
+        // One a solve brought, one the app holds.
+        WebClearanceStore.put("www.site.test", halfSecure)
+        WebClearanceStore.setSites(mapOf("held.test" to halfSecure))
+        for (host in listOf("www.site.test", "held.test")) {
+            val asked = WebClearanceStore.apply(Request.Builder().url("http://$host/a").header("Cookie", "own=1").build())
+            // As OkHttp follows a redirect: the same request at another address.
+            val there = asked.newBuilder().url("https://$host/a").build()
+            val back = there.newBuilder().url("http://cdn.test/a").build()
+            assertEquals(
+                listOf<String?>("own=1; seen=1", "own=1; cf_clearance=ok; seen=1", "own=1; seen=1"),
+                listOf(asked, there, back).map { WebClearanceStore.forTheWire(it).header("Cookie") },
+                host,
+            )
+        }
+    }
+
+    /** What went out to `site.test`, over http and https alike: the scheme and the cookie. */
+    private val wire = mutableListOf<String>()
+
+    /** `site.test` on both, in place of a network. It takes `cf_clearance=ok`, checks any other, and [sent] on it answers first. */
+    private fun bothWays(killer: Boolean = false, sent: (Request) -> Response? = { null }): OkHttpClient {
+        val client = if (killer) OkHttpClient.Builder().addInterceptor(CloudflareKiller()) else ClearanceInterceptor.on(OkHttpClient.Builder())
+        return client.addInterceptor { chain ->
+            // The network interceptors' part: there is no network here for them.
+            val request = WebClearanceStore.forTheWire(chain.request())
+            val cookie = request.header("Cookie")
+            wire += "${request.url.scheme} $cookie"
+            sent(chain.request()) ?: answer(chain.request(), if (cookie?.contains("cf_clearance=ok") == true) Answer(200, "the page", null) else challenge)
+        }.build()
+    }
+
+    private fun answer(request: Request, answer: Answer): Response =
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(answer.status).message("")
+            .apply { answer.server?.let { header("Server", it) } }
+            .header("Content-Type", "text/html").body(answer.body.toResponseBody()).build()
+
+    private fun OkHttpClient.get(url: String) = newCall(Request.Builder().url(url).build()).execute()
+
+    @Test
+    fun `a check met over http, where a clearance stayed behind, is asked again over https and costs no solve`() {
+        WebClearanceStore.setSites(mapOf("site.test" to halfSecure))
+        for (killer in listOf(false, true)) {
+            wire.clear()
+            bothWays(killer).get("http://www.site.test/a?q=1").use {
+                assertEquals("the page", it.body.string())
+                assertEquals("https://www.site.test/a?q=1", it.request.url.toString())
+            }
+            // Behind `CloudflareKiller` the request has the one of them already. Their order says nothing to a site.
+            val both = if (killer) "seen=1; cf_clearance=ok" else "cf_clearance=ok; seen=1"
+            assertEquals(listOf("http seen=1", "https $both"), wire, "killer: $killer")
+        }
+        assertEquals(0, browser.solves.size)
+        assertFalse(WebClearanceStore.isBrowserOnly("www.site.test"))
+    }
+
+    @Test
+    fun `a clearance for https alone that a check over http earned takes its request to https, and nothing is marked`() {
+        browser.clearance = halfSecure
+        bothWays().get("http://site.test/a").use { assertEquals("the page", it.body.string()) }
+        assertEquals(listOf("http null", "https cf_clearance=ok; seen=1"), wire)
+        assertEquals(listOf("http://site.test/a"), browser.solves)
+        assertTrue(events.isEmpty(), events.toString())
+    }
+
+    @Test
+    fun `one that is refused over https is named, and one that is earned and refused there lets only the browser through`() {
+        val lapsed = WebClearance(mapOf("cf_clearance" to "old"), "Browser/1.0", secure = setOf("cf_clearance"))
+        WebClearanceStore.setSites(mapOf("site.test" to lapsed))
+        browser.clearance = WebClearance(mapOf("cf_clearance" to "new"), "Browser/1.0", secure = setOf("cf_clearance"))
+        browser.page = { request -> PageResponse(200, request.url, mapOf("Content-Type" to "text/plain"), "from the page") }
+        bothWays().get("http://site.test/a").use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf("http null", "https cf_clearance=old", "https cf_clearance=new"), wire)
+        assertEquals(listOf<Map<String, String>?>(lapsed.cookies), browser.failed.map { it?.cookies })
+        assertEquals(listOf("https://site.test/a"), browser.fetches.map { it.url })
+        assertTrue(WebClearanceStore.isBrowserOnly("site.test"))
+    }
+
+    @Test
+    fun `where https isn't to be had, a check over http is the answer, and nothing is held against the clearance`() {
+        // An address with a port of its own, and a site that sends https back to http.
+        WebClearanceStore.setSites(mapOf("127.0.0.1" to halfSecure, "site.test" to halfSecure))
+        site = { challenge }
+        get("/a").use { assertEquals(403, it.code) }
+        assertEquals(1, hosts.size)
+        val back = bothWays { request ->
+            val home = request.newBuilder().url(request.url.newBuilder().scheme("http").port(80).build()).build()
+            answer(home, challenge).takeIf { request.isHttps }
+        }
+        back.get("http://site.test/a").use { assertEquals(403, it.code) }
+        assertEquals(listOf("http seen=1", "https cf_clearance=ok; seen=1"), wire)
+        // Earned over http, and with no way to take it along.
+        WebClearanceStore.clear()
+        browser.clearance = halfSecure
+        get("/a").use { assertEquals(403, it.code) }
+        assertEquals(1, browser.solves.size)
+        assertEquals(0, browser.fetches.size)
+        assertFalse(WebClearanceStore.isBrowserOnly("127.0.0.1"))
+        assertTrue(events.isEmpty(), events.toString())
+    }
+
+    @Test
+    fun `a web socket over plain http goes without the cookies for https alone`() {
+        // OkHttp shows its request to no network interceptor.
+        WebClearanceStore.setSites(mapOf("127.0.0.1" to halfSecure))
+        val got = java.util.concurrent.LinkedBlockingQueue<String>()
+        site = { cookie -> Answer(200, "no web socket", null).also { got += cookie.orEmpty() } }
+        shared.newWebSocket(Request.Builder().url(url("/a")).build(), object : okhttp3.WebSocketListener() {})
+        assertEquals("seen=1", got.poll(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
     @Test
     fun `a refusal names no clearance as refused - it may be the site's own answer`() {
         WebClearanceStore.setSites(mapOf("127.0.0.1" to WebClearance(mapOf("session" to "held"), "Browser/1.0")))
@@ -420,7 +603,7 @@ class ClearanceInterceptorTest {
 
     @Test
     fun `behind CloudflareKiller, a refusal past a held clearance its page gets through is solved again - nothing marked when that gets through`() {
-        // Kinoger's ticket lapsed sooner than the app expected: the site wanted a new one, not only the browser.
+        // Kinolar's ticket lapsed sooner than the app expected: the site wanted a new one, not only the browser.
         site = { cookie -> if (cookie?.contains("cf_clearance=new") == true) Answer(200, "the results", null) else accessDenied }
         val held = heldUntilNamed(WebClearance(mapOf("cf_clearance" to "new"), "Browser/1.0"))
         browser.page = { request -> PageResponse(200, request.url, mapOf("Content-Type" to "text/html"), "from the page") }
@@ -486,6 +669,161 @@ class ClearanceInterceptorTest {
         assertEquals(1, browser.fetches.size)
     }
 
+    /**
+     * A site known to let only the browser through, whose clearance lapsed: its page answers nothing until the browser
+     * earned a new one.
+     */
+    private fun lapsedWhereOnlyTheBrowserGetsThrough() {
+        onlyTheBrowserGetsThrough()
+        WebClearanceStore.setSites(
+            mapOf("127.0.0.1" to WebClearance(mapOf("cf_clearance" to "old"), "Browser/1.0", browserOnly = true)),
+        )
+        val answers = browser.page
+        browser.page = { request -> if (browser.solves.isEmpty()) null else answers(request) }
+    }
+
+    @Test
+    fun `a page that a lapsed clearance kept from answering is asked again with the new one - the request isn't left failing`() {
+        lapsedWhereOnlyTheBrowserGetsThrough()
+        get("/a").use { assertEquals("from the page", it.body.string()) }
+        assertEquals(1, browser.solves.size)
+        assertEquals(2, browser.fetches.size)
+        // And the next goes to the page alone.
+        get("/b").use { assertEquals("from the page", it.body.string()) }
+        assertEquals(1, browser.solves.size)
+        assertEquals(3, browser.fetches.size)
+    }
+
+    @Test
+    fun `it is asked again too when the app's list, without the lapsed site, comes in while the browser solves`() {
+        lapsedWhereOnlyTheBrowserGetsThrough()
+        browser.onSolve = { WebClearanceStore.setSites(emptyMap()) }
+        get("/a").use { assertEquals("from the page", it.body.string()) }
+        assertEquals(1, browser.solves.size)
+        assertTrue(WebClearanceStore.isBrowserOnly("127.0.0.1"))
+    }
+
+    @Test
+    fun `it is asked again too where the refusal has none of a check's marks, behind CloudflareKiller or not`() {
+        val killer = OkHttpClient.Builder().addInterceptor(CloudflareKiller()).build()
+        for (client in listOf(shared, killer)) {
+            WebClearanceStore.clear()
+            browser.solves.clear()
+            browser.fetches.clear()
+            lapsedWhereOnlyTheBrowserGetsThrough()
+            site = { accessDenied }
+            get("/a", client).use { assertEquals("from the page", it.body.string()) }
+            assertEquals(1, browser.solves.size)
+            assertEquals(2, browser.fetches.size)
+        }
+    }
+
+    @Test
+    fun `a page asked again answers with whatever the site says, a 404 too`() {
+        lapsedWhereOnlyTheBrowserGetsThrough()
+        site = { accessDenied }
+        browser.page = { request ->
+            if (browser.solves.isEmpty()) null else PageResponse(404, request.url, emptyMap(), "no such film")
+        }
+        get("/a").use {
+            assertEquals(404, it.code)
+            assertEquals("no such film", it.body.string())
+        }
+    }
+
+    @Test
+    fun `such a refusal of another host that a redirect led to is its own answer`() {
+        WebClearanceStore.setSites(mapOf("old.test" to WebClearance(emptyMap(), "Browser/1.0", browserOnly = true)))
+        redirect = { host, path -> if (host.startsWith("old.test")) 302 to at("files.test", path) else null }
+        site = { accessDenied }
+        anyHost.newCall(Request.Builder().url(at("old.test", "/a")).build()).execute().use { assertEquals(403, it.code) }
+        assertEquals(0, browser.solves.size)
+    }
+
+    /** A video's client, with [extension]s between the mark and the rest. */
+    private fun video(vararg extension: Interceptor) = OkHttpClient.Builder().addInterceptor(ClearanceInterceptor.ForVideo)
+        .apply { extension.forEach(::addInterceptor) }.dns { listOf(java.net.InetAddress.getByName("127.0.0.1")) }
+        .addInterceptor(ClearanceInterceptor).build()
+
+    @Test
+    fun `a video's request asks the site first, and a page only after a check, which costs no solve once the host is known`() {
+        onlyTheBrowserGetsThrough()
+        // An extension that builds its requests from nothing takes no mark away.
+        val video = video(Interceptor { it.proceed(Request.Builder().url(it.request().url).build()) })
+        // The first finds out that only a page gets through.
+        get("/a.m3u8", video).use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf(2, 1, 1), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        get("/a.m3u8", video).use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf(3, 1, 2), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        site = { Answer(200, "the site's", null) }
+        get("/a.ts", video).use { assertEquals("the site's", it.body.string()) }
+        assertEquals(listOf(4, 1, 2), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        // Any other request goes to the page at once, as before.
+        get("/a").use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf(4, 1, 3), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        site = { challenge }
+        browser.page = { null }
+        get("/a.ts", video).use { assertTrue(it.body.string().contains("_cf_chl_opt"), "the check itself, when no page can ask") }
+        // The app is asked once, in case the clearance has lapsed, and the page once more only with an earned one.
+        assertEquals(listOf(5, 2, 5), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        browser.clearance = WebClearance(mapOf("cf_clearance" to "ok"), "Browser/1.0", earned = false)
+        get("/a.ts", video).use { assertEquals(403, it.code) }
+        assertEquals(listOf(6, 3, 6), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+    }
+
+    @Test
+    fun `a clearance that lapses in the middle of a film is earned again, and the page asked once more`() {
+        lapsedWhereOnlyTheBrowserGetsThrough()
+        get("/film/a.ts?t=1", video()).use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf(1, 1, 2), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+        assertEquals(listOf(url("/")), browser.solves, "a segment is no page to show a check on")
+        assertEquals(listOf(false), browser.pages)
+        get("/b.ts", video()).use { assertEquals("from the page", it.body.string()) }
+        assertEquals(listOf(2, 1, 3), listOf(hosts.size, browser.solves.size, browser.fetches.size))
+    }
+
+    @Test
+    fun `where only the browser gets through, a refusal with none of a check's marks sends a video to the page too`() {
+        onlyTheBrowserGetsThrough()
+        WebClearanceStore.setSites(mapOf("127.0.0.1" to WebClearance(emptyMap(), "Browser/1.0", browserOnly = true)))
+        site = { accessDenied }
+        for (client in listOf(shared, video())) get("/a.m3u8", client).use { assertEquals("from the page", it.body.string()) }
+        assertEquals(0, browser.solves.size)
+        // What the page meets is the site's answer, in whatever letters.
+        browser.page = { request -> PageResponse(404, request.url, emptyMap(), "\uFFFD\uFFFD") }
+        get("/gone.ts", video()).use { assertEquals(404, it.code) }
+    }
+
+    @Test
+    fun `an answer its page broke fails a video's request, and no other`() {
+        onlyTheBrowserGetsThrough()
+        for (broken in listOf("G@\u0000\u0010", "k\uFFFDy\u007F")) {
+            browser.page = { request -> PageResponse(200, request.url, emptyMap(), broken) }
+            // The first finds out that only a page gets through; the second goes there after its check.
+            repeat(2) { assertFailsWith<IOException> { get("/a.ts", video()) } }
+            get("/a").use { assertEquals(broken, it.body.string()) }
+        }
+    }
+
+    @Test
+    fun `behind CloudflareKiller too a video's site is asked first, and an answer its page broke is no sign that its new domain is gone`() {
+        val video = video(CloudflareKiller())
+        WebClearanceStore.setMoves(mapOf("old.test" to at("new.test", "/")))
+        WebClearanceStore.setSites(mapOf("new.test" to WebClearance(emptyMap(), "Browser/1.0", browserOnly = true)))
+        browser.page = { request -> PageResponse(200, request.url, emptyMap(), "G@\u0000\u0010") }
+        fun ask() = video.newCall(Request.Builder().url(at("old.test", "/a.ts")).build()).execute()
+        ask().use { assertEquals("ok", it.body.string()) }
+        assertEquals(0, browser.fetches.size)
+        // Marked as a check, and as the killer alone reads it.
+        for (refusal in listOf(challenge, Answer(403, "Access Denied"))) {
+            site = { refusal }
+            assertFailsWith<IOException> { ask() }
+        }
+        assertEquals(List(3) { "new.test:${server.address.port}" }, hosts)
+        assertEquals(listOf(0, 2), listOf(browser.solves.size, browser.fetches.size))
+        assertEquals(emptyList(), events)
+    }
+
     @Test
     fun `when the page can't send it either, the challenge comes back, and the page is asked once`() {
         onlyTheBrowserGetsThrough()
@@ -495,9 +833,13 @@ class ClearanceInterceptorTest {
             assertTrue(it.body.string().contains("_cf_chl_opt"))
         }
         assertEquals(1, browser.fetches.size)
-        // Marked now: the page first, then the usual way, and no second ask for this request.
+        // Marked now: the page first, then the usual way, and the page once more, as the browser earned a clearance.
         get("/a").use { assertEquals(403, it.code) }
-        assertEquals(2, browser.fetches.size)
+        assertEquals(3, browser.fetches.size)
+        // One the app held says nothing new: no second ask for this request.
+        browser.clearance = WebClearance(mapOf("cf_clearance" to "ok"), "Browser/1.0", earned = false)
+        get("/a").use { assertEquals(403, it.code) }
+        assertEquals(4, browser.fetches.size)
     }
 
     @Test
@@ -545,6 +887,9 @@ class ClearanceInterceptorTest {
         var page: (PageRequest) -> PageResponse? = { null }
         val solves = mutableListOf<String>()
 
+        /** Whether each solve was for a page load. */
+        val pages = mutableListOf<Boolean>()
+
         /** The clearance each solve was told the check refused. */
         val failed = mutableListOf<WebClearance?>()
 
@@ -555,8 +900,9 @@ class ClearanceInterceptorTest {
         var answer: ((failed: WebClearance?) -> WebClearance?)? = null
         val fetches = mutableListOf<PageRequest>()
 
-        override fun solveCloudflare(url: String, failed: WebClearance?): WebClearance? {
+        override fun solveCloudflare(url: String, failed: WebClearance?, isPage: Boolean): WebClearance? {
             solves += url
+            pages += isPage
             this.failed += failed
             onSolve()
             val answer = answer
@@ -617,6 +963,7 @@ class ClearanceInterceptorTest {
             assertEquals(200, it.code)
         }
         assertEquals(listOf("POST", "GET", "GET"), methods)
+        assertEquals(listOf(true), browser.pages, "the site answered a page load")
     }
 
     @Test

@@ -20,14 +20,14 @@ class AppClassesTest {
     )
 
     @Test
-    fun `FStream colours its settings with a theme attribute`() {
+    fun `FBrook colours its settings with a theme attribute`() {
         val expected = TypedValue().also { context.theme.resolveAttribute(androidx.appcompat.R.attr.colorPrimary, it, true) }.data
         with(UIHelper) { assertEquals(expected, context.colorFromAttribute(androidx.appcompat.R.attr.colorPrimary)) }
     }
 
     @Test
-    fun `StreamCenter's icon loading is there with its default arguments, and does nothing`() {
-        // What StreamCenter's code calls: the static default-arguments form of the extension function.
+    fun `StreamOrchard's icon loading is there with its default arguments, and does nothing`() {
+        // What StreamOrchard's code calls: the static default-arguments form of the extension function.
         val method = ImageLoader::class.java.getDeclaredMethod(
             "loadImage\$default",
             ImageLoader::class.java,

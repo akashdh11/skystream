@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] av_log: the newest mpv in the process gets FFmpeg's messages
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+FFmpeg has one callback for its messages in a process. So far the first mpv
+kept it for as long as it lived. A second mpv that began before the first one
+had ended never got a message, not even once the first one was gone: then the
+callback was taken out. An app that starts another mpv in the place of one that
+hangs could not say any more why a film failed.
+
+Now each new mpv takes the messages over. When an older one ends later, it
+leaves the callback alone, as before.
+---
+ common/av_log.c | 22 +++++++++++++---------
+ 1 file changed, 13 insertions(+), 9 deletions(-)
+
+diff --git a/common/av_log.c b/common/av_log.c
+index 6785e89..59a2d4c 100644
+--- a/common/av_log.c
++++ b/common/av_log.c
+@@ -153,15 +153,19 @@ done:
+ void init_libav(struct mpv_global *global)
+ {
+     mp_mutex_lock(&log_lock);
+-    if (!log_mpv_instance) {
+-        log_mpv_instance = global;
+-        log_root = mp_log_new(NULL, global->log, "ffmpeg");
+-        log_decaudio = mp_log_new(log_root, log_root, "audio");
+-        log_decvideo = mp_log_new(log_root, log_root, "video");
+-        log_demuxer = mp_log_new(log_root, log_root, "demuxer");
+-        log_buffer = (bstr){0};
+-        av_log_set_callback(mp_msg_av_log_callback);
+-    }
++    /* Changed for SkyStream, 2026-12-22: the newest instance takes the messages
++     * over. An older one that still has them is alive, since uninit_libav()
++     * would have given them back, so its log can be freed here. */
++    if (log_mpv_instance)
++        talloc_free(log_root);
++    log_mpv_instance = global;
++    log_root = mp_log_new(NULL, global->log, "ffmpeg");
++    log_decaudio = mp_log_new(log_root, log_root, "audio");
++    log_decvideo = mp_log_new(log_root, log_root, "video");
++    log_demuxer = mp_log_new(log_root, log_root, "demuxer");
++    log_print_prefix = true;
++    log_buffer = (bstr){0};
++    av_log_set_callback(mp_msg_av_log_callback);
+     mp_mutex_unlock(&log_lock);
+ 
+     avformat_network_init();

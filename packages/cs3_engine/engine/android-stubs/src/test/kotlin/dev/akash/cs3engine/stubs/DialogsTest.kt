@@ -132,7 +132,7 @@ class DialogsTest {
 
     @Test
     fun `an alert with a message shows the message, not its items, as Android's does`() {
-        // Android's AlertController puts the list in only when there's no message (AniVortex's debug menu sets both,
+        // Android's AlertController puts the list in only when there's no message (AniMaple's debug menu sets both,
         // and Android shows its title, message and Cancel). The list is still the alert's, as getListView() says.
         val alert = AlertDialog.Builder(context)
             .setTitle("Debug")

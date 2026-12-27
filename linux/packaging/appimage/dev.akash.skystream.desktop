@@ -6,5 +6,6 @@ Comment=A modern, media streaming client.
 Icon=dev.akash.skystream
 Exec=skystream
 Terminal=false
+StartupNotify=true
 Categories=AudioVideo;Video;Player;
 StartupWMClass=dev.akash.skystream

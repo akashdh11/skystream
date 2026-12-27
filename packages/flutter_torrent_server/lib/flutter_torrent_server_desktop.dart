@@ -1,187 +1,76 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 import 'flutter_torrent_server_platform_interface.dart';
-import 'src/auth_token.dart';
+import 'torrserver_binary.dart';
+import 'torrserver_process.dart';
 
+/// The desktops' TorrServer: a process of its own ([TorrServerProcess]),
+/// started and stopped on the app's request.
 class FlutterTorrentServerDesktop extends FlutterTorrentServerPlatform {
+  /// [process] is for tests; production runs the plugin's own binary.
+  FlutterTorrentServerDesktop({TorrServerProcess? process})
+    : _process = process ?? TorrServerProcess(TorrServerBinary());
+
   /// Registers this class as the default instance of [FlutterTorrentServerPlatform].
   static void registerWith() {
     FlutterTorrentServerPlatform.instance = FlutterTorrentServerDesktop();
   }
 
-  Process? _serverProcess;
-  final int _port = 8090;
-  String? _authToken;
+  final TorrServerProcess _process;
 
   /// Injection point for tests. Production always uses a real client.
   @visibleForTesting
   http.Client httpClient = http.Client();
 
   @override
-  String? get authToken => _authToken;
-
-  /// Injection point for tests: pretend a server was started with [token].
-  @visibleForTesting
-  void debugSetAuthToken(String? token) => _authToken = token;
+  String? get authToken => _process.endpoint?.token;
 
   /// Headers every privileged request to the embedded server must carry.
   Map<String, String> _authHeaders([Map<String, String>? extra]) => {
-    FlutterTorrentServerPlatform.authTokenHeader: ?_authToken,
+    FlutterTorrentServerPlatform.authTokenHeader: ?authToken,
     ...?extra,
   };
 
+  /// TorrServer's torrents. Nothing answers on port 0, while none runs.
+  Uri get _torrentsUri =>
+      Uri.parse('http://127.0.0.1:${_process.endpoint?.port ?? 0}/torrents');
+
+  /// Starts TorrServer unless it runs. A start during a stop waits for it.
   @override
   Future<int> start() async {
-    if (_serverProcess != null) return _port;
-
-    // No reusing a server we did not start. Every launch mints its own token,
-    // so a leftover or foreign TorrServer on this port would reject every
-    // privileged call we make; worse, we would have no idea whose torrent
-    // library we were talking to. The kill below clears the port instead.
-
-    // Forcefully cleanup any lingering instances to ensure a fresh start
-    // This prevents "Connection closed" issues from zombie processes.
+    _process.binary.refuseOnceShutDown();
     try {
-      if (!Platform.isWindows) {
-        // pkill -f matches full command line
-        // Catch and ignore error (exit code 1 if no process found)
-        await Process.run('pkill', ['-f', 'TorrServer-']);
-        await Future.delayed(const Duration(milliseconds: 500));
-      } else {
-        await Process.run('taskkill', [
-          '/F',
-          '/IM',
-          'TorrServer-windows-amd64.exe',
-        ]);
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
-    } catch (_) {}
-
-    try {
-      final binaryName = _getBinaryName();
-      if (binaryName == null) {
-        throw Exception("Unsupported platform for TorrServer");
-      }
-
-      final appDir = await getApplicationSupportDirectory();
-      final binaryPath = p.join(appDir.path, binaryName);
-      final binaryFile = File(binaryPath);
-
-      // Always copy to ensure we have the latest or if it's missing
-      // In production, might want to check version or existence to save time
-      final assetPath =
-          'packages/flutter_torrent_server/assets/torrserver/$binaryName';
-      final byteData = await rootBundle.load(assetPath);
-
-      if (!await binaryFile.exists()) {
-        await binaryFile.create(recursive: true);
-      }
-      await binaryFile.writeAsBytes(
-        byteData.buffer.asUint8List(
-          byteData.offsetInBytes,
-          byteData.lengthInBytes,
-        ),
-      );
-
-      if (!Platform.isWindows) {
-        await Process.run('chmod', ['+x', binaryPath]);
-      }
-
-      // As we just killed everything, valid server start is handled below.
-      // But just in case, let's proceed.
-      debugPrint("Starting TorrServer: $binaryPath");
-      final token = generateAuthToken();
-      _authToken = token;
-      // The token goes through the environment, never argv: argv is readable
-      // by every process on the machine via `ps`.
-      _serverProcess = await startServerProcess(
-        binaryPath,
-        ['-p', '$_port', '-d', appDir.path],
-        environment: {'TORRSERVER_AUTH_TOKEN': token},
-      );
-
-      _serverProcess!.stdout.transform(utf8.decoder).listen((data) {
-        debugPrint("TorrServer: $data");
-      });
-      _serverProcess!.stderr.transform(utf8.decoder).listen((data) {
-        debugPrint("TorrServer Error: $data");
-      });
-
-      // Wait for it to be ready
-      bool isReady = false;
-      for (int i = 0; i < 20; i++) {
-        // Increased retries to 10 seconds
-        if (await _checkConnection()) {
-          isReady = true;
-          break;
-        }
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
-
-      if (!isReady) {
-        throw Exception(
-          "TorrServer failed to start or is not responding on port $_port",
-        );
-      }
-
-      return _port;
+      final endpoint = await _process.start();
+      // Shut down meanwhile: what answers there is on its way out.
+      _process.binary.refuseOnceShutDown();
+      return endpoint.port;
     } catch (e) {
       debugPrint("Failed to start TorrServer: $e");
+      // An old one that could not be ended may be why.
+      if (_process.binary.notListed case final why?) {
+        throw Exception('$e. The old ones could not be listed: $why');
+      }
       rethrow;
     }
   }
 
-  /// Starts the server's process. On Linux it runs detached, not as the app's
-  /// child: while Dart waits on a child it started, it collects any child of
-  /// the app that ends, and libVLC waits forever for a helper it runs before
-  /// each connection (libproxy's `proxy`) once something else collected it,
-  /// which froze the player (2026-10-03). Its output and [Process.kill] work
-  /// the same either way.
-  @visibleForTesting
-  static Future<Process> startServerProcess(
-    String binary,
-    List<String> arguments, {
-    Map<String, String>? environment,
-  }) => Process.start(
-    binary,
-    arguments,
-    environment: environment,
-    mode: Platform.isLinux
-        ? ProcessStartMode.detachedWithStdio
-        : ProcessStartMode.normal,
-  );
-
-  Future<bool> _checkConnection() async {
-    try {
-      // /echo is the liveness probe and is deliberately unauthenticated: it
-      // answers with a version string and nothing about the user.
-      final response = await httpClient.get(
-        Uri.parse('http://127.0.0.1:$_port/echo'),
-      );
-      return response.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
-  }
+  /// Ends TorrServer's process. A stop during a start waits for it.
+  @override
+  Future<void> stop() => _process.stop();
 
   @override
-  Future<void> stop() async {
-    _serverProcess?.kill();
-    _serverProcess = null;
-    _authToken = null;
-  }
+  bool get isShutDown => _process.binary.isShutDown;
+
+  /// See [TorrServerBinary.shutDown].
+  @override
+  Future<void> shutDown() => _process.binary.shutDown();
 
   @override
   Future<String?> addTorrent(String link) async {
     try {
-      final uri = Uri.parse('http://127.0.0.1:$_port/torrents');
       final response = await httpClient.post(
-        uri,
+        _torrentsUri,
         headers: _authHeaders({'Content-Type': 'application/json'}),
         body: jsonEncode({
           'action': 'add',
@@ -216,9 +105,8 @@ class FlutterTorrentServerDesktop extends FlutterTorrentServerPlatform {
   @override
   Future<Map<String, dynamic>> getTorrentStatus(String hash) async {
     try {
-      final uri = Uri.parse('http://127.0.0.1:$_port/torrents');
       final response = await httpClient.post(
-        uri,
+        _torrentsUri,
         headers: _authHeaders({'Content-Type': 'application/json'}),
         body: jsonEncode({'action': 'get', 'hash': hash}),
       );
@@ -231,23 +119,5 @@ class FlutterTorrentServerDesktop extends FlutterTorrentServerPlatform {
     } catch (e) {
       throw Exception("Get status error: $e");
     }
-  }
-
-  String? _getBinaryName() {
-    final version = Platform.version.toLowerCase();
-    final isArm64 = version.contains("arm64") || version.contains("aarch64");
-
-    if (Platform.isMacOS) {
-      return isArm64 ? "TorrServer-darwin-arm64" : "TorrServer-darwin-amd64";
-    }
-    if (Platform.isLinux) {
-      return isArm64 ? "TorrServer-linux-arm64" : "TorrServer-linux-amd64";
-    }
-    if (Platform.isWindows) {
-      return isArm64
-          ? "TorrServer-windows-arm64.exe"
-          : "TorrServer-windows-amd64.exe";
-    }
-    return null;
   }
 }

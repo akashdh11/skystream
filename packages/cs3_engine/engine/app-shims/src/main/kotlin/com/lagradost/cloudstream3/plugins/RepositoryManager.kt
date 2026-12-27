@@ -45,7 +45,7 @@ data class PluginWrapper(
 /**
  * The part of CloudStream's repository manager that plugins call. The app owns the repository
  * list: the engine holds a copy ([setRepositories]) and hands on each repository a plugin adds
- * ([onAdded]). MegaRepo's plugin, for one, adds every repository in CloudStream's community list
+ * ([onAdded]). TerraRepo's plugin, for one, adds every repository in CloudStream's community list
  * each time it loads.
  */
 object RepositoryManager {

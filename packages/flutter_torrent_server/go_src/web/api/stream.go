@@ -91,11 +91,12 @@ func stream(c *gin.Context) {
 
 	tor := torr.GetTorrent(spec.InfoHash.HexString())
 	if tor != nil {
-		title = tor.Title
-		poster = tor.Poster
-		data = tor.Data
+		meta := tor.Meta()
+		title = meta.Title
+		poster = meta.Poster
+		data = meta.Data
 	}
-	if tor == nil || tor.Stat == state.TorrentInDB {
+	if tor == nil || tor.State() == state.TorrentInDB {
 		tor, err = torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
@@ -103,14 +104,18 @@ func stream(c *gin.Context) {
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if ok, gone := gotInfo(c, tor); !ok {
+		if !gone {
+			c.AbortWithError(http.StatusGatewayTimeout, errors.New("timeout connection torrent"))
+		}
 		return
 	}
 
-	if tor.Title == "" {
-		tor.Title = tor.Name()
-	}
+	tor.Update(func(tor *torr.Torrent) {
+		if tor.Title == "" {
+			tor.Title = tor.Name()
+		}
+	})
 
 	// save to db
 	if save {
@@ -190,11 +195,12 @@ func streamNoAuth(c *gin.Context) {
 		return
 	}
 
-	title = tor.Title
-	poster = tor.Poster
-	data = tor.Data
+	meta := tor.Meta()
+	title = meta.Title
+	poster = meta.Poster
+	data = meta.Data
 
-	if tor.Stat == state.TorrentInDB {
+	if tor.State() == state.TorrentInDB {
 		tor, err = torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
@@ -202,8 +208,10 @@ func streamNoAuth(c *gin.Context) {
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if ok, gone := gotInfo(c, tor); !ok {
+		if !gone {
+			c.AbortWithError(http.StatusGatewayTimeout, errors.New("timeout connection torrent"))
+		}
 		return
 	}
 

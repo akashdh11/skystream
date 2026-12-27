@@ -16,13 +16,13 @@ allprojects {
 // `android-37.0` (and 37.1, 37.2 ...), and AGP 8.13 turns a bare 37 into
 // `android-37`, a package that no longer exists - locally or for CI to fetch.
 extra["projectCompileSdk"] = "android-37.0"
-// Android 17. Reviewed against its behaviour changes for apps targeting it
-// (2026-10-02): nothing here reaches the local network itself (casting goes
-// through external apps), plays audio in the background, opts out of
-// large-screen resizing, rewrites static finals through reflection, loads
-// native code with System.load() or draws widgets. A Stremio add-on a user
-// hosts on their own network would now need ACCESS_LOCAL_NETWORK.
-extra["projectTargetSdk"] = 37
+// Android 16, and not 17: an app for 17 reaches nothing in the home network
+// there without the runtime permission ACCESS_LOCAL_NETWORK, and a viewer sees a
+// time-out. A media server, an add-on, a camera or a multicast channel at home
+// would all be gone. An app for 16 has it with INTERNET. Before this goes up,
+// the app has to ask for the permission
+// (test/core/android_platform_config_test.dart checks that it names it).
+extra["projectTargetSdk"] = 36
 // Pinned rather than inherited from `flutter.ndkVersion` (28.2.13676358).
 // GitHub removes NDK 28 from every runner image on 2026-10-01; r29 is what they
 // keep alongside r27. r29 also emits 16 KB-aligned LOAD segments by default,
@@ -31,8 +31,8 @@ extra["projectTargetSdk"] = 37
 //
 // It is set on every subproject below, not just :app, because AGP otherwise
 // gives each plugin its own default: before this pin, :app and :jni built
-// against r28 while 21 other subprojects - including :vlc_player, :flutter_js
-// and :flutter_torrent_server - built against r27.
+// against r28 while 21 other subprojects - including :flutter_js_ng and
+// :flutter_torrent_server - built against r27.
 extra["projectNdk"] = "29.0.14206865"
 val projectJvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
 

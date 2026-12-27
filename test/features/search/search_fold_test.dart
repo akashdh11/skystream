@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/search/domain/search_fold.dart';
-import 'package:skystream/features/search/domain/search_fold_table.dart';
+import 'package:skystream/common/search/search_fold.dart';
+import 'package:skystream/common/search/search_fold_table.dart';
 
 /// Search folds a title and a query the same way before it compares them, so
 /// the spellings people type and the ones sites write come out the same.
@@ -230,7 +230,7 @@ void main() {
     });
 
     test('is what tool/search_fold_table.py makes', () {
-      final table = File('lib/features/search/domain/search_fold_table.dart')
+      final table = File('lib/common/search/search_fold_table.dart')
           .readAsStringSync();
       final unicode = RegExp(r'from Unicode (\S+)\.').firstMatch(table)?[1];
       expect(unicode, isNotNull, reason: "the table's header names Unicode");

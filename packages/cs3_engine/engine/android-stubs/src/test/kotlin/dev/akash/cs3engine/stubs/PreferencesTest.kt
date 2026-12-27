@@ -45,7 +45,7 @@ class Prefs(private val build: PreferenceFragmentCompat.() -> Unit) : Preference
     }
 }
 
-/** Cinemana's shape: a bottom sheet whose view is a container its child manager puts the screen in. */
+/** Cinemora's shape: a bottom sheet whose view is a container its child manager puts the screen in. */
 class PrefsSheet(build: PreferenceFragmentCompat.() -> Unit) : BottomSheetDialogFragment() {
     val prefs = Prefs(build)
 

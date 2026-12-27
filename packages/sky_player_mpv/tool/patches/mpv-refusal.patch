@@ -1,0 +1,908 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sun, 27 Dec 2026 12:00:00 +0000
+Subject: [PATCH] stream_curl: ask a server that refuses, and ask when told to
+
+Written for SkyStream, 2026-12-27, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of mpv-patience.patch.
+
+Some file hosts count what is asked of them, as each seek does, and refuse all
+of it with 403 for up to a minute once it was too much. A player that takes the
+first refusal for the last word loses a film of which minutes are loaded.
+
+With --curl-patience=yes:
+
+- 403 is waited for like a busy server, after 0.5, 1, 5, 10, 15 and 20 s and
+  then every 20 s. 401, 404 and 410 stay final.
+- A segment that is refused with any of the four is asked for twice more, after
+  1 and 2 s: that of a channel may be asked for a moment too early. If it stays
+  refused, the others get one request each for 30 s, so that a track that isn't
+  there holds up nothing.
+- If it stays refused with 403, one byte of the last segment that came from its
+  folder is asked for before that, or else of the nearest one. If that is
+  refused too, the server refuses all of the file, and it is waited for like one
+  that is read as a whole. The log says so. Subtitles don't count: a film never
+  waits for a server that has only them.
+- For as long as it does, each new try is for that byte first, and the segment
+  comes next once it is there: it may be missing as well. Where nobody answers,
+  or a busy server, nothing is known of the segment, and it is waited for.
+- The segments of a live stream go, and some servers say 403 then. There its
+  playlist is asked for instead, each time: the one that has come before and has
+  come again since.
+- A segment that is refused in its middle is there, so it is the server that
+  refuses. In DASH a whole track can be such a file.
+- A live DASH has no list of what is there, so its segments are asked for too
+  early at times. lavf/dashdec.c has a pace of its own for that, and gets the
+  refusal at once.
+- A busy server is asked after 1, 2, 4 and then every 8 s, or when it says so
+  in Retry-After, up to 30 s. 425 counts as busy, too.
+- Where there is no network, or no name server, the pauses are 1 and 2 s.
+- A file that is read as a whole is asked for without a limit. The player knows
+  for how long the picture has stood, and has to end the wait.
+- Before each of these requests all idle connections are closed: a server that
+  has refused never gets a second one beside the first.
+- The log says so when a server that was lost refuses now, or the other way
+  round, and at the first refusal after a seek.
+- A request that went out over IPv6 and got no answer goes over IPv4 next, and
+  so do those behind it to the same host, until the next file is opened. If that
+  fails in any other way, IPv6 is asked again: there may be nothing over IPv4,
+  and an address may be good for one of the two alone.
+
+A new command says when to ask:
+
+- curl-ask now: at once, for all that is waited for but a busy server. From
+  then on refused requests for a whole file come every 20 s by themselves.
+- curl-ask anew: the same, and transfers that run go on over new connections,
+  from the byte that is missing. For a computer that has slept, or has changed
+  its network: the old connections may be dead without a word.
+- curl-ask hold: ask nobody again, until curl-ask now or the next file.
+
+test/engine/real_refusal_test.dart and real_refused_parts_test.dart have it on
+a real mpv.
+---
+ player/command.c     |  22 ++
+ stream/stream_curl.c | 551 ++++++++++++++++++++++++++++++++++++++++---
+ stream/stream_curl.h |  10 +
+ 3 files changed, 548 insertions(+), 35 deletions(-)
+
+diff --git a/player/command.c b/player/command.c
+index 981fe47..6449553 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -54,6 +54,9 @@
+ #include "input/keycodes.h"
+ #include "sub/osd_state.h"
+ #include "stream/stream.h"
++#if HAVE_LIBCURL
++#include "stream/stream_curl.h"
++#endif
+ #include "demux/demux.h"
+ #include "demux/stheader.h"
+ #include "common/playlist.h"
+@@ -7139,6 +7142,14 @@ static void cmd_ao_reload(void *p)
+     reload_audio_output(mpctx);
+ }
+ 
++#if HAVE_LIBCURL
++static void cmd_curl_ask(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    mp_curl_ask(cmd->mpctx->global, cmd->args[0].v.i);
++}
++#endif
++
+ static void cmd_filter(void *p)
+ {
+     struct mp_cmd_ctx *cmd = p;
+@@ -8041,6 +8052,17 @@ const struct mp_cmd_def mp_cmds[] = {
+ 
+     { "ao-reload", cmd_ao_reload },
+ 
++#if HAVE_LIBCURL
++    { "curl-ask", cmd_curl_ask,
++        {
++            {"how", OPT_CHOICE(v.i,
++                {"now", MP_CURL_ASK_NOW},
++                {"anew", MP_CURL_ASK_ANEW},
++                {"hold", MP_CURL_ASK_HOLD})},
++        },
++    },
++#endif
++
+     { "script-binding", cmd_script_binding,
+         {
+             {"name", OPT_STRING(v.s)},
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 5b68b91..57a9645 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -21,6 +21,12 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#ifdef _WIN32
++#include <winsock2.h>
++#else
++#include <errno.h>
++#endif
++
+ #include <curl/curl.h>
+ 
+ #include <libavformat/avio.h>
+@@ -81,6 +87,7 @@ struct curl_open_args {
+     struct demuxer *demuxer; // the demuxer that reads the nested stream
+     bool opening;            // the demuxer isn't open yet
+     bool no_wait;            // see take_reply()
++    bool may_be_early;       // the segment may not be there yet
+ };
+ 
+ struct curl_opts {
+@@ -171,6 +178,21 @@ struct curl_ctx {
+         int64_t until;         // don't ask for it again before this time
+     } given_up[4];             // ring of the last requests given up for good
+     int num_given_up;
++    int64_t curt_until;        // a segment that is refused now is asked for once
++    bool hold;                 // ask no server again, see curl-ask
++    char *ipv4_host;           // its IPv6 took a request and never answered it
++    struct folder {            // where segments (and keys) come from
++        char *url;             // up to the last slash
++        char *good;            // the last one that came, or NULL
++        uint64_t used;         // the one longest ago makes room for a new one
++    } folders[8];
++    struct list {              // the playlists (and manifests) that came
++        char *url;
++        bool is_live;          // it came again
++        uint64_t used;
++    } lists[8];
++    uint64_t num_used;
++    bool refuses_all;          // one that had come was refused, too, when asked for
+ 
+     // Set when libcurl cannot be used anymore.
+     const char *error;
+@@ -215,10 +237,19 @@ struct priv {
+     long busy_status;          // HTTP status that is worth another try, or 0
+     int num_tries;             // requests sent since the server was lost
+     int num_silent;            // the last ones of them that got no answer
++    int num_refused;           // the last answers that were a refusal
++    bool told;                 // the log says that the server is lost,
++    bool told_refused;         // that it refuses,
++    bool told_all;             // and that this isn't about a single segment
+     int64_t last_try;          // time of the last request
+     int64_t next_try;          // time of the next one, while in ctx->waiting
+     int64_t refused_since;     // server is there but no help since then, or 0
+     int64_t lost_since;        // server is lost since then, or 0
++    bool only_ipv4;            // the last request was sent without IPv6
++    bool needs_ipv6;           // there is nothing over IPv4, or not for us
++    int num_dead_ipv6;         // requests that IPv6 took and never answered
++    CURL *check;               // see begin_check()
++    bool checks_first;         // that is asked for before this one, not after it
+ 
+     // Probe state. Set on the curl thread read by curl_open after.
+     bool probed;
+@@ -237,6 +268,7 @@ struct priv {
+     struct mp_icy *icy;  // ICY metadata state, dormant until Icy-MetaInt seen
+ 
+     struct demuxer *demuxer; // reads this nested stream, else NULL, immutable
++    int most_refused;        // refusals that a segment is asked again for, immutable
+     atomic_bool opened;  // the demuxer of a stream that isn't nested is open
+     // Only touched by the reader.
+     bool gives_way;      // a wait may be given up for a seek of the demuxer
+@@ -270,6 +302,8 @@ static int resend_requests(struct curl_ctx *ctx);
+ static bool is_patient(struct priv *p);
+ static void watch_silence(struct priv *p);
+ static void request_failed(struct priv *p);
++static void on_checked(struct priv *p);
++static bstr url_host(const char *url);
+ 
+ // Connections and DNS answers from before may be dead without a sign of it.
+ // Transfers that are running are not affected.
+@@ -279,9 +313,20 @@ static void forget_network(struct curl_ctx *ctx)
+                       CURLMNWC_CLEAR_CONNS | CURLMNWC_CLEAR_DNS);
+ }
+ 
++static void end_check(struct priv *p)
++{
++    if (!p->check)
++        return;
++    curl_multi_remove_handle(p->ctx->multi, p->check);
++    curl_easy_cleanup(p->check);
++    p->check = NULL;
++    p->checks_first = false;
++}
++
+ static void stop_waiting(struct priv *p)
+ {
+     struct curl_ctx *ctx = p->ctx;
++    end_check(p);
+     for (int n = 0; n < ctx->num_waiting; n++) {
+         if (ctx->waiting[n] == p) {
+             MP_TARRAY_REMOVE_AT(ctx->waiting, ctx->num_waiting, n);
+@@ -290,6 +335,16 @@ static void stop_waiting(struct priv *p)
+     }
+ }
+ 
++// Does anybody still wait for a server?
++static bool is_awaited(struct curl_ctx *ctx)
++{
++    for (int n = 0; n < ctx->num_waiting; n++) {
++        if (!atomic_load_explicit(&ctx->waiting[n]->aborted, memory_order_relaxed))
++            return true;
++    }
++    return false;
++}
++
+ // Was this very request given up a moment ago? lavf/hls.c asks for a segment
+ // that it can't get with each buffer it reads of the one before, and must not
+ // wait for it each time.
+@@ -314,6 +369,19 @@ static void give_up(struct priv *p)
+     ctx->given_up[n].until = mp_time_ns() + MP_TIME_S_TO_NS(10);
+ }
+ 
++static void forget_folders(struct curl_ctx *ctx)
++{
++    for (int n = 0; n < MP_ARRAY_SIZE(ctx->folders); n++) {
++        talloc_free(ctx->folders[n].url);
++        talloc_free(ctx->folders[n].good);
++        ctx->folders[n] = (struct folder){0};
++    }
++    for (int n = 0; n < MP_ARRAY_SIZE(ctx->lists); n++) {
++        talloc_free(ctx->lists[n].url);
++        ctx->lists[n] = (struct list){0};
++    }
++}
++
+ static void run_cmd(void *arg)
+ {
+     struct cmd *c = arg;
+@@ -326,6 +394,13 @@ static void run_cmd(void *arg)
+             curl_multi_setopt(ctx->multi, CURLMOPT_QUICK_EXIT, 1L);
+             if (!c->p->demuxer)
+                 forget_network(ctx);
++            // Another file, not one that is added to the file that waits.
++            if (!c->p->demuxer && !is_awaited(ctx)) {
++                ctx->hold = ctx->refuses_all = false;
++                ctx->curt_until = 0;
++                TA_FREEP(&ctx->ipv4_host);
++                forget_folders(ctx);
++            }
+         }
+         if (is_patient(c->p) && is_given_up(c->p)) {
+             MP_VERBOSE(c->p, "Gave up on this request a moment ago\n");
+@@ -370,7 +445,9 @@ static void run_cmd(void *arg)
+         c->p->request_received = 0;
+         c->p->retry_count = 0;
+         c->p->num_tries = 0;
++        c->p->num_refused = 0;
+         c->p->refused_since = 0;
++        c->p->told = false;
+         c->p->finished = false;
+         start_request(c->p);
+         break;
+@@ -474,6 +551,10 @@ static MP_THREAD_VOID curl_thread(void *arg)
+             struct priv *p = NULL;
+             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &p);
+             mp_assert(p);
++            if (msg->easy_handle == p->check) {
++                on_checked(p);
++                continue;
++            }
+             curl_multi_remove_handle(ctx->multi, msg->easy_handle);
+             p->active = false;
+             on_done(p, msg->data.result);
+@@ -516,20 +597,149 @@ static bool is_http_success(long resp)
+ // The server has a problem that may pass, it didn't refuse the request.
+ static bool is_busy_status(long resp)
+ {
+-    return resp == 408 || resp == 429 || resp >= 500;
++    return resp == 408 || resp == 425 || resp == 429 || resp >= 500;
+ }
+ 
+-// Host and port of the last request, which a redirect may have led elsewhere.
+-static bstr current_host(struct priv *p)
++// Some servers count what is asked of them, as each seek does, and refuse all
++// of it for a while once it was too much. The same status can mean that the
++// address is worth nothing anymore: only time tells.
++static bool is_refusal(long resp)
++{
++    return resp == 403;
++}
++
++// There is no such file, or not for us, or not yet.
++static bool is_missing(long resp)
++{
++    return resp == 401 || resp == 404 || resp == 410;
++}
++
++static bstr url_folder(const char *url)
++{
++    bstr folder = bstr_splice(bstr0(url), 0, bstrcspn(bstr0(url), "?#"));
++    return bstr_splice(folder, 0, bstrrchr(folder, '/') + 1);
++}
++
++// What is known of the place this segment comes from. The picture and the sound
++// may have a server each, and the qualities a folder each.
++static struct folder *get_folder(struct priv *p)
++{
++    struct curl_ctx *ctx = p->ctx;
++    bstr url = url_folder(p->url);
++    struct folder *f = &ctx->folders[0];
++    for (int n = 0; n < MP_ARRAY_SIZE(ctx->folders); n++) {
++        struct folder *other = &ctx->folders[n];
++        if (other->url && bstr_equals0(url, other->url)) {
++            f = other;
++            break;
++        }
++        if (other->used < f->used)
++            f = other;
++    }
++    if (!f->url || !bstr_equals0(url, f->url)) {
++        talloc_free(f->url);
++        talloc_free(f->good);
++        *f = (struct folder){ .url = bstrto0(ctx, url) };
++    }
++    f->used = ++ctx->num_used;
++    return f;
++}
++
++static int num_same(const char *a, const char *b)
++{
++    int n = 0;
++    while (a[n] && a[n] == b[n])
++        n++;
++    return n;
++}
++
++// The live playlist this segment is from, or NULL if it is of a film. Of several
++// it is the nearest one: the picture's for the picture.
++static struct list *find_live_list(struct priv *p)
++{
++    struct list *best = NULL;
++    for (int n = 0; n < MP_ARRAY_SIZE(p->ctx->lists); n++) {
++        struct list *list = &p->ctx->lists[n];
++        if (list->is_live && (!best || num_same(list->url, p->url) >
++                                       num_same(best->url, p->url)))
++            best = list;
++    }
++    return best;
++}
++
++// What the server had for us a moment ago, and must still have. Of a film that is
++// a segment, from the same folder or else from the nearest one. The segments of a
++// live stream go, and some servers say 403 then: only its playlist stays.
++static const char *find_good(struct priv *p)
++{
++    struct list *list = find_live_list(p);
++    if (list)
++        return list->url;
++    struct folder *best = NULL;
++    for (int n = 0; n < MP_ARRAY_SIZE(p->ctx->folders); n++) {
++        struct folder *f = &p->ctx->folders[n];
++        if (!f->good)
++            continue;
++        int more = best ? num_same(f->url, p->url) - num_same(best->url, p->url) : 1;
++        if (more > 0 || (more == 0 && f->used > best->used))
++            best = f;
++    }
++    return best ? best->good : NULL;
++}
++
++// Does the server or the address say that this is of such a type?
++static bool is_type(struct priv *p, const char *type, const char *ext)
++{
++    bstr said = bstr0(p->content_type);
++    said = bstr_strip(bstr_splice(said, 0, bstrcspn(said, ";")));
++    bstr path = bstr_splice(bstr0(p->url), 0, bstrcspn(bstr0(p->url), "?#"));
++    return bstr_case_endswith(said, bstr0(type)) ||
++           bstr_case_endswith(path, bstr0(ext));
++}
++
++static void on_list(struct priv *p)
++{
++    struct list *list = &p->ctx->lists[0];
++    for (int n = 0; n < MP_ARRAY_SIZE(p->ctx->lists); n++) {
++        struct list *other = &p->ctx->lists[n];
++        if (other->url && strcmp(other->url, p->url) == 0) {
++            other->is_live = true;
++            list = other;
++            break;
++        }
++        if (other->used < list->used)
++            list = other;
++    }
++    if (!list->is_live) {
++        talloc_free(list->url);
++        *list = (struct list){ .url = talloc_strdup(p->ctx, p->url) };
++    }
++    list->used = ++p->ctx->num_used;
++}
++
++static bool may_pass(struct priv *p, long resp)
++{
++    return is_busy_status(resp) || is_refusal(resp) ||
++           (p->demuxer && is_missing(resp) && p->most_refused > 0 &&
++            mp_time_ns() >= p->ctx->curt_until);
++}
++
++static bstr url_host(const char *url)
+ {
+-    const char *url = NULL;
+-    curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &url);
+     bstr host = {0};
+     mp_split_proto(bstr0(url), &host);
+     host = bstr_splice(host, 0, bstrcspn(host, "/?#"));
+     return bstr_cut(host, bstrrchr(host, '@') + 1);
+ }
+ 
++// Host and port of the last request, which a redirect may have led elsewhere.
++static bstr current_host(struct priv *p)
++{
++    const char *url = NULL;
++    curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &url);
++    return url_host(url);
++}
++
+ static bool is_known_host(struct priv *p)
+ {
+     bstr host = current_host(p);
+@@ -580,12 +790,20 @@ static void end_wait(struct priv *p, bool ok)
+     double secs = MP_TIME_NS_TO_S(mp_time_ns() - p->lost_since);
+     if (ok) {
+         MP_WARN(p, "The server is back after %.1f s\n", secs);
++    } else if (p->num_refused) {
++        // Nobody has lost it: the status says it all.
++        MP_VERBOSE(p, "Asked for %.1f s\n", secs);
+     } else {
+         MP_WARN(p, "Gave up on the server after %.1f s\n", secs);
+     }
++    if (ok)
++        p->ctx->refuses_all = false;
+     p->num_tries = 0;
+     p->num_silent = 0;
++    p->num_refused = 0;
++    p->num_dead_ipv6 = 0;
+     p->refused_since = 0;
++    p->told = false;
+     mp_mutex_lock(&p->mtx);
+     p->lost_since = 0;
+     mp_mutex_unlock(&p->mtx);
+@@ -692,6 +910,16 @@ static void finalize_probe(struct priv *p)
+     curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &url);
+     p->content_type = talloc_strdup(p, ctype);
+     p->effective_url = talloc_strdup(p, url);
++    // The first one of a stream without a master is the file itself.
++    bool is_list = is_type(p, "mpegurl", ".m3u8") || is_type(p, "dash+xml", ".mpd");
++    if (p->stream_ok && is_list)
++        on_list(p);
++    if (p->stream_ok && p->demuxer) {
++        // Not the subtitles: no film waits for a server that has only them.
++        if (!is_list && !is_type(p, "text/vtt", ".vtt"))
++            talloc_replace(p->ctx, get_folder(p)->good, p->url);
++        p->ctx->refuses_all = false;
++    }
+ 
+     if (mp_msg_test(p->log, MSGL_DEBUG)) {
+         long resp = 0;
+@@ -726,7 +954,7 @@ static void check_http_reply(struct priv *p, long resp, int64_t range_start,
+         return;
+     }
+     if (!is_http_success(resp)) {
+-        if (is_busy_status(resp) && is_patient(p)) {
++        if (may_pass(p, resp) && is_patient(p)) {
+             p->busy_status = resp; // on_done() decides
+         } else {
+             MP_ERR(p, "HTTP error %ld\n", resp);
+@@ -798,7 +1026,7 @@ static void on_http_header(struct priv *p, struct bstr line)
+         goto done;
+     }
+ 
+-    if (is_busy_status(resp) && is_patient(p)) {
++    if (may_pass(p, resp) && is_patient(p)) {
+         p->busy_status = resp; // on_done() decides, the probe isn't over
+         return;
+     }
+@@ -959,13 +1187,151 @@ static bool is_cut_error(CURLcode code)
+     }
+ }
+ 
+-// With --curl-patience, a server that can't be reached is asked again until it
+-// is back or the stream is closed. But the trouble may be with this one file,
+-// and that must not hold up the rest. So there are limits for a server that is
+-// there, but answers with a busy status or cuts each connection without a new
+-// byte, and for one that takes the request and then says nothing.
++// There is no way to the server, or nobody who knows where it is.
++static bool is_offline(struct priv *p, CURLcode code)
++{
++    if (code == CURLE_COULDNT_RESOLVE_HOST || code == CURLE_COULDNT_RESOLVE_PROXY)
++        return true;
++    long err = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_OS_ERRNO, &err);
++    if (code != CURLE_COULDNT_CONNECT)
++        return false;
++#ifdef _WIN32
++    return err == WSAENETUNREACH || err == WSAEHOSTUNREACH ||
++           err == WSAENETDOWN || err == WSAEADDRNOTAVAIL;
++#else
++    return err == ENETUNREACH || err == EHOSTUNREACH || err == ENETDOWN ||
++           err == EADDRNOTAVAIL;
++#endif
++}
++
++// With --curl-patience, a server is asked again until it is back or the stream
++// is closed: a file that is read as a whole has nothing else to go on with, and
++// the player knows for how long the picture stands. But the trouble may be with
++// one segment, and that must not hold up the rest. So there are limits for a
++// server that is there, but answers with a busy status or cuts each connection
++// without a new byte, for one that takes the request and then says nothing, and
++// for one that refuses: some say so of a segment that isn't there. Where a whole
++// track isn't there, its other segments cost no time for a while. But a server
++// that refuses all of the file is waited for as if it were read as a whole.
++//
++// A live DASH has no list of what is there: lavf/dashdec.c goes by the clock, asks
++// too early if that is wrong, and has a pace of its own for that. A segment that
++// it can't get yet has to fail at once.
+ #define PATIENCE_LIMIT MP_TIME_S_TO_NS(20)
+ #define PATIENCE_LIMIT_SILENT MP_TIME_S_TO_NS(45)
++#define MOST_REFUSED 2
++#define CURT_FOR MP_TIME_S_TO_NS(30)
++#define LONGEST_RETRY_AFTER 30
++
++// Pauses before the next request, in milliseconds. The last one goes on.
++static const int pauses_lost[] = {0, 1000, 2000, 4000, 5000};
++static const int pauses_offline[] = {0, 1000, 2000};
++static const int pauses_busy[] = {1000, 2000, 4000, 8000};
++static const int pauses_refused[] = {500, 1000, 5000, 10000, 15000, 20000};
++static const int pauses_segment[MOST_REFUSED] = {1000, 2000}; // when refused
++
++#define PAUSE(list, n) MP_TIME_MS_TO_NS((list)[MPMIN(n, MP_ARRAY_SIZE(list) - 1)])
++
++// Say once that the server is lost, and again when it is lost and refuses now, or
++// the other way round, and after a seek: that is another wait for the player.
++static void tell_lost(struct priv *p, const char *reason, bool refused, bool all)
++{
++    if (p->told && p->told_refused == refused && p->told_all == all) {
++        MP_VERBOSE(p, "Server still lost (%s), next try in %.1f s\n", reason,
++                   MP_TIME_NS_TO_S(p->next_try - mp_time_ns()));
++        return;
++    }
++    MP_WARN(p, "%s (%s), waiting for it\n",
++            all ? "The server refuses everything" : "Lost the server", reason);
++    p->told = true;
++    p->told_refused = refused;
++    p->told_all = all;
++}
++
++static size_t drop_callback(char *ptr, size_t size, size_t nmemb, void *userdata)
++{
++    return CURL_WRITEFUNC_ERROR; // the status was all there is to know
++}
++
++// A segment stays refused. Is there no such segment, or does the server refuse
++// all we ask of it now? The last one that came tells: ask for a byte of it.
++static bool begin_check(struct priv *p)
++{
++    const char *good = find_good(p);
++    if (!good || p->scheme->proto != MP_CURL_PROTO_HTTP)
++        return false;
++    CURL *c = curl_easy_duphandle(p->curl);
++    if (!c)
++        return false;
++    curl_easy_setopt(c, CURLOPT_URL, good);
++    curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
++    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, NULL);
++    curl_easy_setopt(c, CURLOPT_HEADERDATA, NULL);
++    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, drop_callback);
++    curl_easy_setopt(c, CURLOPT_TIMEOUT, 5L); // the reader waits for it
++    if (curl_multi_add_handle(p->ctx->multi, c) != CURLM_OK) {
++        curl_easy_cleanup(c);
++        return false;
++    }
++    p->check = c;
++    return true;
++}
++
++// This segment isn't worth more requests, and those behind it get one each.
++static void give_up_segment(struct priv *p)
++{
++    if (!p->most_refused)
++        return;
++    p->ctx->curt_until = mp_time_ns() + CURT_FOR;
++    give_up(p);
++}
++
++static void begin_wait(struct priv *p, const char *reason, bool refused, bool all)
++{
++    MP_TARRAY_APPEND(p->ctx, p->ctx->waiting, p->ctx->num_waiting, p);
++    tell_lost(p, reason, refused, all);
++    if (p->lost_since)
++        return;
++    mp_mutex_lock(&p->mtx);
++    p->lost_since = mp_time_ns();
++    p->paused = false;
++    mp_cond_broadcast(&p->cond); // for wait_for_news()
++    mp_mutex_unlock(&p->mtx);
++}
++
++static void on_checked(struct priv *p)
++{
++    long resp = 0;
++    curl_easy_getinfo(p->check, CURLINFO_RESPONSE_CODE, &resp);
++    bool first = p->checks_first;
++    end_check(p);
++    if (atomic_load_explicit(&p->aborted, memory_order_relaxed)) {
++        request_failed(p);
++        return;
++    }
++    // Where nobody answers, or a busy server, nothing is known of this one.
++    if (resp && !is_refusal(resp) && !is_busy_status(resp)) {
++        p->ctx->refuses_all = false;
++        if (first) {
++            p->num_refused = MOST_REFUSED; // and another refusal is its own
++            start_request(p);
++            return;
++        }
++        MP_VERBOSE(p, "Only this one is refused (HTTP status %ld)\n", resp);
++        give_up_segment(p);
++        end_wait(p, false);
++        request_failed(p);
++        return;
++    }
++    p->ctx->refuses_all = true;
++    p->num_refused += first;
++    p->next_try = MPMAX(mp_time_ns(),
++                        p->last_try + PAUSE(pauses_refused, p->num_refused - 1));
++    char reason[80];
++    snprintf(reason, sizeof(reason), "HTTP error %ld", p->busy_status);
++    begin_wait(p, reason, true, true);
++}
+ 
+ // Put off a request that has failed, to send it again later. Returns false if
+ // the failure is final.
+@@ -998,8 +1364,38 @@ static bool put_off(struct priv *p, CURLcode code)
+ 
+     int64_t now = mp_time_ns();
+     int64_t limit = silent ? PATIENCE_LIMIT_SILENT : PATIENCE_LIMIT;
+-    if (line && !(silent && p->demuxer)) {
+-        // A stream that isn't nested has nothing else to go on with.
++    bool refused = busy && !is_busy_status(p->busy_status);
++    p->num_refused = refused ? p->num_refused + 1 : 0;
++
++    // A request that IPv6 has taken and never answered goes over IPv4 next. If
++    // that fails, too, it is IPv6 again: there may be nothing over IPv4, and an
++    // address may be good only for the one that it was given to.
++    const char *ip = NULL;
++    curl_easy_getinfo(p->curl, CURLINFO_PRIMARY_IP, &ip);
++    if (silent && ip && strchr(ip, ':')) {
++        talloc_free(p->ctx->ipv4_host);
++        p->ctx->ipv4_host = bstrdup0(p->ctx, url_host(p->url));
++        p->needs_ipv6 = false;
++        p->num_dead_ipv6++;
++    } else if (p->only_ipv4 && !silent &&
++               (line || ((refused || cut) && p->num_dead_ipv6 < 2))) {
++        TA_FREEP(&p->ctx->ipv4_host);
++        p->needs_ipv6 = true;
++    }
++
++    if (refused && !is_refusal(p->busy_status))
++        p->ctx->refuses_all = false; // this one really isn't there
++    // What has come in part is there: in DASH a whole track can be such a file. But
++    // a segment of a live stream may have gone since: look again each time.
++    bool is_there = is_refusal(p->busy_status) && p->request_start > p->start_offset;
++    bool all = refused && p->demuxer && is_there && !find_live_list(p);
++    int most = p->ctx->refuses_all || now < p->ctx->curt_until ? 0 : p->most_refused;
++    if (p->demuxer && !all && p->num_refused > most) {
++        if (is_refusal(p->busy_status) && begin_check(p))
++            return true;
++        give_up_segment(p);
++        return false;
++    } else if (!p->demuxer || all || (line && !silent)) {
+         p->refused_since = 0;
+     } else if (!p->refused_since) {
+         p->refused_since = now;
+@@ -1008,16 +1404,21 @@ static bool put_off(struct priv *p, CURLcode code)
+         return false;
+     }
+ 
+-    static const int delays[] = {0, 1, 2, 4, 5};
+-    int delay = delays[MPMIN(p->num_tries, MP_ARRAY_SIZE(delays) - 1)];
+-    p->next_try = MPMAX(now, p->last_try + MP_TIME_S_TO_NS(delay));
+-    if (!line) {
++    int64_t pause = refused && p->demuxer && !all
++                                          ? PAUSE(pauses_segment, p->num_refused - 1)
++                  : refused ? PAUSE(pauses_refused, p->num_refused - 1)
++                  : busy ? PAUSE(pauses_busy, p->num_tries)
++                  : line && is_offline(p, code) ? PAUSE(pauses_offline, p->num_tries)
++                  : PAUSE(pauses_lost, p->num_tries);
++    p->next_try = MPMAX(now, p->last_try + pause);
++    if (p->refused_since)
++        p->next_try = MPMIN(p->next_try, p->refused_since + limit);
++    if (busy && !refused) {
+         curl_off_t after = 0;
+         curl_easy_getinfo(p->curl, CURLINFO_RETRY_AFTER, &after);
++        after = MPMIN(after, LONGEST_RETRY_AFTER);
+         p->next_try = MPMAX(p->next_try, now + MP_TIME_S_TO_NS(after));
+-        p->next_try = MPMIN(p->next_try, p->refused_since + PATIENCE_LIMIT);
+     }
+-    MP_TARRAY_APPEND(p->ctx, p->ctx->waiting, p->ctx->num_waiting, p);
+ 
+     char reason[80];
+     if (busy) {
+@@ -1025,18 +1426,7 @@ static bool put_off(struct priv *p, CURLcode code)
+     } else {
+         snprintf(reason, sizeof(reason), "%s", curl_easy_strerror(code));
+     }
+-    if (p->lost_since) {
+-        MP_VERBOSE(p, "Server still lost (%s), next try in %.1f s\n", reason,
+-                   MP_TIME_NS_TO_S(p->next_try - now));
+-        return true;
+-    }
+-
+-    MP_WARN(p, "Lost the server (%s), waiting for it\n", reason);
+-    mp_mutex_lock(&p->mtx);
+-    p->lost_since = now;
+-    p->paused = false;
+-    mp_cond_broadcast(&p->cond); // for wait_for_news()
+-    mp_mutex_unlock(&p->mtx);
++    begin_wait(p, reason, refused, all);
+     return true;
+ }
+ 
+@@ -1046,7 +1436,7 @@ static int resend_requests(struct curl_ctx *ctx)
+ {
+     int64_t now = mp_time_ns();
+     int64_t sleep = MP_TIME_S_TO_NS(1);
+-    for (int n = ctx->num_waiting - 1; n >= 0; n--) {
++    for (int n = ctx->num_waiting - 1; n >= 0 && !ctx->hold; n--) {
+         struct priv *p = ctx->waiting[n];
+         if (p->next_try > now) {
+             sleep = MPMIN(sleep, p->next_try - now);
+@@ -1056,8 +1446,17 @@ static int resend_requests(struct curl_ctx *ctx)
+         p->num_tries++;
+         MP_VERBOSE(p, "Asking the server again (#%d) from %" PRIu64 "\n",
+                    p->num_tries, p->request_start);
+-        if (!p->busy_status)
+-            forget_network(ctx);
++        // One that has refused gets no second connection beside the old one.
++        forget_network(ctx);
++        // This segment may be missing as well. As long as the server refuses
++        // even what it has, that can't be told, and it gets one request, not two.
++        if (ctx->refuses_all && p->told_all && p->request_start == p->start_offset &&
++            begin_check(p))
++        {
++            p->checks_first = true;
++            p->last_try = now;
++            continue;
++        }
+         start_request(p);
+     }
+     return (sleep + MP_TIME_MS_TO_NS(1) - 1) / MP_TIME_MS_TO_NS(1);
+@@ -1135,6 +1534,11 @@ static void start_request(struct priv *p)
+         return;
+     }
+ 
++    p->only_ipv4 = p->ctx->ipv4_host && !p->needs_ipv6 &&
++                   bstrcasecmp0(url_host(p->url), p->ctx->ipv4_host) == 0;
++    curl_easy_setopt(p->curl, CURLOPT_IPRESOLVE,
++                     p->only_ipv4 ? (long)CURL_IPRESOLVE_V4
++                                  : (long)CURL_IPRESOLVE_WHATEVER);
+     watch_silence(p);
+     p->request_received = 0;
+     p->reply_end = -1;
+@@ -1398,6 +1802,77 @@ static bool setup_curl(struct priv *p)
+ 
+ #undef SETOPT
+ 
++// The command curl-ask
++
++struct ask {
++    struct curl_ctx *ctx;
++    enum mp_curl_ask how;
++};
++
++// Ask on a new connection for what is missing, where a transfer runs. What
++// isn't seekable has to live with the connection that it has.
++static void ask_anew(struct priv *p)
++{
++    if (!p->active || !is_patient(p) || (p->probed && !p->seekable))
++        return;
++    curl_multi_remove_handle(p->ctx->multi, p->curl);
++    p->active = false;
++    p->request_start += p->request_received;
++    p->request_received = 0;
++    mp_mutex_lock(&p->mtx);
++    p->paused = false;
++    mp_mutex_unlock(&p->mtx);
++    MP_VERBOSE(p, "Asking on a new connection from %" PRIu64 "\n",
++               p->request_start);
++    start_request(p);
++}
++
++static void run_ask(void *arg)
++{
++    struct ask *ask = arg;
++    struct curl_ctx *ctx = ask->ctx;
++    // New connections alone don't end a hold.
++    if (ask->how != MP_CURL_ASK_ANEW)
++        ctx->hold = ask->how == MP_CURL_ASK_HOLD;
++    if (ask->how == MP_CURL_ASK_HOLD ||
++        atomic_load_explicit(&ctx->failed, memory_order_relaxed))
++        return;
++
++    for (int n = 0; n < ctx->num_waiting; n++) {
++        struct priv *p = ctx->waiting[n];
++        // A busy server has said when, or gets its time.
++        if (is_busy_status(p->busy_status))
++            continue;
++        p->next_try = 0;
++        // Who sends this command asks at a pace of its own from now on. A
++        // single segment is given up after the same number of refusals.
++        if (is_refusal(p->busy_status) && (!p->demuxer || p->told_all))
++            p->num_refused = MPMAX(p->num_refused, MP_ARRAY_SIZE(pauses_refused));
++    }
++
++    if (ask->how != MP_CURL_ASK_ANEW)
++        return;
++    forget_network(ctx);
++    TA_FREEP(&ctx->ipv4_host);
++    CURL **handles = curl_multi_get_handles(ctx->multi);
++    for (int n = 0; handles && handles[n]; n++) {
++        struct priv *p = NULL;
++        curl_easy_getinfo(handles[n], CURLINFO_PRIVATE, &p);
++        if (p) {
++            p->needs_ipv6 = false;
++            ask_anew(p);
++        }
++    }
++    curl_free(handles);
++}
++
++void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how)
++{
++    struct ask *ask = talloc_ptrtype(NULL, ask);
++    *ask = (struct ask){ .ctx = global->curl, .how = how };
++    mp_dispatch_enqueue_autofree(ask->ctx->dispatch, run_ask, ask);
++}
++
+ // stream_curl implementation
+ 
+ // Sleep until the curl thread has changed something. Caller must hold p->mtx.
+@@ -1607,6 +2082,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         // stays open, and a read error in it would stick.
+         p->gives_way = p->opts->patience && !oa->opening;
+         p->no_wait = oa->no_wait;
++        p->most_refused = oa->may_be_early ? 0 : MOST_REFUSED;
+     }
+ 
+     mp_mutex_init(&p->mtx);
+@@ -1813,6 +2289,11 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+         if ((e = av_dict_get(*options, "end_offset", NULL, 0)))
+             oa.end_offset = strtoll(e->value, NULL, 10);
+         oa.no_wait = av_dict_get(*options, "no_wait", NULL, 0);
++        // lavf/dashdec.c says this of each segment of a live stream, and only then.
++        oa.may_be_early = demuxer->filetype &&
++                          strcmp(demuxer->filetype, "dash") == 0 &&
++                          (e = av_dict_get(*options, "seekable", NULL, 0)) &&
++                          strcmp(e->value, "0") == 0;
+     }
+ 
+     if (!is_protocol_allowed(demuxer->log, cs->scheme, whitelist, blacklist))
+diff --git a/stream/stream_curl.h b/stream/stream_curl.h
+index 6e5016d..ed15de0 100644
+--- a/stream/stream_curl.h
++++ b/stream/stream_curl.h
+@@ -29,6 +29,16 @@ struct demuxer;
+ // Initialize libcurl state, must be called before stream_curl is used.
+ void mp_curl_global_init(struct mpv_global *global);
+ 
++// How --curl-patience goes on with the servers that it waits for.
++enum mp_curl_ask {
++    MP_CURL_ASK_NOW,    // ask all of them now, but not those that are busy
++    MP_CURL_ASK_ANEW,   // the same, and on new connections where transfers run
++    MP_CURL_ASK_HOLD,   // don't ask those that have refused, until the next call
++};
++
++// Returns at once, and does nothing where nobody is waited for.
++void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how);
++
+ // Open `url` via mpv's libcurl backend and wrap it as a fresh AVIOContext.
+ // On success returns 0, fills *pb_out with the new context, and sets *data to
+ // an opaque handle that must later be passed to mp_curl_avio_close() to

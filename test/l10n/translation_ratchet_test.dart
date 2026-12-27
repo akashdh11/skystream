@@ -104,18 +104,25 @@ void main() {
     //    has a keyless path. Its last call site went first, then the key.
     //  * bigPictureMode / bigPictureModeSubtitle were Steam's branding,
     //    inherited from a contributor PR. They are fullScreenMode and
-    //    fullScreenModeSubtitle now.
+    //    settingsFullScreenLine now.
+    //  * fullScreenModeSubtitle said that full screen brings the ten-foot TV
+    //    layout with it. Only the player gets that layout (spec 13), and
+    //    settingsFullScreenLine says so (6A-9).
     //  * showRotate was retired with the player's manual rotate button and
     //    came back with it (2026-10-11): the button now turns the handset the
     //    other way for one video, and the switch hides it again.
     //  * bufferDepth / selectBufferDepth titled a picker offering 1 to 20
-    //    minutes of read-ahead. libVLC 3 has no read-ahead-in-seconds control
-    //    for it to drive - --network-caching is per-stream output latency, and
-    //    it is pinned - so every one of the twenty choices changed nothing.
+    //    minutes of read-ahead. The player it was made for could not be told
+    //    how far to read ahead, so every one of the twenty choices changed
+    //    nothing.
     //  * wifiQualityPreference named a row whose branch is metered vs
     //    unmetered, so Ethernet, a VPN tunnel and offline playback all take
     //    it. unmeteredQualityPreference says so; the old wording sent every
     //    wired television looking for the setting under Mobile.
+    //  * episodeNumberShort was the title page's episode number, "E{number}",
+    //    for one round of plan 2J. The player's playerEpisodeNumber says the
+    //    same in English, so the page reads that one (Rulings 2J-13 and
+    //    2J-50): one key for one string.
     for (final String key in _retired) {
       final List<String> carriers =
           keysByLocale.entries
@@ -292,7 +299,7 @@ void main() {
 const Set<String> _topTier = <String>{'hi', 'kn'};
 
 /// Most keys a top-tier locale may lack (`BACKLOG`). Falls, never rises.
-const int _backlog = 50;
+const int _backlog = 0;
 
 const String _template = 'en';
 
@@ -303,7 +310,6 @@ const List<String> _playerKeys = <String>[
   'playerRewindSeconds',
   'playerForwardSeconds',
   'subtitleSearchTitleFallback',
-  'audioTracks',
   'episodes',
   'live',
   'off',
@@ -315,6 +321,35 @@ const List<String> _playerKeys = <String>[
   'playerBehindLive',
   'playerReconnecting',
   'playerWaitingForNetwork',
+  // Why nothing plays, and why one source gave up.
+  'playerNothingToPlay',
+  'playerCouldNotLoadSources',
+  'playerResolutionCancelled',
+  'playerNoStreamsFound',
+  'playerDrmWidevine',
+  'playerDrmPlayReady',
+  'playerDrmLicenceServer',
+  'playerDrmUnknown',
+  'playerPlaybackFailed',
+  'playerNoSourcesPlayable',
+  'playerNoSourcesPlayableWithReason',
+  'playerReasonTorrentNotPrepared',
+  'playerReasonNoPlayableAddress',
+  'playerReasonLiveFeedDropped',
+  'playerReasonStreamEndedEarly',
+  'playerReasonPlaybackError',
+  'playerReasonSourceStoppedResponding',
+  'playerReasonSourceNeverStarted',
+  'playerReasonNetworkDropped',
+  'playerReasonStreamEndedBeforePlaying',
+  // Over the film.
+  'playerSourceRestoredPrevious',
+  'playerTorrentFileNotReady',
+  'playerEpisodeNumber',
+  'previous',
+  'original',
+  'torrentStats',
+  'seedsPeers',
 ];
 
 /// Keys deleted on purpose, kept here so that deleting them stays deleted.
@@ -325,6 +360,8 @@ const List<String> _retired = <String>[
   'bufferDepth',
   'selectBufferDepth',
   'wifiQualityPreference',
+  'episodeNumberShort',
+  'fullScreenModeSubtitle',
 ];
 
 /// Message strings per locale, `@@locale` and `@key` metadata dropped.

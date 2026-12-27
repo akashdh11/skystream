@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: count the time offset out of a seek among
+ equal parts
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1.
+
+Where a manifest only says how long each part is, a seek counted the parts from
+the beginning of the track's own time. A film that was a piece of something longer
+begins late in that time, by its presentationTimeOffset. So each jump in it went
+that far beyond its place, mostly to the end of the film, and the subtitles of
+such a film were gone behind a jump.
+
+Its test: test/engine/real_dash_subtitles_test.dart, on a real mpv.
+---
+ libavformat/dashdec.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index fcf7d1b..246f92a 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -3127,6 +3127,10 @@ set_seq_num:
+         av_log(pls->parent, AV_LOG_VERBOSE, "dash_seek with SegmentTimeline end cur_seq_no[%"PRId64"].\n",
+                (int64_t)pls->cur_seq_no);
+     } else if (pls->fragment_duration > 0) {
++        /* Changed for SkyStream, 2026-12-28: these are counted from the beginning of
++         * the film, which may lie late in the track's own time. */
++        seek_pos_msec = FFMAX(seek_pos_msec - av_rescale(pls->presentation_timeoffset, 1000,
++                                                         FFMAX(pls->fragment_timescale, 1)), 0);
+         pls->cur_seq_no = pls->first_seq_no + ((seek_pos_msec * pls->fragment_timescale) / pls->fragment_duration) / 1000;
+         pls->cur_seq_no = FFMAX(pls->cur_seq_no, pls->first_seq_no);
+     } else {

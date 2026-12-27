@@ -1,0 +1,71 @@
+name: nightfall
+description: "Tokens, theme, kit components, overlay presenters, the focus engine, input, form factor, artwork."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # `setDefaultArtworkCacheManager` sets the cache manager that every
+  # `CachedNetworkImage` uses unless it brings its own
+  # (`CachedNetworkImageProvider.defaultCacheManager`). The version the app uses.
+  cached_network_image: ^4.0.0
+  # The focus engine times key presses by `clock`, which is the system clock
+  # in the app and the fake clock of a widget test.
+  clock: ^1.1.2
+  # `NfArtworkImage` reads the first file a `BaseCacheManager` gives it, and
+  # `NfArtworkScope` hands the kit that manager. The kit fetches nothing: the app
+  # supplies the manager.
+  flutter_cache_manager: ^3.4.5
+  # Material and Cupertino, from their own packages (plan 2U): Flutter 3.50
+  # deprecates package:flutter/material.dart and cupertino.dart. The theme, its
+  # extensions and the kit are material_ui's types, as the app's are, and
+  # cupertino_ui gives iOS and macOS their page transition.
+  material_ui: ^1.11.0
+  cupertino_ui: ^1.1.6
+  # `NfQrCode` draws the grid that this gives: the sign-in codes for a phone that
+  # scans a TV. Dart alone, and it draws nothing itself.
+  qr: ^4.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  # Test support: form-factor presets and pumpNf. A dev dependency only.
+  sky_test: ^0.1.0
+  # Test support: a `FileInfo` holds a `package:file` File, so the fake cache
+  # manager's files are those.
+  file: ^7.0.1
+
+flutter:
+  # No `uses-material-design`: set in a dependency, it prints an error-level
+  # line in every dependent package's test run. The app bundles Material Icons
+  # with its own flag, and this package's tests load the font from the Flutter
+  # SDK (test/flutter_test_config.dart).
+
+  assets:
+    # The licence text for the bundled type family, shown on the in-app licence
+    # page (see NfFonts.registerLicence).
+    - fonts/OFL.txt
+
+  fonts:
+    # Instrument Sans (SIL Open Font License 1.1, fonts/OFL.txt; no Reserved Font
+    # Name). The four static weights are cut from the variable font
+    # InstrumentSans[wdth,wght].ttf with fontTools 4.68.0's varLib.instancer
+    # (wght pinned to the weight, wdth=100, --update-name-table). Source: the
+    # google/fonts repository, ofl/instrumentsans/, commit
+    # 0b58fb370093f9a9f4ff785d94405710b79de67c.
+    - family: Instrument Sans
+      fonts:
+        - asset: fonts/InstrumentSans-Regular.ttf
+          weight: 400
+        - asset: fonts/InstrumentSans-Medium.ttf
+          weight: 500
+        - asset: fonts/InstrumentSans-SemiBold.ttf
+          weight: 600
+        - asset: fonts/InstrumentSans-Bold.ttf
+          weight: 700

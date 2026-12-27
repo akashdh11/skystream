@@ -63,8 +63,12 @@ bool FlutterWindow::OnCreate() {
   keys_->SetMethodCallHandler([this](const auto& call, auto result) {
     const HWND view = flutter_controller_->view()->GetNativeWindow();
     if (call.method_name() == "focusFlutter") {
-      // As a click on Flutter's content would.
-      SetForegroundWindow(GetHandle());
+      // As a click on Flutter's content would. Windows refuses it to a program that hasn't had the last
+      // input, as one started from a script; a key of our own makes it ours.
+      if (!SetForegroundWindow(GetHandle())) {
+        Send({Key(VK_MENU, false), Key(VK_MENU, true)});
+        SetForegroundWindow(GetHandle());
+      }
       SetFocus(view);
       result->Success(flutter::EncodableValue(GetForegroundWindow() == GetHandle()));
     } else if (call.method_name() == "tab") {

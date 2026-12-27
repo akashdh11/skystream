@@ -2,8 +2,49 @@ import 'dart:collection';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:html_unescape/html_unescape.dart';
+import 'package:skystream/common/accounts/service_check.dart';
 
 import '../domain/entity/subtitle_model.dart';
+import '../domain/subtitle_archive.dart';
+import '../domain/subtitle_source_fault.dart';
+
+/// What a search at [source] comes to that ended in [error]: nothing found, or
+/// a [SubtitleSourceFault], thrown. [refusal] is the one of [serviceCheckOf].
+///
+/// Nothing of [error] is printed: its words may hold the address, and SubDL's
+/// addresses hold the key.
+List<OnlineSubtitle> _endOf(
+  Object error,
+  String source, {
+  required ServiceRefusal? Function(int status) refusal,
+}) {
+  if (error is! DioException) {
+    // An answer that isn't built the way this service builds it.
+    if (kDebugMode) print("[$source] Unreadable answer: ${error.runtimeType}");
+    throw SubtitleSourceFault(
+      source,
+      const ServiceNotChecked(ServiceSilence.unreadable),
+    );
+  }
+  if (error.type == DioExceptionType.cancel) return const [];
+  final check = serviceCheckOf(error, refusal: refusal);
+  if (kDebugMode) {
+    print("[$source] Search failed: ${error.response?.statusCode}, $check");
+  }
+  // It has no list by this name.
+  if (error.response?.statusCode == 404 &&
+      check is ServiceNotChecked &&
+      check.why == ServiceSilence.unreadable) {
+    return const [];
+  }
+  throw SubtitleSourceFault(source, check);
+}
+
+/// The no that SubDL and SubSource give to a key they don't know (2026-12-26:
+/// 403 and 401).
+ServiceRefusal? _keyRefusal(int status) =>
+    status == 401 || status == 403 ? ServiceRefusal.key : null;
 
 /// The player's language [code] as OpenSubtitles and SubDL take it: their
 /// ISO 639-1 codes. Filipino has only an ISO 639-2 code (`fil`); both file it
@@ -29,6 +70,16 @@ String _openSubtitlesLanguages(String code) => switch (code.toLowerCase()) {
   final other => _twoLetterCode(other),
 };
 
+final _unescape = HtmlUnescape();
+
+/// The first of [names] that says something, else [query]: a service lists
+/// files with an empty name too, and a row needs one. SubSource's come as its
+/// page has them, with `&amp;` for an "&" (2026-12-26).
+String _nameOf(Iterable<Object?> names, String query) => names
+    .expand((name) => name is Iterable ? name : [name])
+    .map((name) => _unescape.convert('${name ?? ''}').trim())
+    .firstWhere((name) => name.isNotEmpty, orElse: () => query);
+
 class OpenSubtitlesProvider extends SubtitleProvider {
   final Dio _dio;
   final String? _apiKey;
@@ -51,7 +102,6 @@ class OpenSubtitlesProvider extends SubtitleProvider {
   static const String buildTimeApiKey = String.fromEnvironment(
     'OPENSUBTITLES_API_KEY',
   );
-  static const String _userAgent = "SkyStream v2.2.1";
 
   // Auth state
   final String? _username;
@@ -69,23 +119,32 @@ class OpenSubtitlesProvider extends SubtitleProvider {
     String? username,
     String? password,
     String? apiKey,
+    super.appVersion,
   }) : _username = username,
        _password = password,
        _apiKey = apiKey;
+
+  /// Whether a person gave a name and a password for it.
+  bool get _hasSignIn =>
+      (_username?.isNotEmpty ?? false) && (_password?.isNotEmpty ?? false);
+
+  /// Whether it said no to them. It answers searches all the same, and gives
+  /// the few files a day that it gives without a sign-in.
+  bool _isSignInRefused = false;
 
   String get _effectiveApiKey =>
       (_apiKey != null && _apiKey!.isNotEmpty) ? _apiKey! : buildTimeApiKey;
 
   Future<void> _loginIfNeeded() async {
-    if (_username == null ||
-        _username.isEmpty ||
-        _password == null ||
-        _password!.isEmpty) {
+    if (!_hasSignIn) {
       if (kDebugMode) {
         print("[OpenSubtitles] Skipping login: Credentials not set.");
       }
       return;
     }
+    // The same name and password get the same no: others come with a new
+    // provider.
+    if (_isSignInRefused) return;
 
     // Token is valid for 24 hours. We re-login if it's missing or expiring in < 5 mins.
     if (_token != null &&
@@ -100,8 +159,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
         data: {'username': _username, 'password': _password},
         options: Options(
           headers: {
-            ...SubtitleProvider.commonHeaders,
-            'user-agent': _userAgent,
+            ...commonHeaders,
             'Content-Type': 'application/json',
             'Api-Key': _effectiveApiKey,
           },
@@ -118,54 +176,27 @@ class OpenSubtitlesProvider extends SubtitleProvider {
         _tokenExpiry = DateTime.now().add(
           const Duration(hours: 23),
         ); // OS tokens last 24h
-        if (kDebugMode) {
-          print(
-            "[OpenSubtitles] Auth Success. Token: ${_token?.substring(0, 10)}...",
-          );
-        }
+        if (kDebugMode) print("[OpenSubtitles] Signed in.");
       }
     } catch (e) {
-      if (e is DioException) {
-        final errorBody = e.response?.data;
-        if (kDebugMode) {
-          print("[OpenSubtitles] Login failed: ${e.message}");
-          if (errorBody != null) {
-            print("[OpenSubtitles] Error body: $errorBody");
-          }
-        }
-      } else if (kDebugMode) {
-        print("[OpenSubtitles] Login error: $e");
+      final status = e is DioException ? e.response?.statusCode : null;
+      if (status == 401) _isSignInRefused = true;
+      if (kDebugMode) {
+        print("[OpenSubtitles] Sign-in failed: ${e.runtimeType}, $status");
       }
     }
   }
 
   /// Verifies if the credentials are valid by performing a login.
   Future<bool> verifyCredentials() async {
-    if (_username == null ||
-        _username.isEmpty ||
-        _password == null ||
-        _password!.isEmpty) {
-      return false;
-    }
-    if (kDebugMode) {
-      final keyType = (_apiKey != null && _apiKey!.isNotEmpty)
-          ? "User"
-          : "Default";
-      final maskedKey = _effectiveApiKey.length > 5
-          ? "${_effectiveApiKey.substring(0, 5)}..."
-          : _effectiveApiKey;
-      print(
-        "[OpenSubtitles] Verifying Credentials (Mode: $keyType) for: $_username (Key: $maskedKey)",
-      );
-    }
+    if (!_hasSignIn) return false;
     try {
       final response = await _dio.post<dynamic>(
         "$baseUrl/login",
         data: {'username': _username, 'password': _password},
         options: Options(
           headers: {
-            ...SubtitleProvider.commonHeaders,
-            'user-agent': _userAgent,
+            ...commonHeaders,
             'Content-Type': 'application/json',
             'Api-Key': _effectiveApiKey,
           },
@@ -190,6 +221,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
     int? tmdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {
@@ -200,14 +232,8 @@ class OpenSubtitlesProvider extends SubtitleProvider {
     // header and surface the 401 as "search failed".
     if (_effectiveApiKey.isEmpty) return const <OnlineSubtitle>[];
     if (kDebugMode) {
-      final keyType = (_apiKey != null && _apiKey!.isNotEmpty)
-          ? "User"
-          : "Default";
-      final maskedKey = _effectiveApiKey.length > 5
-          ? "${_effectiveApiKey.substring(0, 5)}..."
-          : _effectiveApiKey;
       print(
-        "[OpenSubtitles] Search (Mode: $keyType): query=$query, imdb=$imdbId, lang=$language (Key: $maskedKey, Agent: $_userAgent)",
+        "[OpenSubtitles] Search: query=$query, imdb=$imdbId, lang=$language",
       );
     }
     try {
@@ -220,7 +246,9 @@ class OpenSubtitlesProvider extends SubtitleProvider {
       final params = SplayTreeMap<String, dynamic>();
       params['languages'] = _openSubtitlesLanguages(language ?? "en");
       final episodic =
-          (season != null && season > 0) || (episode != null && episode > 0);
+          isFilm == false ||
+          (season != null && season > 0) ||
+          (episode != null && episode > 0);
       final imdb = imdbId == null
           ? null
           : int.tryParse(imdbId.replaceAll('tt', ''));
@@ -238,8 +266,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
       await _loginIfNeeded();
 
       final Map<String, String> headers = {
-        ...SubtitleProvider.commonHeaders,
-        'user-agent': _userAgent,
+        ...commonHeaders,
         'Api-Key': _effectiveApiKey,
       };
 
@@ -268,11 +295,11 @@ class OpenSubtitlesProvider extends SubtitleProvider {
           final file = files.isNotEmpty ? files.first as Map : null;
           final featureDetails = attr['feature_details'] as Map?;
 
-          final name =
-              (attr['release'] as String?) ??
-              (featureDetails?['title'] as String?) ??
-              (featureDetails?['movie_name'] as String?) ??
-              query;
+          final name = _nameOf([
+            attr['release'],
+            featureDetails?['title'],
+            featureDetails?['movie_name'],
+          ], query);
 
           return OnlineSubtitle(
             id: file != null
@@ -288,10 +315,11 @@ class OpenSubtitlesProvider extends SubtitleProvider {
         }).toList();
       } on DioException catch (e) {
         // If 401/403, our token might be invalid. Clear and retry once.
-        if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
+        if (_hasSignIn &&
+            (e.response?.statusCode == 401 || e.response?.statusCode == 403)) {
           if (kDebugMode) {
             print(
-              "[OpenSubtitles] Auth Error (${e.response?.statusCode}): ${e.response?.data}. Retrying with fresh login...",
+              "[OpenSubtitles] Refused (${e.response?.statusCode}). Signing in again...",
             );
           }
           _token = null;
@@ -300,8 +328,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
 
           // Refresh headers with new token
           final Map<String, String> retryHeaders = {
-            ...SubtitleProvider.commonHeaders,
-            'user-agent': _userAgent,
+            ...commonHeaders,
             'Api-Key': _effectiveApiKey,
           };
           if (_token != null) {
@@ -329,7 +356,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
               id: file != null
                   ? file['file_id'].toString()
                   : item['id'].toString(),
-              name: (attr['release'] as String?) ?? query,
+              name: _nameOf([attr['release']], query),
               language: (attr['language'] as String?) ?? langTag,
               source: name,
               downloadUrl: "",
@@ -341,12 +368,18 @@ class OpenSubtitlesProvider extends SubtitleProvider {
         rethrow;
       }
     } catch (e) {
-      if (e is! DioException || e.type != DioExceptionType.cancel) {
-        if (kDebugMode) print("OpenSubtitles search failed: $e");
-      }
-      return [];
+      return _endOf(e, name, refusal: _refusal);
     }
   }
+
+  /// What this service's no means: 401 to the sign-in, 403 to the key. A no to
+  /// the app's own key, or to nobody's sign-in, says nothing of what a person
+  /// typed.
+  ServiceRefusal? _refusal(int status) => switch (status) {
+    401 when _hasSignIn => ServiceRefusal.signIn,
+    403 when _apiKey?.isNotEmpty ?? false => ServiceRefusal.key,
+    _ => null,
+  };
 
   @override
   Future<String?> getDownloadUrl(OnlineSubtitle subtitle) async {
@@ -356,8 +389,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
     try {
       await _loginIfNeeded();
       final Map<String, String> headers = {
-        ...SubtitleProvider.commonHeaders,
-        'user-agent': _userAgent,
+        ...commonHeaders,
         'Content-Type': 'application/json',
         'Api-Key': _effectiveApiKey,
       };
@@ -374,8 +406,23 @@ class OpenSubtitlesProvider extends SubtitleProvider {
       if (response.data != null && response.data?['link'] != null) {
         return response.data?['link'] as String?;
       }
+    } on DioException catch (e) {
+      // 406 is this service's word for a day's number of files that is used up.
+      // It is soon used up without a sign-in, so one that is refused comes
+      // first.
+      final check = switch (e.response?.statusCode) {
+        406 when _isSignInRefused => const ServiceRefused(
+          ServiceRefusal.signIn,
+        ),
+        406 => const ServiceNotChecked(ServiceSilence.tooOften),
+        _ => serviceCheckOf(e, refusal: _refusal),
+      };
+      if (kDebugMode) print("[OpenSubtitles] Download failed: $check");
+      final fault = SubtitleSourceFault(name, check);
+      if (fault.needsPerson) throw fault;
     } catch (e) {
-      if (kDebugMode) print("OpenSubtitles download failed: $e");
+      // An answer that isn't built the way this service builds it.
+      if (kDebugMode) print("[OpenSubtitles] No address: ${e.runtimeType}");
     }
     return null;
   }
@@ -383,7 +430,7 @@ class OpenSubtitlesProvider extends SubtitleProvider {
   @override
   Map<String, String> getDownloadHeaders(OnlineSubtitle subtitle) {
     // OpenSubtitles download links are CDN URLs that don't need auth headers
-    return SubtitleProvider.commonHeaders;
+    return commonHeaders;
   }
 }
 
@@ -397,10 +444,15 @@ class SubDLProvider extends SubtitleProvider {
   String? _email;
   String? _password;
 
-  SubDLProvider(this._dio, {String? apiKey, String? email, String? password})
-    : _apiKey = apiKey,
-      _email = email,
-      _password = password;
+  SubDLProvider(
+    this._dio, {
+    String? apiKey,
+    String? email,
+    String? password,
+    super.appVersion,
+  }) : _apiKey = apiKey,
+       _email = email,
+       _password = password;
 
   String? get searchApiKey => _apiKey;
 
@@ -417,6 +469,7 @@ class SubDLProvider extends SubtitleProvider {
     int? tmdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {
@@ -427,6 +480,12 @@ class SubDLProvider extends SubtitleProvider {
       }
 
       final String langCode = _twoLetterCode(language ?? "en");
+      final bool isEpisodic = season != null && season > 0;
+      final kind = isFilm == true
+          ? 'movie'
+          : isFilm == false || isEpisodic || (episode ?? 0) > 0
+          ? 'tv'
+          : null;
       final Map<String, dynamic> params = {
         'api_key': _apiKey!,
         'languages': _subdlLanguages(language ?? "en"),
@@ -439,37 +498,61 @@ class SubDLProvider extends SubtitleProvider {
         params['imdb_id'] = imdbId.startsWith('tt') ? imdbId : 'tt$imdbId';
       } else if (tmdbId != null) {
         params['tmdb_id'] = tmdbId;
+        // SubDL finds nothing by a number that a film and a series share, as
+        // The Matrix' (603), unless it is told which is meant.
+        if (kind != null) params['type'] = kind;
       } else {
         params['film_name'] = query;
+        if (kind == 'tv') params['type'] = kind;
       }
 
-      if (season != null && season > 0) params['season_number'] = season;
+      if (isEpisodic) params['season_number'] = season;
       if (episode != null && episode > 0) params['episode_number'] = episode;
 
       if (kDebugMode) {
-        final maskedKey = _apiKey!.length > 5
-            ? "${_apiKey!.substring(0, 5)}..."
-            : "None";
-        print(
-          "[SubDL] Search: query=$query, imdb=$imdbId, lang=$langCode (Key: $maskedKey)",
-        );
+        print("[SubDL] Search: query=$query, imdb=$imdbId, lang=$langCode");
       }
 
-      final response = await _dio.get<dynamic>(
-        baseUrl,
-        queryParameters: params,
-        cancelToken: cancelToken,
-        options: Options(
-          headers: SubtitleProvider.commonHeaders,
-          receiveTimeout: const Duration(seconds: 10),
-          sendTimeout: const Duration(seconds: 10),
-        ),
-      );
+      Future<dynamic> ask(Map<String, dynamic> params) async =>
+          (await _dio.get<dynamic>(
+            baseUrl,
+            queryParameters: params,
+            cancelToken: cancelToken,
+            options: Options(
+              headers: commonHeaders,
+              receiveTimeout: const Duration(seconds: 10),
+              sendTimeout: const Duration(seconds: 10),
+            ),
+          )).data;
 
-      if (response.data == null || response.data['status'] != true) return [];
+      var answer = await ask(params);
+      if (params.containsKey('film_name') &&
+          kind == 'movie' &&
+          _titleOf(answer)?.type == 'tv') {
+        // By a name alone SubDL gives a series before a film, as with Fargo.
+        // The film is taken where there is one of just this name: for "Breaking
+        // Bad" SubDL's nearest film is another one. Without an answer to this
+        // the first one stands.
+        try {
+          final film = await ask({...params, 'type': 'movie'});
+          if (_isNamed(_titleOf(film)?.name, query)) answer = film;
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel) rethrow;
+        }
+      }
 
-      final List<dynamic> data =
-          (response.data['subtitles'] as List?) ?? const <dynamic>[];
+      if (params.containsKey('film_name') &&
+          kind == 'tv' &&
+          _titleOf(answer) == null) {
+        // An extension may send a film as the first episode of a series.
+        try {
+          answer = await ask({...params}..remove('type'));
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel) rethrow;
+        }
+      }
+
+      final List<dynamic> data = _subtitlesOf(answer);
       if (kDebugMode) debugPrint("[SubDL] Found ${data.length} results.");
 
       final exact = <OnlineSubtitle>[];
@@ -483,10 +566,10 @@ class SubDLProvider extends SubtitleProvider {
         final String fullUrl = rawUrl.isNotEmpty
             ? "$downloadBaseUrl${rawUrl.startsWith('/') ? rawUrl : '/$rawUrl'}"
             : "";
-        final String release =
-            (item['release_name'] as String?) ??
-            (item['fileName'] as String?) ??
-            query;
+        final release = _nameOf([
+          item['release_name'],
+          item['fileName'],
+        ], query);
         final subtitle = OnlineSubtitle(
           // SubDL gives its results no id: the file's name in its download
           // path is each one's own.
@@ -500,13 +583,84 @@ class SubDLProvider extends SubtitleProvider {
         );
         (fit == _Fit.exact ? exact : packs).add(subtitle);
       }
-      return [...exact, ...packs];
+      return [..._titleFirst(exact, query), ..._titleFirst(packs, query)];
+    } on SubtitleSourceFault {
+      rethrow;
     } catch (e) {
-      if (e is! DioException || e.type != DioExceptionType.cancel) {
-        if (kDebugMode) debugPrint("SubDL search error: $e");
-      }
-      return [];
+      return _endOf(e, name, refusal: _keyRefusal);
     }
+  }
+
+  /// [found] with those first whose name holds the longest word of [title], the
+  /// rest behind them: under some titles SubDL lists whatever was uploaded
+  /// there, and 23 of The Matrix's first thirty are songs (2026-12-26). None is
+  /// left out, as a name in another language is no fault.
+  static Iterable<OnlineSubtitle> _titleFirst(
+    List<OnlineSubtitle> found,
+    String title,
+  ) {
+    final word = title
+        .toLowerCase()
+        .split(_betweenWords)
+        .reduce((a, b) => b.length > a.length ? b : a);
+    bool named(OnlineSubtitle one) => one.name.toLowerCase().contains(word);
+    return [...found.where(named), ...found.where((one) => !named(one))];
+  }
+
+  /// The subtitles in SubDL's [answer]. It says "can't find movie or tv" with a
+  /// status of 200 where it doesn't know the title. Any other failure that it
+  /// answers so is none that says "nothing found": nobody has seen what it says
+  /// once the day's number of requests is used up (2026-12-26).
+  List<dynamic> _subtitlesOf(dynamic answer) {
+    if (answer is Map && answer['status'] == true) {
+      return (answer['subtitles'] as List?) ?? const <dynamic>[];
+    }
+    final said = answer is Map ? '${answer['error'] ?? ''}' : '';
+    if (_nothingWords.hasMatch(said)) return const <dynamic>[];
+    throw SubtitleSourceFault(
+      name,
+      ServiceNotChecked(
+        _limitWords.hasMatch(said)
+            ? ServiceSilence.tooOften
+            : ServiceSilence.unreadable,
+      ),
+    );
+  }
+
+  static final RegExp _nothingWords = RegExp(
+    'find|found',
+    caseSensitive: false,
+  );
+
+  static final RegExp _limitWords = RegExp(
+    'limit|quota|too many|exceed',
+    caseSensitive: false,
+  );
+
+  /// The film or series whose subtitles [answer] lists.
+  static ({String? name, String? type})? _titleOf(dynamic answer) {
+    final titles = answer is Map ? answer['results'] : null;
+    final first = titles is List ? titles.firstOrNull : null;
+    if (first is! Map) return null;
+    final name = first['name'];
+    final type = first['type'];
+    return (
+      name: name is String ? name : null,
+      type: type is String ? type : null,
+    );
+  }
+
+  static final RegExp _betweenWords = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+
+  /// Whether [name] is [title], whatever stands between the words. A title may
+  /// have its year behind it: `Fargo (1996)`.
+  static bool _isNamed(String? name, String title) {
+    if (name == null) return false;
+    String plain(String text) =>
+        text.toLowerCase().replaceAll(_betweenWords, ' ').trim();
+    final wanted = plain(title);
+    return plain(name) == wanted ||
+        plain(name) == wanted.replaceFirst(RegExp(r' (19|20)\d\d$'), '');
   }
 
   /// The name of the file [url] downloads - `3602674-8520054` of
@@ -542,8 +696,12 @@ class SubDLProvider extends SubtitleProvider {
 
   @override
   Map<String, String> getDownloadHeaders(OnlineSubtitle subtitle) {
-    return SubtitleProvider.commonHeaders;
+    return commonHeaders;
   }
+
+  /// The address of a file holds the key.
+  @override
+  ServiceRefusal? fileRefusal(int status) => _keyRefusal(status);
 
   /// Verifies if the API key is valid by performing a dummy search.
   Future<bool> verifyKey() async {
@@ -556,26 +714,13 @@ class SubDLProvider extends SubtitleProvider {
             'film_name': 'Inception',
             'languages': 'en',
           },
-          options: Options(headers: SubtitleProvider.commonHeaders),
+          options: Options(headers: commonHeaders),
         );
         final bool isValid =
             response.data != null && response.data?['status'] == true;
-        if (kDebugMode && !isValid) {
-          debugPrint(
-            "[SubDL] Key Verification Failed: ${response.statusCode} - ${response.data}",
-          );
-        }
         return isValid;
       } catch (e) {
-        if (kDebugMode) {
-          if (e is DioException) {
-            print(
-              "[SubDL] Key Verification Error: ${e.response?.statusCode} - ${e.response?.data}",
-            );
-          } else {
-            print("[SubDL] Key Verification Exception: $e");
-          }
-        }
+        if (kDebugMode) print("[SubDL] Key check failed: ${e.runtimeType}");
         // Fall through to login if key fails
       }
     }
@@ -594,8 +739,6 @@ class SubDLProvider extends SubtitleProvider {
     String password,
   ) async {
     try {
-      if (kDebugMode) print("[SubDL] Logging in for: $email");
-
       // 1. Post to login
       final loginResponse = await _dio.post<Map<String, dynamic>>(
         "$authUrl/login",
@@ -609,7 +752,7 @@ class SubDLProvider extends SubtitleProvider {
       if (loginResponse.data == null || loginResponse.data?['token'] == null) {
         final errorMsg =
             loginResponse.data?['error'] ?? "Login failed. Check credentials.";
-        if (kDebugMode) print("[SubDL] Auth failed: $errorMsg");
+        if (kDebugMode) print("[SubDL] The sign-in was refused.");
         return (key: null as String?, error: errorMsg as String?);
       }
 
@@ -630,26 +773,11 @@ class SubDLProvider extends SubtitleProvider {
         _apiKey = apiResponse.data?['api_key'] as String?;
         _email = email;
         _password = password;
-        if (kDebugMode) {
-          print(
-            "[SubDL] Login Success: API Key fetched: ${_apiKey!.substring(0, 5)}...",
-          );
-        }
+        if (kDebugMode) print("[SubDL] Signed in, and the key is there.");
         return (key: _apiKey, error: null);
       }
     } catch (e) {
-      if (kDebugMode) {
-        if (e is DioException) {
-          final msg =
-              e.response?.data?['error'] ??
-              "Network error: ${e.response?.statusCode}";
-          print("[SubDL] Fetch error: $msg");
-          return (key: null as String?, error: msg as String?);
-        } else {
-          print("[SubDL] Login exception: $e");
-          return (key: null as String?, error: e.toString() as String?);
-        }
-      }
+      if (kDebugMode) print("[SubDL] Sign-in failed: ${e.runtimeType}");
     }
     return (key: null as String?, error: "Authentication failed." as String?);
   }
@@ -677,7 +805,8 @@ class SubSourceProvider extends SubtitleProvider {
   static const int _maxPages = 5;
   final String? _apiKey;
 
-  SubSourceProvider(this._dio, {String? apiKey}) : _apiKey = apiKey;
+  SubSourceProvider(this._dio, {String? apiKey, super.appVersion})
+    : _apiKey = apiKey;
 
   @override
   String get name => "SubSource";
@@ -692,88 +821,90 @@ class SubSourceProvider extends SubtitleProvider {
     return value.toString();
   }
 
-  /// Neither SubSource endpoint filters by episode, so both paths keep only
-  /// releases whose name carries the `E{nn}` tag (CloudStream does the same).
-  /// A season pack named without the tag is dropped here; the notifier's
-  /// season-only fallback pass (episode null) is what surfaces it.
+  /// The one of [releases], the names a subtitle has, by which it fits, and
+  /// whether it is a pack. Neither SubSource endpoint filters by episode, so both
+  /// paths look for it in the names: see [releaseFor].
   ///
-  /// This is the episode half only. The keyless path is already scoped to one
-  /// season server-side (`getMovie` takes `season-{n}`), so the episode tag is
-  /// all it needs; V1 has no season parameter and must additionally go through
-  /// [_matchesSeasonEpisode].
-  static bool _matchesEpisode(String releaseName, int? episode) {
-    if (episode == null || episode <= 0) return true;
-    final epTag = "E${episode.toString().padLeft(2, '0')}";
-    return releaseName.contains(epTag);
+  /// The list [isOfSeason] where the site has it of that season alone: without a
+  /// key always, with one where the show's entry is the season's. There a name
+  /// that says no season fits as well. Without an episode everything fits that
+  /// doesn't name another season, and in such a list even that, as the site put
+  /// it there.
+  static ({String name, bool isPack})? _fit(
+    Iterable<String> releases, {
+    required bool isOfSeason,
+    int? season,
+    int? episode,
+  }) {
+    final wanted = (season ?? 0) > 0 ? season : null;
+    if (episode != null && episode > 0) {
+      return releaseFor(
+        releases,
+        episode: episode,
+        season: wanted,
+        isOfSeason: isOfSeason,
+      );
+    }
+    for (final name in releases) {
+      final named = wanted == null ? null : seasonOf(name);
+      if (named == null || named == wanted) return (name: name, isPack: false);
+    }
+    return isOfSeason && releases.isNotEmpty
+        ? (name: releases.first, isPack: false)
+        : null;
   }
 
-  /// `S02E05`, `s2e5`, `S02.E05` — the season/episode pair in a release name.
-  static final RegExp _seasonEpisodeTag = RegExp(
-    r'\bs(\d{1,2})[\s._-]*e\d{1,3}\b',
-    caseSensitive: false,
-  );
-
-  /// A bare season tag: `S02`, `Season 2`, `season.2`.
-  static final RegExp _seasonOnlyTag = RegExp(
-    r'\bs(?:eason)?[\s._-]*(\d{1,2})\b',
-    caseSensitive: false,
-  );
-
-  /// The season a release name declares, or null when it declares none.
-  static int? _seasonOf(String releaseName) {
-    final pair = _seasonEpisodeTag.firstMatch(releaseName);
-    if (pair != null) return int.tryParse(pair.group(1)!);
-    final solo = _seasonOnlyTag.firstMatch(releaseName);
-    if (solo != null) return int.tryParse(solo.group(1)!);
-    return null;
-  }
-
-  /// V1's `/subtitles` takes movieId + language and nothing else, so one
-  /// multi-season show hands back every season's releases in a single list and
-  /// the season has to be applied here next to the episode. Matching `E{nn}`
-  /// alone would present S01E05 and S03E05 as exact matches for S02E05.
-  ///
-  /// An entry whose own season cannot be read is ambiguous: it is dropped from
-  /// an exact episode match rather than shown as one, but kept for the
-  /// season-only fallback pass, which exists precisely to surface untagged
-  /// season packs. That pass still drops anything that positively declares a
-  /// different season.
   /// The search result to list subtitles for: the best match's entry for
   /// [season] when its show is listed once per season, as SubSource lists
   /// them - each season its own id, and /subtitles only ever sees the one id
   /// asked for. Taking the first entry found subtitles for season one alone.
   ///
-  /// Only the same show's seasons are considered: a text search lists other
-  /// shows too, and their season [season] is no answer. The first entry
-  /// otherwise - a film, or a show listed once.
-  static dynamic _entryForSeason(List<dynamic> entries, int? season) {
-    final first = entries.first;
-    if (season != null && season > 0 && first is Map) {
-      final show = '${first['title']}'.trim().toLowerCase();
-      for (final entry in entries) {
-        if (entry is Map &&
-            '${entry['title']}'.trim().toLowerCase() == show &&
-            int.tryParse('${entry['season']}') == season) {
-          return entry;
-        }
-      }
-    }
-    return first;
+  /// Only the same show's seasons are considered ([_meant]): a text search
+  /// lists other shows too, and their season [season] is no answer. The first
+  /// entry otherwise - a film, or a show listed once.
+  static Map<dynamic, dynamic>? _entryForSeason(
+    List<dynamic> listed,
+    String? title,
+    int? season,
+    bool? isFilm,
+  ) {
+    final entries = _meant(listed, title, isFilm);
+    final wanted = season != null && season > 0 ? season : null;
+    return entries
+            .where(
+              (e) => wanted != null && int.tryParse('${e['season']}') == wanted,
+            )
+            .firstOrNull ??
+        entries.firstOrNull;
   }
 
-  static bool _matchesSeasonEpisode(
-    String releaseName,
-    int? season,
-    int? episode,
+  /// Those of [listed] that go by [title], or by the first one's name where
+  /// none does or no title was asked for. A film and a show may have one name,
+  /// as Fargo: of the two it is the one that [isFilm] means, as far as the
+  /// entries name their `type`. One of another name is another title, whatever
+  /// its kind.
+  static List<Map<dynamic, dynamic>> _meant(
+    List<dynamic> listed,
+    String? title,
+    bool? isFilm,
   ) {
-    final wantSeason = (season != null && season > 0) ? season : null;
-    final entrySeason = wantSeason == null ? null : _seasonOf(releaseName);
-    if (episode == null || episode <= 0) {
-      return entrySeason == null || entrySeason == wantSeason;
-    }
-    if (!_matchesEpisode(releaseName, episode)) return false;
-    if (wantSeason == null) return true;
-    return entrySeason == wantSeason;
+    final entries = listed.whereType<Map<dynamic, dynamic>>();
+    List<Map<dynamic, dynamic>> named(String? name) => [
+      for (final entry in entries)
+        if ('${entry['title']}'.trim().toLowerCase() ==
+            name?.trim().toLowerCase())
+          entry,
+    ];
+    var meant = title == null ? const <Map<dynamic, dynamic>>[] : named(title);
+    if (meant.isEmpty) meant = named('${entries.firstOrNull?['title']}');
+    final ofKind = [
+      for (final entry in meant)
+        if (isFilm == null ||
+            entry['type'] == null ||
+            (entry['type'] == 'movie') == isFilm)
+          entry,
+    ];
+    return ofKind.isEmpty ? meant : ofKind;
   }
 
   /// Neither SubSource path has a TMDb parameter: [tmdbId] is ignored, so a
@@ -789,6 +920,7 @@ class SubSourceProvider extends SubtitleProvider {
     int? tmdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {
@@ -799,6 +931,7 @@ class SubSourceProvider extends SubtitleProvider {
         imdbId: imdbId,
         season: season,
         episode: episode,
+        isFilm: isFilm,
         language: language,
         cancelToken: cancelToken,
       );
@@ -810,6 +943,7 @@ class SubSourceProvider extends SubtitleProvider {
       imdbId: imdbId,
       season: season,
       episode: episode,
+      isFilm: isFilm,
       language: language,
       cancelToken: cancelToken,
     );
@@ -821,16 +955,12 @@ class SubSourceProvider extends SubtitleProvider {
     String? imdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {
     if (kDebugMode) {
-      final logKey = (_apiKey != null && _apiKey!.length > 5)
-          ? "${_apiKey!.substring(0, 5)}..."
-          : "None";
-      print(
-        "[SubSource V1] Search Start: query=$query, imdb=$imdbId (User Key: $logKey)",
-      );
+      print("[SubSource V1] Search: query=$query, imdb=$imdbId");
     }
 
     try {
@@ -847,9 +977,7 @@ class SubSourceProvider extends SubtitleProvider {
         "$baseUrlV1/movies/search",
         queryParameters: searchParams,
         cancelToken: cancelToken,
-        options: Options(
-          headers: {...SubtitleProvider.commonHeaders, 'X-API-Key': _apiKey!},
-        ),
+        options: Options(headers: {...commonHeaders, 'X-API-Key': _apiKey!}),
       );
 
       if (searchResponse.data == null || searchResponse.data?['data'] == null) {
@@ -858,7 +986,13 @@ class SubSourceProvider extends SubtitleProvider {
       final List<dynamic> movies = searchResponse.data?['data'] as List? ?? [];
       if (movies.isEmpty) return [];
 
-      final movie = _entryForSeason(movies, season);
+      final movie = _entryForSeason(
+        movies,
+        imdbId == null ? query : null,
+        season,
+        isFilm,
+      );
+      if (movie == null) return [];
       final movieId = movie['movieId'] ?? movie['id'];
 
       final Map<String, dynamic> subParams = {
@@ -873,14 +1007,21 @@ class SubSourceProvider extends SubtitleProvider {
       // season held two of E05's six.
       final subs = <dynamic>[];
       for (var page = 1; page <= _maxPages; page++) {
-        final subsResponse = await _dio.get<Map<String, dynamic>>(
-          "$baseUrlV1/subtitles",
-          queryParameters: {...subParams, 'page': page},
-          cancelToken: cancelToken,
-          options: Options(
-            headers: {...SubtitleProvider.commonHeaders, 'X-API-Key': _apiKey!},
-          ),
-        );
+        final Response<Map<String, dynamic>> subsResponse;
+        try {
+          subsResponse = await _dio.get<Map<String, dynamic>>(
+            "$baseUrlV1/subtitles",
+            queryParameters: {...subParams, 'page': page},
+            cancelToken: cancelToken,
+            options: Options(
+              headers: {...commonHeaders, 'X-API-Key': _apiKey!},
+            ),
+          );
+        } on DioException catch (e) {
+          // The pages before are of use without this one.
+          if (page == 1 || e.type == DioExceptionType.cancel) rethrow;
+          break;
+        }
         final data = subsResponse.data?['data'];
         subs.addAll(
           (data is Map && data['results'] != null)
@@ -893,31 +1034,33 @@ class SubSourceProvider extends SubtitleProvider {
       }
 
       final results = <OnlineSubtitle>[];
+      final packs = <OnlineSubtitle>[];
       for (final s in subs.whereType<Map<dynamic, dynamic>>()) {
         // A subtitle lists every release it fits, and the episode may be
         // named in any of them. The V1 subtitles endpoint takes movieId +
         // language only, so both the season and the episode have to be
-        // applied here (the keyless path gets its season server-side and only
-        // needs the episode).
+        // applied here.
         final raw = s['releaseInfo'] ?? s['release_name'] ?? s['file_name'];
         final names = [
-          if (raw is Iterable)
-            ...raw.map((n) => '$n'.trim())
-          else if (raw != null)
-            '$raw'.trim(),
+          for (final n in raw is Iterable ? raw : [raw])
+            if (_nameOf([n], '') case final named when named.isNotEmpty) named,
         ];
-        final subName = (names.isEmpty ? [query] : names)
-            .where((n) => _matchesSeasonEpisode(n, season, episode))
-            .firstOrNull;
-        if (subName == null) continue;
+        final fit = _fit(
+          names.isEmpty ? [query] : names,
+          isOfSeason:
+              season != null && int.tryParse('${movie['season']}') == season,
+          season: season,
+          episode: episode,
+        );
+        if (fit == null) continue;
         final subId = s['subtitleId'] ?? s['id'];
         // Labelled with the language asked for, as without a key.
         final subLang = language ?? _parseString(s['language'], "Unknown");
 
-        results.add(
+        (fit.isPack ? packs : results).add(
           OnlineSubtitle(
             id: subId.toString(),
-            name: subName,
+            name: fit.name,
             language: subLang,
             source: name,
             downloadUrl: "$baseUrlV1/subtitles/$subId/download",
@@ -930,28 +1073,27 @@ class SubSourceProvider extends SubtitleProvider {
       if (kDebugMode) {
         debugPrint(
           "[SubSource V1] Found ${results.length} results"
-          "${episode != null && episode > 0 ? ' for E$episode' : ''}.",
+          "${episode != null && episode > 0 ? ' for E$episode' : ''}"
+          " and ${packs.length} season packs.",
         );
       }
-      return results;
+      return [...results, ...packs];
     } catch (e) {
-      if (e is! DioException || e.type != DioExceptionType.cancel) {
-        if (kDebugMode) print("[SubSource V1] Search error: $e");
-      }
-      return [];
+      return _endOf(e, name, refusal: _keyRefusal);
     }
   }
 
   /// The keyless path, as subsource.net's own pages ask: a search by the tt
   /// id - or the title - names the film or show, and a show's season is a
-  /// list of its own (`the-show/season-2`), so only the episode is matched
-  /// here, by release name. Results are labelled with [language], the code
-  /// they were asked in, as the other providers' are.
+  /// list of its own (`the-show/season-2`), so a release name need only say the
+  /// episode. Results are labelled with [language], the code they were asked in,
+  /// as the other providers' are.
   Future<List<OnlineSubtitle>> _searchKeyless({
     required String query,
     String? imdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {
@@ -985,7 +1127,12 @@ class SubSourceProvider extends SubtitleProvider {
           found.isEmpty) {
         return [];
       }
-      final list = _keylessList(found, imdbId == null ? query : null, season);
+      final list = _keylessList(
+        found,
+        imdbId == null ? query : null,
+        season,
+        isFilm,
+      );
       if (list == null) return [];
 
       final code = language ?? "en";
@@ -1001,31 +1148,41 @@ class SubSourceProvider extends SubtitleProvider {
       final subs = listResponse.data?['subtitles'];
       if (subs is! List) return [];
 
-      final results = <OnlineSubtitle>[
-        for (final s in subs.whereType<Map<dynamic, dynamic>>())
-          if (s['link'] is String &&
-              _matchesEpisode(_parseString(s['release_info'], ''), episode))
-            OnlineSubtitle(
-              id: '${s['id']}',
-              name: _parseString(s['release_info'], query),
-              language: code,
-              source: name,
-              downloadUrl: "", // The token comes from getDownloadUrl.
-              isHearingImpaired:
-                  s['hearing_impaired'] == 1 || s['hearing_impaired'] == true,
-              metadata: {'id': s['id'], 'link': s['link'], 'mode': 'keyless'},
-            ),
-      ];
+      final results = <OnlineSubtitle>[];
+      final packs = <OnlineSubtitle>[];
+      for (final s in subs.whereType<Map<dynamic, dynamic>>()) {
+        if (s['link'] is! String) continue;
+        final fit = _fit(
+          [_parseString(s['release_info'], '')],
+          isOfSeason: true,
+          season: season,
+          episode: episode,
+        );
+        if (fit == null) continue;
+        (fit.isPack ? packs : results).add(
+          OnlineSubtitle(
+            id: '${s['id']}',
+            name: _nameOf([s['release_info']], query),
+            language: code,
+            source: name,
+            downloadUrl: "", // The token comes from getDownloadUrl.
+            isHearingImpaired:
+                s['hearing_impaired'] == 1 || s['hearing_impaired'] == true,
+            metadata: {'id': s['id'], 'link': s['link'], 'mode': 'keyless'},
+          ),
+        );
+      }
 
       if (kDebugMode) {
-        print("[SubSource Keyless] Found ${results.length} results.");
+        print(
+          "[SubSource Keyless] Found ${results.length} results"
+          " and ${packs.length} season packs.",
+        );
       }
-      return results;
+      return [...results, ...packs];
     } catch (e) {
-      if (e is! DioException || e.type != DioExceptionType.cancel) {
-        if (kDebugMode) print("[SubSource Keyless] Search error: $e");
-      }
-      return [];
+      // There is no key that it could say no to.
+      return _endOf(e, name, refusal: (_) => null);
     }
   }
 
@@ -1033,15 +1190,16 @@ class SubSourceProvider extends SubtitleProvider {
   /// own (`the-film-1999`), or a show's season (`the-show/season-2`) when the
   /// site lists that season - none when it doesn't. A title search takes the
   /// entry named [title] over the first one: the site ranks "Escape The
-  /// Matrix" above "The Matrix" for "the matrix".
-  static String? _keylessList(List<dynamic> found, String? title, int? season) {
-    final entries = found.whereType<Map<dynamic, dynamic>>().toList();
-    if (entries.isEmpty) return null;
-    final wanted = title?.trim().toLowerCase();
-    final entry = entries.firstWhere(
-      (e) => wanted != null && '${e['title']}'.trim().toLowerCase() == wanted,
-      orElse: () => entries.first,
-    );
+  /// Matrix" above "The Matrix" for "the matrix". Of a film and a show with one
+  /// name it takes the one that [isFilm] says is meant.
+  static String? _keylessList(
+    List<dynamic> found,
+    String? title,
+    int? season,
+    bool? isFilm,
+  ) {
+    final entry = _meant(found, title, isFilm).firstOrNull;
+    if (entry == null) return null;
     final slug = '${entry['link'] ?? ''}'
         .split('/')
         .where((part) => part.isNotEmpty)
@@ -1063,7 +1221,8 @@ class SubSourceProvider extends SubtitleProvider {
   /// The names subsource.net files [code]'s subtitles under, as its own
   /// language table gives them: every Chinese it has for Chinese (on popular
   /// films mostly chinese_bg_code, Simplified, and big_5_code, Traditional),
-  /// and both of Filipino's.
+  /// both of Filipino's, and Brazil's Portuguese beside Portugal's (2026-12-26:
+  /// The Matrix has four in each).
   List<String> _siteLanguages(String code) => switch (code.toLowerCase()) {
     'zh' => const [
       'chinese',
@@ -1075,6 +1234,7 @@ class SubSourceProvider extends SubtitleProvider {
       'chinese_cantonese',
     ],
     'fil' => const ['filipino', 'tagalog'],
+    'pt' => const ['portuguese', 'brazilian_portuguese'],
     _ => [_getLanguageFull(code)],
   };
 
@@ -1102,10 +1262,17 @@ class SubSourceProvider extends SubtitleProvider {
         return "$baseUrlSite/subtitle/download/$token";
       }
     } catch (e) {
-      if (kDebugMode) print("[SubSource Keyless] Download failed: $e");
+      if (kDebugMode) {
+        print("[SubSource Keyless] Download failed: ${e.runtimeType}");
+      }
     }
     return null;
   }
+
+  /// Without a key there is none to say no to.
+  @override
+  ServiceRefusal? fileRefusal(int status) =>
+      (_apiKey?.isNotEmpty ?? false) ? _keyRefusal(status) : null;
 
   /// The browser the keyless path presents itself as.
   static const String _browserAgent =
@@ -1135,7 +1302,7 @@ class SubSourceProvider extends SubtitleProvider {
     }
     // V1 mode needs the API key
     return {
-      ...SubtitleProvider.commonHeaders,
+      ...commonHeaders,
       if (_apiKey != null && _apiKey!.isNotEmpty) 'X-API-Key': _apiKey!,
     };
   }
@@ -1197,35 +1364,16 @@ class SubSourceProvider extends SubtitleProvider {
   /// Verifies if the API key is valid (for v1) or if the endpoint is reachable (for keyless).
   Future<bool> verifyKey() async {
     if (_apiKey != null && _apiKey!.isNotEmpty) {
-      if (kDebugMode) {
-        final maskedKey = _apiKey!.length > 5
-            ? "${_apiKey!.substring(0, 5)}..."
-            : "None";
-        print("[SubSource V1] Verifying User Key: $maskedKey");
-      }
       try {
         final response = await _dio.get<Map<String, dynamic>>(
           "$baseUrlV1/movies/search",
           queryParameters: {'searchType': 'text', 'q': 'Inception'},
-          options: Options(
-            headers: {...SubtitleProvider.commonHeaders, 'X-API-Key': _apiKey},
-          ),
+          options: Options(headers: {...commonHeaders, 'X-API-Key': _apiKey}),
         );
-        if (kDebugMode && response.statusCode != 200) {
-          debugPrint(
-            "[SubSource V1] Verification Failed: ${response.statusCode} - ${response.data}",
-          );
-        }
         return response.statusCode == 200;
       } catch (e) {
         if (kDebugMode) {
-          if (e is DioException) {
-            print(
-              "[SubSource V1] Verification Error: ${e.response?.statusCode} - ${e.response?.data}",
-            );
-          } else {
-            print("[SubSource V1] Verification Exception: $e");
-          }
+          print("[SubSource V1] Key check failed: ${e.runtimeType}");
         }
         return false;
       }

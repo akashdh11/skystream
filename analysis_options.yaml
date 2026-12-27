@@ -22,8 +22,21 @@ include: package:flutter_lints/flutter.yaml
 # Pinned exactly, not floated: the analysis server resolves this in its own
 # plugin workspace, outside pubspec.lock, so a caret here means a future 3.x
 # release can silently change which rules run with no commit in this repo.
+#
+# `unsupported_provider_value` is off because it crashes the analysis. It
+# reports with an argument (unsupported_provider_value.dart:84) that its message
+# has no placeholder for, and the plugin workspace now resolves analyzer 14.7.0,
+# which rejects the extra argument: the analysis of a provider that returns a
+# ChangeNotifier (v2's notification service was one, until plan 2I deleted it)
+# then dies with "Message lintcode.unsupported_provider_value requires 0
+# arguments", and `dart analyze` exits non-zero even with no issue.
+# The rule's only output here was that crash. Turn it back on when riverpod_lint
+# fixes the arguments, or when the plugin is upgraded (1E Ruling 39).
 plugins:
-  riverpod_lint: 3.1.9
+  riverpod_lint:
+    version: 3.1.9
+    diagnostics:
+      unsupported_provider_value: false
 
 analyzer:
   language:
@@ -33,7 +46,20 @@ analyzer:
   exclude:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
-    - "packages/**"
+    # The five kept packages stay out, and so do the three player engines, which
+    # resolve on their own. The workspace members are analysed from here, each
+    # under its own analysis_options.yaml.
+    - "packages/flutter_torrent_server/**"
+    - "packages/cs3_engine/**"
+    - "packages/flutter_js_ng/**"
+    - "packages/challenge_browser/**"
+    - "packages/device_levels/**"
+    - "packages/sky_player_android/**"
+    - "packages/sky_player_darwin/**"
+    - "packages/sky_player_mpv/**"
+    # Build output: the app's, and each member's. A source folder named build,
+    # such as lib/build/, is analysed.
+    - "packages/*/build/**"
     - build/**
     - android/**
     - ios/**

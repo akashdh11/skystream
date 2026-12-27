@@ -1,0 +1,20 @@
+# tool/compat/pins.yaml: spec §11's compatibility set, pinned (plan 2K, Ruling
+# 2K-5). No address: tool/compat/fetch.dart builds each one. Review a
+# change from `fetch.dart pin` before committing it.
+cloudstream:
+  repository: recloudstream/extensions
+  listing: {ref: builds, path: plugins.json}
+  builds: fcb6101ce646951f5055a6aff67ee2e9f3e1fd54   # provenance only: force-pushed
+  master: cf16b3b45cda911a36ddca69f9acbe4763c6a4b1
+  plugins:
+    - {internalName: DailymotionProvider, version: 4, fileSize: 11472, sha256: 9036525a64e8b3c8fe04f94e9fe89a744c13d69af684ed0d2ad2a7eb0f332cd9}
+    - {internalName: InternetArchiveProvider, version: 1, fileSize: 28037, sha256: 54f3de560bebeff2e4a10d1163f6146313c59061d21c3a230125611f01b531eb}
+    - {internalName: InvidiousProvider, version: 9, fileSize: 13695, sha256: a0a2ff7e8484f69118598d347458774935733399ba0f76ef0d4921886a7db4a9}
+    - {internalName: TwitchProvider, version: 2, fileSize: 15239, sha256: a7cc95f77bbd00a311d122201c63babe70b63fb398641fa28bf2b2c77346150a}
+    - {internalName: YoutubeProvider, version: 1, fileSize: 13152, sha256: a246eb1584cec9e69ba8c50136b9e8dc11a2fc0ab225710c31ad66c2ec4f4efe}
+nuvio:
+  repository: yoruix/nuvio-providers
+  commit: cb4bf144217d597dc9ac0c50a8c476366a6749c8
+  path: providers/_template.js
+  size: 638
+  blob: 16369ee2bbd7965b7e90f1343964f6f0a0aa630d

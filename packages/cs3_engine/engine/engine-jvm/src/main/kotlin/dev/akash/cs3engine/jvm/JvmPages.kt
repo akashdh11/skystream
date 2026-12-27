@@ -288,7 +288,12 @@ class JvmPages(
         if (pages[view] !== page) return
         val url = event.path("url").asText("").ifEmpty { view.url.orEmpty() }
         for (cookie in event.path("cookies")) {
-            WebCookies.setFor(cookie.path("domain").asText("").ifEmpty { Uri.parse(url).host.orEmpty() }, cookie.path("name").asText(), cookie.path("value").asText())
+            WebCookies.setFor(
+                cookie.path("domain").asText("").ifEmpty { Uri.parse(url).host.orEmpty() },
+                cookie.path("name").asText(),
+                cookie.path("value").asText(),
+                cookie.path("secure").asBoolean(),
+            )
         }
         val client = view.webViewClient
         val chrome = view.webChromeClient
@@ -389,7 +394,7 @@ class JvmPages(
         try {
             page.view.webViewClient.shouldInterceptRequest(page.view, request)
         } catch (e: Exception) {
-            HostHooks.log("shouldInterceptRequest failed for ${request.url}: $e")
+            HostHooks.log("shouldInterceptRequest failed for a request to ${HostHooks.siteOf(request.url.toString())} (${e.javaClass.simpleName})")
         }
     }
 
@@ -471,7 +476,7 @@ class JvmPages(
 /**
  * [url]'s file, and what follows its path (`?query#fragment`), when it's a `file:` address, or null. It reads:
  * - Android's forms: `file:///a/b`, `file:/a/b` and `file://localhost/a/b`, escaped or with a raw space;
- * - the JVM's on Windows, which Ayu's launchers make as `"file://" + absolutePath`: `file://C:\a\b`.
+ * - the JVM's on Windows, which Aro's launchers make as `"file://" + absolutePath`: `file://C:\a\b`.
  */
 internal fun fileOf(url: String): Pair<File, String>? {
     if (!url.regionMatches(0, "file:", 0, 5, ignoreCase = true)) return null

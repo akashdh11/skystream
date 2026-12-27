@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_curl: make room at a server that takes one connection
+
+Written for SkyStream, 2026-12-29, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, on top of mpv-silence.patch and
+mpv-waiting.patch.
+
+A request that falls silent is asked for once more beside it, on a connection of
+its own. But many servers take one connection at a time, or few, and refuse that
+one, since they still count the first. That was taken for an answer: the first is
+all there is, and it got all of its time, until curl gave it up. The film stood for
+fifteen seconds and more, each time.
+
+Now such a refusal ends the silent request, and the rest is asked for at once: a
+429, 503 or 509, or a connection that is refused or closed without an answer. The
+server may count the old one for another moment. Then it is asked again after the
+pauses that there are for a busy one. If the first has got something meanwhile, it
+stays.
+
+A request without its first byte is more often slow than lost, so there only the
+second refusal counts, after twice the time. So it is with a refusal by another host
+than the one that sends the file, and with a 403, by which a server may also say that
+the link has run out for all but the first. Until the file has come over two requests
+the link may be good for one, and a 403 says nothing. Nor does a server that wants to
+be left alone for more than five seconds. While a file is being opened nothing ends
+for that, since there a refusal of the next request would be the end. And no request
+makes room twice before something has come again, so nobody is asked in a loop.
+
+Its test: test/engine/real_quiet_server_test.dart, on a real mpv.
+---
+ stream/stream_curl.c | 77 +++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 66 insertions(+), 11 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 02a7409..93270c8 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -277,6 +277,8 @@ struct priv {
+     int num_doubts;            // how often that was done since the last byte
+     int64_t last_doubt;        // time of the last one
+     bool only_this;            // it was answered, but not with what is missing
++    bool made_room;            // this one was ended for the next since the last byte
++    int num_came;              // requests that got some of the file
+     int64_t last_news;         // when this request began or last got something
+     int64_t piece_at;          // when it last got a piece of the file, or 0
+     bool was_full;             // it had to wait for room since it began
+@@ -500,6 +502,7 @@ static void run_cmd(void *arg)
+         c->p->retry_count = 0;
+         c->p->num_tries = 0;
+         c->p->num_doubts = 0;
++        c->p->made_room = false;
+         c->p->num_refused = 0;
+         c->p->refused_since = 0;
+         c->p->told = c->p->is_single = false;
+@@ -955,8 +958,9 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+         p->ctx->slowest = MPMAX(p->ctx->slowest, now - p->last_try);
+     }
+     p->last_news = now;
++    p->num_came += !p->came;
+     p->came = true;
+-    p->only_this = false;
++    p->only_this = p->made_room = false;
+     p->num_doubts = 0;
+ 
+     mp_mutex_lock(&p->mtx);
+@@ -1531,25 +1535,77 @@ static void ask_once_more(struct priv *p, const char *why)
+ // A request that ends with less than this has hardly helped.
+ #define LITTLE (256 << 10)
+ 
++// So often one that is silent is asked for beside it.
++#define MOST_DOUBTS 2
++
++// Many servers take one connection at a time, or few. They still count this one,
++// though nothing comes over it, and refuse what is asked for beside it. After how
++// many such answers does this one have to end for the next? 0 if the answer has
++// another reason, as that of a server that wants to be left alone for long.
++//
++// Before its first byte a request is more often slow than lost. A link may have run
++// out for all but the connection that is there, and another host may speak only of
++// itself. Those have the time of a second look.
++static int refused_for_this(struct priv *p, CURLcode code)
++{
++    if (retry_after(p->check) > MP_TIME_S_TO_NS(5))
++        return 0;
++    long resp = 0, err = 0;
++    const char *url = NULL;
++    curl_easy_getinfo(p->check, CURLINFO_RESPONSE_CODE, &resp);
++    curl_easy_getinfo(p->check, CURLINFO_OS_ERRNO, &err);
++    curl_easy_getinfo(p->check, CURLINFO_EFFECTIVE_URL, &url);
++    int looks = p->came && !bstrcasecmp(url_host(url), current_host(p)) ? 1 : MOST_DOUBTS;
++    if (resp >= 300 && resp < 400)
++        resp = 0; // only sent on, and there was no answer
++    switch (resp) {
++    case 0:
++#ifdef _WIN32
++        err = err == WSAECONNREFUSED;
++#else
++        err = err == ECONNREFUSED;
++#endif
++        return is_cut_error(code) || (code == CURLE_COULDNT_CONNECT && err) ? looks : 0;
++    case 403:
++        // Until something has come twice, the link may be good for one request.
++        return p->num_came > 1 ? MOST_DOUBTS : 0;
++    case 429:
++    case 503:
++    case 509:
++        return looks;
++    default:
++        return 0;
++    }
++}
++
+ // What was asked for beside this request is through. If that got what is missing,
+ // and this one still nothing, then nobody works on this one.
+-static void on_doubt(struct priv *p, bool came, long resp, int64_t from)
++//
++// Where it was refused for this one, this one ends for the next: once, until
++// something comes again, and only where the next is asked for until it comes. The
++// server may refuse that too, as it can count this one for another moment.
++static void on_doubt(struct priv *p, bool came, int refused, long resp, int64_t from)
+ {
+     if (!p->active || p->last_news >= p->last_doubt)
+         return;
+     uint64_t missing = p->request_start + p->request_received;
+-    if (missing ? resp != 206 || from != missing : !is_http_success(resp)) {
+-        p->only_this = resp != 0;
+-        return;
++    bool ends = refused && p->num_doubts >= refused && !p->made_room && is_patient(p);
++    if (!ends) {
++        if (missing ? resp != 206 || from != missing : !is_http_success(resp)) {
++            p->only_this = resp != 0;
++            return;
++        }
++        if (!came)
++            return;
+     }
+-    if (!came)
+-        return;
++    p->made_room |= ends;
+     if (p->came && p->request_received < LITTLE && is_patient(p)) {
+         // It may be so each time, and whoever plays the file has to know then.
+         lose(p);
+         return;
+     }
+-    ask_once_more(p, "A new request was answered first");
++    ask_once_more(p, ends ? "The server takes no other request beside this one"
++                          : "A new request was answered first");
+ }
+ 
+ // This segment got no time for long. Has the last one that came got some?
+@@ -1590,6 +1646,7 @@ static void on_checked(struct priv *p, CURLcode code)
+     bool doubts = p->doubts;
+     int64_t part = p->asks_part;
+     int64_t after = retry_after(p->check);
++    int refused = doubts ? refused_for_this(p, code) : 0;
+     end_check(p);
+     if (part) {
+         if (resp == 206 && from == part) {
+@@ -1602,7 +1659,7 @@ static void on_checked(struct priv *p, CURLcode code)
+     }
+     if (doubts) {
+         // drop_callback() ends the transfer at the first byte.
+-        on_doubt(p, code == CURLE_WRITE_ERROR, resp, from);
++        on_doubt(p, code == CURLE_WRITE_ERROR, refused, resp, from);
+         return;
+     }
+     if (atomic_load_explicit(&p->aborted, memory_order_relaxed)) {
+@@ -1771,8 +1828,6 @@ static void for_each_transfer(struct curl_ctx *ctx, void (*fn)(struct priv *p))
+ // its server is lost, if it had begun to answer. For everything else there is
+ // watch_silence(): where the server gives nothing but this one answer, and for no
+ // answer at all. What is needed to open the file may take its time.
+-#define MOST_DOUBTS 2
+-
+ static void look_at_silence(struct priv *p)
+ {
+     int64_t step = MP_TIME_S_TO_NS(p->opts->silence_timeout) / 3;

@@ -4,8 +4,63 @@
 #                         English (440 Hz) and Japanese (880 Hz) audio; the MKV adds English and Spanish SRT.
 #   hls/master.m3u8     : 1080/720/480 ladder, 6 s segments, separate audio renditions, WebVTT subtitles.
 #   big4k.mp4           : 3 min, 2160p24, 25 Mbit/s: the "4K-class" file for the buffer rule.
+#   dash/manifest.mpd   : the HLS ladder's video and English audio as on-demand DASH, 6 s segments (Representations
+#                         0-2 are 1080/720/480, 3 the audio); copied, not encoded again. `mkmedia.sh MEDIA_DIR dash`
+#                         makes only this, from an HLS ladder already made.
+#   uhd/master.m3u8     : a minute of big4k.mp4 and of the ladder's 1080p, copied. `mkmedia.sh MEDIA_DIR uhd` makes only
+#                         this, from media already made.
+#   inside/master.m3u8  : three minutes of the ladder with its English sound inside each height, copied, and no rendition of
+#                         its own. `mkmedia.sh MEDIA_DIR inside` makes only this, from an HLS ladder already made.
 set -euo pipefail
 M="$1"; D=600; HERE="$(cd "$(dirname "$0")" && pwd)"
+dash() {
+  rm -rf "$M/dash" && mkdir -p "$M/dash"
+  (cd "$M" && ffmpeg -hide_banner -loglevel error -y -i hls/v1080/index.m3u8 -i hls/v720/index.m3u8 \
+    -i hls/v480/index.m3u8 -i hls/aud_eng/index.m3u8 -map 0:v -map 1:v -map 2:v -map 3:a -c copy \
+    -tag:v avc1 -tag:a mp4a -aspect:v 16:9 -f dash -seg_duration 6 -use_template 1 -use_timeline 0 -adaptation_sets "id=0,streams=v id=1,streams=a" \
+    dash/manifest.mpd)
+}
+uhd() {
+  rm -rf "$M/uhd" && mkdir -p "$M/uhd/2160" "$M/uhd/1080"
+  (cd "$M" && ffmpeg -hide_banner -loglevel error -y -t 60 -i big4k.mp4 -t 60 -i hls/v1080/index.m3u8 \
+    -map 0:v -map 0:a -c copy -f hls -hls_time 6 -hls_playlist_type vod \
+      -hls_segment_filename uhd/2160/seg%03d.ts uhd/2160/index.m3u8 \
+    -map 1:v -map 0:a -c copy -f hls -hls_time 6 -hls_playlist_type vod \
+      -hls_segment_filename uhd/1080/seg%03d.ts uhd/1080/index.m3u8)
+  cat > "$M/uhd/master.m3u8" <<'M3U'
+#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=32000000,AVERAGE-BANDWIDTH=26000000,RESOLUTION=3840x2160,CODECS="avc1.640033,mp4a.40.2"
+2160/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6400000,AVERAGE-BANDWIDTH=5300000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+1080/index.m3u8
+M3U
+}
+inside() {
+  rm -rf "$M/inside"
+  local h
+  for h in 1080 720 480; do
+    mkdir -p "$M/inside/$h"
+    (cd "$M" && ffmpeg -hide_banner -loglevel error -y -t 180 -i "hls/v$h/index.m3u8" -t 180 -i hls/aud_eng/index.m3u8 \
+      -map 0:v -map 1:a -c copy -f hls -hls_time 6 -hls_playlist_type vod \
+      -hls_segment_filename "inside/$h/seg%03d.ts" "inside/$h/index.m3u8")
+  done
+  cat > "$M/inside/master.m3u8" <<'M3U'
+#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-STREAM-INF:BANDWIDTH=6400000,AVERAGE-BANDWIDTH=5300000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+1080/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3600000,AVERAGE-BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+720/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1700000,AVERAGE-BANDWIDTH=1350000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2"
+480/index.m3u8
+M3U
+}
+if [ "${2:-}" = dash ]; then dash; echo done; exit 0; fi
+if [ "${2:-}" = uhd ]; then uhd; echo done; exit 0; fi
+if [ "${2:-}" = inside ]; then inside; echo done; exit 0; fi
 # ffmpeg's HLS muxer writes into these, and doesn't make them.
 mkdir -p "$M/hls/v1080" "$M/hls/v720" "$M/hls/v480" && cd "$M"
 ENC=h264_videotoolbox
@@ -55,4 +110,7 @@ M3U
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=3840x2160:rate=24:duration=180" -f lavfi -i "$A1" \
   -vf "noise=alls=10:allf=t" -c:v $ENC -b:v 25M -maxrate 30M -bufsize 50M -g 240 -profile:v high \
   -c:a aac -b:a 128k -ac 2 -t 180 -movflags +faststart big4k.mp4
+dash
+uhd
+inside
 echo done

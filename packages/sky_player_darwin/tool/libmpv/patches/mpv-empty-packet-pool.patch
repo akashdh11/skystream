@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] player: empty the packet pool when nothing plays
+
+Taken over from mpv 0.42.0 for SkyStream, 2026-12-23, and under the LGPL,
+version 2.1 or later, like the file it changes.
+
+The packets that the cache lets go of went into a pool, with their data, and
+came out one by one as the next film needed new ones. So what a film had loaded
+stayed in memory behind its end: with a cache of 384 MB as much as that.
+---
+ player/playloop.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/player/playloop.c b/player/playloop.c
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -34,6 +34,7 @@
+ #include "common/playlist.h"
+ #include "common/stats.h"
+ #include "demux/demux.h"
++#include "demux/packet_pool.h"
+ #include "filters/f_decoder_wrapper.h"
+ #include "filters/filter_internal.h"
+ #include "input/input.h"
+@@ -1357,6 +1358,7 @@ void idle_loop(struct MPContext *mpctx)
+             handle_force_window(mpctx, true);
+             mp_wakeup_core(mpctx);
+             mp_notify(mpctx, MPV_EVENT_IDLE, NULL);
++            demux_packet_pool_clear(demux_packet_pool_get(mpctx->global));
+             need_reinit = false;
+         }
+         mp_idle(mpctx);

@@ -1,17 +1,17 @@
 package web
 
 import (
+	"errors"
 	"net"
 	"net/http"
-	"os"
 	"sort"
+	"time"
 
 	"github.com/gin-contrib/location"
 	"github.com/gin-gonic/gin"
 
-	"server/settings"
-
 	"server/log"
+	"server/safego"
 	"server/torr"
 	"server/version"
 	"server/web/api"
@@ -38,7 +38,12 @@ var (
 
 // @externalDocs.description	OpenAPI
 // @externalDocs.url			https://swagger.io/resources/open-api/
-func Start() {
+//
+// Start serves the API on l, which the caller bound on LoopbackHost: a bare
+// ":port" listens on every interface, and put the user's torrent library on
+// the cafe, hotel or office Wi-Fi for anyone who scanned the subnet. The
+// engine's start failing is returned, never the end of the process.
+func Start(l net.Listener) error {
 	log.TLogln("Start TorrServer " + version.Version + " torrent " + version.GetTorrentVersion())
 	ips := getLocalIps()
 	if len(ips) > 0 {
@@ -46,29 +51,59 @@ func Start() {
 	}
 	err := BTS.Connect()
 	if err != nil {
-		log.TLogln("BTS.Connect() error!", err) // waitChan <- err
-		os.Exit(1)                              // return
+		log.TLogln("BTS.Connect() error!", err)
+		return err
 	}
 
 	gin.SetMode(gin.ReleaseMode)
 
 	httpServer = &http.Server{
-		Addr:    listenAddr(),
+		Addr:    l.Addr().String(),
 		Handler: newRouter(),
 	}
-
-	go func() {
-		log.TLogln("Start http server at", httpServer.Addr)
-		httpServer.ListenAndServe()
-		//waitChan <- route.Run(" :" + settings.Port)
-	}()
+	srv := httpServer
+	safego.Go("web: serve", func() { serve(srv, l) })
+	return nil
 }
 
-// listenAddr is loopback only. A bare ":port" listens on every interface,
-// which put the user's torrent library on the cafe/hotel/office Wi-Fi for
-// anyone who scanned the subnet.
-func listenAddr() string {
-	return net.JoinHostPort(LoopbackHost, settings.Port)
+// relistenTries is how many times in a row the server listens again after
+// serving failed; relistenGap is the wait before each.
+const relistenTries = 3
+
+var relistenGap = time.Second
+
+// serve runs srv on l until Stop. When serving fails while the server should
+// still run (iOS takes a suspended app's listening socket back), it listens
+// again on the same address, up to relistenTries times in a row, relistenGap
+// apart; a listener that then serves a while starts the count again.
+func serve(srv *http.Server, l net.Listener) {
+	addr := l.Addr().String()
+	log.TLogln("Start http server at", addr)
+	err := srv.Serve(l)
+	for failures := 0; !errors.Is(err, http.ErrServerClosed) && failures < relistenTries; {
+		log.TLogln("http server stopped:", err, "- listening again on", addr)
+		time.Sleep(relistenGap)
+		next, lerr := net.Listen("tcp", addr)
+		if lerr != nil {
+			err = lerr
+			failures++
+			continue
+		}
+		began := time.Now()
+		err = srv.Serve(next)
+		if time.Since(began) < 10*relistenGap {
+			failures++
+		} else {
+			failures = 0
+		}
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	select {
+	case waitChan <- err:
+	default:
+	}
 }
 
 // newRouter builds the HTTP API. Split out of Start so the guards and the
@@ -99,12 +134,13 @@ func Wait() error {
 	return <-waitChan
 }
 
+// Stop ends the API and the engine behind it, and returns when both have ended.
 func Stop() {
 	if httpServer != nil {
 		httpServer.Close()
+		httpServer = nil
 	}
-	BTS.Disconnect()
-	//waitChan <- nil
+	BTS.Stop()
 }
 
 // echo godoc

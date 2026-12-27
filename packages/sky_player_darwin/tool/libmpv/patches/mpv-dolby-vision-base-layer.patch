@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] vo_avfoundation: show Dolby Vision's base layer in its own colour
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+A frame of Dolby Vision that is decoded in software goes to the display without
+its RPU, unless it is of profile 5. It then is its base layer, but it was tagged
+with the colour that the RPU makes of it: PQ, and no matrix. The base layer of
+profile 8.4 is HLG, so its picture had the wrong brightness. It is tagged now
+with what its stream says.
+---
+ video/out/vo_avfoundation.m | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
+--- a/video/out/vo_avfoundation.m
++++ b/video/out/vo_avfoundation.m
+@@ -3169,7 +3169,14 @@ static CVPixelBufferRef upload_software_frame(struct vo *vo, struct mp_image *mp
+     }
+ 
+     CVPixelBufferUnlockBaseAddress(pixbuf, 0);
+-    tag_pixel_buffer_color_metadata(pixbuf, &mpi->params);
++    // The params of a Dolby Vision frame have the colour its RPU makes of it:
++    // PQ, and a matrix that Core Video has no name for. Only profile 5 is shown
++    // with its RPU. The others are shown as their base layer and need that
++    // one's colour: 8.4's is HLG, which has the wrong brightness as PQ.
++    struct mp_image_params color = mpi->params;
++    if (!dovi_rpu && color.transfer_orig != PL_COLOR_TRC_UNKNOWN)
++        mp_image_params_restore_dovi_mapping(&color);
++    tag_pixel_buffer_color_metadata(pixbuf, &color);
+     if (dovi_rpu)
+         attach_dolby_vision_rpu(vo, pixbuf, dovi_rpu);
+ 

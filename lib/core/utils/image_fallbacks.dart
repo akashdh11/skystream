@@ -1,10 +1,9 @@
-import '../config/tmdb_config.dart';
+import 'package:sky_core/sky_core.dart';
 
 /// Utility for normalizing image URLs.
 ///
 /// All methods return `null` when the image is missing — callers should use
-/// their local [ThumbnailErrorPlaceholder] / [ShimmerPlaceholder] widgets
-/// instead of fetching a network placeholder.
+/// their local placeholder widget instead of fetching a network placeholder.
 class AppImageFallbacks {
   // ---------------------------------------------------------------------------
   // Provider / plugin image URLs

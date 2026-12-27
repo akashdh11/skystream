@@ -1,0 +1,163 @@
+# The perf run: every perf suite on an Android emulator, judged by
+# tool/perf/compare.dart. It is started by hand.
+#
+# Its numbers are regression signals, not budget measurements. The emulator
+# renders in software on an x86_64 build, so the spec §7 budgets are judged on
+# real devices, by the procedure in tool/perf/README.md. For the same reason
+# nothing here gates a merge, and there is no pull_request trigger.
+#
+# The job uploads build/perf as the perf-results artifact, kept 30 days. Once a
+# green run's results are recorded as tool/perf/baselines/emulator-api30.json
+# (tool/perf/README.md, "Baselines"), every run is also compared with it, and a
+# budgeted metric worse than its tolerance allows fails the run.
+
+name: Perf
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time on a branch. A new run waits for the one in progress
+# rather than cancelling it, so a run is never half measured.
+concurrency: perf-${{ github.ref }}
+
+env:
+  # The version ci.yml pins. Frame timings move with the engine, so a floating
+  # SDK would move the numbers under the baseline.
+  FLUTTER_VERSION: 3.50.4
+
+jobs:
+  # TorrServer's artifacts for this commit (go-artifacts.yml), as every app
+  # build has them: the artifacts are not committed, and no app is built
+  # without its TorrServer (plan 2A).
+  go:
+    name: Go
+    uses: ./.github/workflows/go-artifacts.yml
+
+  android-emulator:
+    name: Perf on an Android emulator
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Set Up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      # tool/codegen.dart runs gen-l10n, then build_runner for the app and every
+      # workspace member.
+      - name: Install Flutter Dependencies
+        run: |
+          flutter pub get
+          dart run tool/codegen.dart
+
+      # TorrServer as go-artifacts.yml built it for this commit: the Android
+      # library, and none of the six desktop binaries, which a shipped APK
+      # never carries (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-android
+          key: ${{ needs.go.outputs.key }}
+          expect: android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar
+
+      # KVM, or the emulator falls back to software emulation and times out.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # run_android.sh builds the app itself, a profile build of the preview
+      # flavor for each suite, and leaves the results in build/perf. It runs
+      # every suite, then three start-up traces, the cold start, the memory
+      # tour and search60, whose mix is offline here since the run never
+      # fetches, and fails the step when any of them failed.
+      #
+      # The step has a timeout of its own. Before the driver connects, a drive
+      # waits for the VM service without a limit, so an app that crashes at
+      # start would hang until the job's timeout, and a cancelled job skips the
+      # compare and the upload. A step that times out fails, and they still run.
+      #
+      # 180 minutes: the run before search60, the cold start's launches
+      # included, is taken as 16.0 min on the phone emulator
+      # (SkyStream_SignIn_Phone, pixel_6's 1080 x 2400 at 420) on an M1 Pro with
+      # Gradle warm: the 13.8 of the longer of plan 3T's two runs there
+      # (2026-12-10; Ruling 3T-68), and plan 3F's explore_dpad_hold_test and
+      # explore_idle_test, measured on 2026-12-22 on a quicker Mac and scaled by
+      # the other steps (Ruling 3F-27). search60 counts 3.1 min, as its first
+      # measured run took (Ruling 2K-54): that emulator is the mid class, where
+      # search60 stops at its class check, and this job's, at 2048 MB, is expected
+      # to be the low class, where it runs; the first run's session line will
+      # say. A cold
+      # runner, whose x86_64 emulator renders in software, is taken to be up to
+      # six times slower: about 115 min, 120 with the emulator's boot, and 180 is
+      # 1.5 times that. A search60 drive that hangs is stopped by search60.sh's
+      # own deadline, 40 min, so even then the step ends within about 141 min,
+      # with its summary. It leaves 30 of the job's 210 minutes for the set-up,
+      # the compare and the upload.
+      #
+      # A suite added to the run is measured the same way, and the limits rise
+      # to fit, with the new measure in this comment. Plan 6A's
+      # settings_dpad_hold_test and plan 4's sources_dpad_hold_test and
+      # title_page_test joined it last and aren't in the figure above: the
+      # first run says how long they take there.
+      - name: Run the Perf Suites
+        id: suites
+        timeout-minutes: 180
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          # A pinned hardware profile, so the display and its pixel ratio are
+          # the same every night.
+          profile: pixel_6
+          ram-size: 2048M
+          # With animations off, Flutter turns on Reduce Motion, and the suites
+          # would measure its fades. Each kit suite checks that they are on.
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tool/perf/run_android.sh emulator-5554
+
+      # --require names every metric the run must produce, so that one that is
+      # missing (a suite that stopped before it reported, a renamed metric, a
+      # hold that drew no frames) is a finding, not "not measured". Three that
+      # the tour can leave out are reported when it has them, and not
+      # required: its two swap peaks, left out when a dump has no swap total,
+      # and its pressure kills; so is search60's Java heap, which no budget
+      # judges. The list is tool/perf/require/android.txt, one metric per
+      # line, which the README's Judging reads too, so a metric is added in
+      # one place.
+      # The step runs after a failed suite too, so that the others are still
+      # judged, but only when the suites' step ran: after a failed checkout or
+      # codegen there is nothing to judge, and a "results folder does not
+      # exist" would be a second, misleading failure.
+      - name: Compare
+        if: ${{ !cancelled() && steps.suites.outcome != 'skipped' }}
+        run: |
+          args=(--results build/perf --class emulator --require "$(paste -sd, tool/perf/require/android.txt)")
+          baseline=tool/perf/baselines/emulator-api30.json
+          if [ -f "$baseline" ]; then args+=(--baseline "$baseline"); fi
+          dart run tool/perf/compare.dart "${args[@]}"
+
+      - name: Upload Results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-results
+          path: build/perf
+          retention-days: 30

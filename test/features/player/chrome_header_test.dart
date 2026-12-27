@@ -1,24 +1,25 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart'
-    show PlayerTopBar;
+import 'package:sky_core/sky_core.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_title_band.dart';
 
+import 'support/engine_driver.dart';
 import 'vlc_screen_harness.dart';
 
 /// What the top bar says it is playing.
 ///
-/// Two facts, and which line each belongs on. The title is the whole of what
-/// was chosen - the film, or the series *and* the episode inside it - because
-/// a viewer scanning the bar is checking they are in the right place, and a
-/// series title alone does not answer that on episode nine. The subtitle is
-/// the source the picture is coming from, which is otherwise visible only by
-/// opening the panel and is the first thing anyone asks when a stream is
-/// misbehaving.
+/// The whole of what was chosen - the film, or the series *and* the episode
+/// inside it - because a viewer scanning the bar is checking they are in the
+/// right place, and a series title alone does not answer that on episode nine.
+/// The film or the series has the first line, and the episode the one below it.
+/// The source is named in the panel of the sources.
 ///
-/// The bar gives the title one line and ellipsises it, so the order inside it
-/// is load-bearing: series, then numbering, then the episode's own name. A
-/// phone loses the end of that, which is the part it can afford to lose.
-void main() {
+/// Each line ends in an ellipsis where it has no room, so the order inside the
+/// second is load-bearing: the numbering, then the episode's own name.
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
@@ -38,19 +39,27 @@ void main() {
     episode: number,
   );
 
-  PlayerTopBar bar(WidgetTester tester) =>
-      tester.widget<PlayerTopBar>(find.byType(PlayerTopBar));
+  /// The lines of the title as they are drawn, and nothing over them.
+  String title(WidgetTester tester) => [
+    for (final line in tester.widgetList<Text>(
+      find.descendant(
+        of: find.descendant(
+          of: find.byKey(PlayerKeys.topBar),
+          matching: find.byType(PlayerTitleBand),
+        ),
+        matching: find.byType(Text),
+      ),
+    ))
+      line.data!,
+  ].join('\n');
 
-  testWidgets('a film is its own title, and nothing is invented under it', (
+  testWidgets('a film is its own title, and nothing is invented over it', (
     tester,
   ) async {
     await pumpPlayer(tester);
     await sendFirstFrame(tester);
 
-    expect(bar(tester).title, 'Channel One');
-    // Nothing is playing from a named provider here, so there is no second
-    // line rather than an empty one.
-    expect(bar(tester).subtitle, anyOf(isNull, isNot('')));
+    expect(title(tester), 'Channel One');
 
     await sendEvent(tester, snapshot(state: 'paused'));
   }, variant: texturePlatform);
@@ -76,7 +85,7 @@ void main() {
     );
     await sendFirstFrame(tester);
 
-    expect(bar(tester).title, 'A Film');
+    expect(title(tester), 'A Film');
 
     await sendEvent(tester, snapshot(state: 'paused'));
   }, variant: texturePlatform);
@@ -95,8 +104,8 @@ void main() {
     await sendFirstFrame(tester);
 
     expect(
-      bar(tester).title,
-      "Legend of Exorcism · S1 E2 · Hongjun Encounters Jinglong in Chang'an",
+      title(tester),
+      "Legend of Exorcism\nS1 E2 · Hongjun Encounters Jinglong in Chang'an",
       reason: 'series, then numbering, then the episode name, in that order',
     );
 
@@ -115,7 +124,7 @@ void main() {
     );
     await sendFirstFrame(tester);
 
-    expect(bar(tester).title, 'Legend of Exorcism · Pilot');
+    expect(title(tester), 'Legend of Exorcism\nPilot');
 
     await sendEvent(tester, snapshot(state: 'paused'));
   }, variant: texturePlatform);
@@ -132,54 +141,7 @@ void main() {
     );
     await sendFirstFrame(tester);
 
-    expect(bar(tester).title, 'Legend of Exorcism · S2 E7');
-
-    await sendEvent(tester, snapshot(state: 'paused'));
-  }, variant: texturePlatform);
-
-  testWidgets('the subtitle names the source that is playing', (tester) async {
-    await pumpPlayer(
-      tester,
-      preloadedStreams: const <StreamResult>[
-        StreamResult(
-          url: 'https://a.test/one',
-          source: 'HubCloud [1080p]',
-          providerName: 'Torrentio',
-        ),
-      ],
-      videoUrl: 'https://a.test/one',
-    );
-    await sendFirstFrame(tester);
-
-    expect(
-      bar(tester).subtitle,
-      'Torrentio',
-      reason: 'the provider, which is what the panel calls it too',
-    );
-
-    await sendEvent(tester, snapshot(state: 'paused'));
-  }, variant: texturePlatform);
-
-  testWidgets('a source naming no provider falls back to its own label', (
-    tester,
-  ) async {
-    // `Unknown` is StreamResult's placeholder, not a provider: shown, it would
-    // put the word Unknown under every title on every JS plugin's stream.
-    await pumpPlayer(
-      tester,
-      preloadedStreams: const <StreamResult>[
-        StreamResult(
-          url: 'https://a.test/one',
-          source: 'HubCloud [1080p] 2.1 GB',
-          providerName: 'Unknown',
-        ),
-      ],
-      videoUrl: 'https://a.test/one',
-    );
-    await sendFirstFrame(tester);
-
-    expect(bar(tester).subtitle, isNot(contains('Unknown')));
-    expect(bar(tester).subtitle, contains('HubCloud'));
+    expect(title(tester), 'Legend of Exorcism\nS2 E7');
 
     await sendEvent(tester, snapshot(state: 'paused'));
   }, variant: texturePlatform);

@@ -13,8 +13,9 @@ import java.util.concurrent.atomic.AtomicLong
  * The app's browser, reached over the engine protocol, and, for extension screens on the JVM, the pages
  * their web views show (`page`, `navigate`, `closePage`, `eval`), whose events come back through the
  * `webPage` method ([pageEvent]). Each operation goes out as a `webRequest` event, whose `op` is `solve`,
- * `fetch` or `resolve`, and the app answers with the `webReply` method. A resolve's page also reports its requests (`webCaptured`) and its script's results
- * (`webScript`), which the engine matches with the extension's own patterns. The asking thread (an
+ * `fetch` or `resolve`, and the app answers with the `webReply` method. A resolve's page also reports that it is there
+ * (`webStarted`), its requests (`webCaptured`) and its script's results (`webScript`), which the engine matches with the
+ * extension's own patterns. The asking thread (an
  * extension's) waits; the engine's own threads never do. The calling engine call's clock stands
  * still meanwhile.
  */
@@ -23,6 +24,13 @@ object RemoteWebViewHost : WebViewHost {
     @Volatile
     internal var answerTimeoutMs = 90_000L
 
+    /**
+     * How long a page to resolve may stand in line for one of the app's few hidden ones. Its own time begins as it opens
+     * (from Streamlah, GPL-3.0, commit 24f3f89), so the last of several extensions at once has as long as the first.
+     */
+    @Volatile
+    internal var lineMs = 60_000L
+
     private val ids = AtomicLong()
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
     private val resolves = ConcurrentHashMap<Long, Resolve>()
@@ -30,17 +38,20 @@ object RemoteWebViewHost : WebViewHost {
     private val mapper = ObjectMapper()
 
     private class Resolve(val onRequest: (String, String?) -> Boolean, val onScript: (String) -> Unit) {
+        val opened = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<Unit>()
     }
 
-    override fun solveCloudflare(url: String, failed: WebClearance?): WebClearance? {
+    override fun solveCloudflare(url: String, failed: WebClearance?, isPage: Boolean): WebClearance? {
         val asked = mutableMapOf<String, Any?>("op" to "solve", "url" to url)
         failed?.let { asked["failed"] = it.cookies }
+        if (!isPage) asked["isPage"] = false
         val answer = ask(asked) ?: return null
         val agent = answer.path("userAgent").asText("")
         val cookies = textMap(answer.path("cookies"))
         if (agent.isEmpty() || cookies.isEmpty()) return null
-        return WebClearance(cookies, agent, earned = answer.path("earned").asBoolean(true))
+        val secure = answer.path("secure").mapNotNullTo(mutableSetOf(), JsonNode::textValue)
+        return WebClearance(cookies, agent, earned = answer.path("earned").asBoolean(true), secure = secure)
     }
 
     override fun fetchInPage(request: PageRequest): PageResponse? {
@@ -76,20 +87,30 @@ object RemoteWebViewHost : WebViewHost {
         BrokerClock.shared.pause()
         try {
             send(rid, mapOf("op" to "resolve", "url" to url, "headers" to headers, "script" to script, "timeoutMs" to timeoutMs))
-            withTimeoutOrNull(timeoutMs) { resolve.ended.await() }
+            if (withTimeoutOrNull(lineMs) { resolve.opened.await() } != null) {
+                withTimeoutOrNull(timeoutMs) { resolve.ended.await() }
+            }
         } finally {
             resolves.remove(rid)
             BrokerClock.shared.resume()
         }
     }
 
+    /** The page of resolve [rid] is there, and its time begins. False when nobody waits for it any more: the app closes it. */
+    fun started(rid: Long): Boolean {
+        val resolve = resolves[rid] ?: return false
+        resolve.opened.complete(Unit)
+        return true
+    }
+
     /** A request the page of resolve [rid] made. True when the resolve is done, or has ended: the app closes the page. */
     fun captured(rid: Long, url: String, method: String?): Boolean {
         val resolve = resolves[rid] ?: return true
+        resolve.opened.complete(Unit)
         val done = try {
             resolve.onRequest(url, method)
         } catch (e: Exception) {
-            HostHooks.log("Resolve: the extension failed on $url (${e.javaClass.simpleName})")
+            HostHooks.log("Resolve: the extension failed on a request to ${HostHooks.siteOf(url)} (${e.javaClass.simpleName})")
             false
         }
         if (done) resolve.ended.complete(Unit)
@@ -184,7 +205,10 @@ object RemoteWebViewHost : WebViewHost {
     fun reply(rid: Long, answer: JsonNode) {
         evals.remove(rid)?.let { onResult -> onResult(answer.path("result").asText("null")) }
         pending.remove(rid)?.complete(answer)
-        resolves[rid]?.ended?.complete(Unit)
+        resolves[rid]?.let {
+            it.ended.complete(Unit)
+            it.opened.complete(Unit)
+        }
     }
 
     /** Sends [fields] as a `webRequest` and waits for the app's answer: null when none came in time. */
@@ -197,7 +221,7 @@ object RemoteWebViewHost : WebViewHost {
             send(rid, fields)
             answer.get(answerTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: Exception) {
-            HostHooks.log("${fields["op"]} for ${fields["url"]}: no answer from the app (${e.javaClass.simpleName})")
+            HostHooks.log("${fields["op"]} for ${HostHooks.siteOf(fields["url"].toString())}: no answer from the app (${e.javaClass.simpleName})")
             null
         } finally {
             pending.remove(rid)

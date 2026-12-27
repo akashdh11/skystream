@@ -23,7 +23,7 @@ public final class StubEnv {
         return System.getProperty("cs3.packageName", "dev.akash.cs3engine");
     }
 
-    /** The app's name, as Android's manifest label gives it: extensions show it (FshareProvider). */
+    /** The app's name, as Android's manifest label gives it: extensions show it (FpondProvider). */
     public static String appLabel() {
         return System.getProperty("cs3.appLabel", "SkyStream");
     }

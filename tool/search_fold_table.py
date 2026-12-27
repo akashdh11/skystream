@@ -1,9 +1,9 @@
-"""Generates lib/features/search/domain/search_fold_table.dart, the Unicode
+"""Generates lib/common/search/search_fold_table.dart, the Unicode
 data search folds titles and queries with (search_fold.dart).
 
 Run from the repository root:
 
-    python3 -I tool/search_fold_table.py > lib/features/search/domain/search_fold_table.dart
+    python3 -I tool/search_fold_table.py > lib/common/search/search_fold_table.dart
 
 It reads Python's unicodedata, and Unihan's kSimplifiedVariant lines from
 tool/unihan_simplified_variants.txt for the Traditional Chinese characters
@@ -21,7 +21,7 @@ import re
 import sys
 import unicodedata as ud
 
-OUTPUT = 'lib/features/search/domain/search_fold_table.dart'
+OUTPUT = 'lib/common/search/search_fold_table.dart'
 UNIHAN = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       'unihan_simplified_variants.txt')
 

@@ -1,0 +1,13 @@
+{
+ "what": "all three cancelled with v2's own calls",
+ "tasks": {
+  "994867675": "cancelled while paused",
+  "386823782": "cancelled while waiting"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/386823782": "{\"url\":\"http://10.0.2.2:18481/slow/sample-second.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925852942,\"taskId\":\"386823782\",\"filename\":\"Sample Second.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Second\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/w\",\"displayName\":\"Sample Second.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":5,\"progress\":-2.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "files/backgroundDownloaderTaskRecords/994867675": "{\"url\":\"http://10.0.2.2:18481/slow/sample-paused.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925845794,\"taskId\":\"994867675\",\"filename\":\"Sample Paused.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Paused\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/p\",\"displayName\":\"Sample Paused.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":5,\"progress\":-2.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{&quot;994867675&quot;:{&quot;taskId&quot;:&quot;994867675&quot;,&quot;url&quot;:&quot;http://10.0.2.2:18481/slow/sample-paused.mkv&quot;,&quot;filename&quot;:&quot;Sample Paused.mkv&quot;,&quot;headers&quot;:{&quot;Referer&quot;:&quot;https://films.example/&quot;},&quot;directory&quot;:&quot;storage/emulated/0/Download/Skystream/Sample Paused&quot;,&quot;baseDirectory&quot;:4,&quot;group&quot;:&quot;default&quot;,&quot;updates&quot;:3,&quot;retries&quot;:3,&quot;retriesRemaining&quot;:3,&quot;allowPause&quot;:true,&quot;metaData&quot;:&quot;https://films.example/watch/p&quot;,&quot;displayName&quot;:&quot;Sample Paused.mkv&quot;,&quot;creationTime&quot;:1797925845794,&quot;taskType&quot;:&quot;DownloadTask&quot;}}</string>\n</map>\n"
+ },
+ "disk": {}
+}

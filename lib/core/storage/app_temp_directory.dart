@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -22,18 +21,6 @@ Future<Directory> appTempDirectory() async {
   await dir.create(recursive: true);
   return dir;
 }
-
-/// The folders SkyStream's cache is made of: its temporary files, and on the
-/// desktops the image cache, which keeps its files in the shared temporary
-/// directory under its own name. On Android and iOS the image cache is inside
-/// [appTempDirectory] already.
-Future<List<Directory>> appCacheDirectories() async => [
-  await appTempDirectory(),
-  if (_tempIsShared)
-    Directory(
-      p.join((await getTemporaryDirectory()).path, DefaultCacheManager.key),
-    ),
-];
 
 /// Overrides, for tests, whether the platform's temporary directory is shared
 /// with other programs.

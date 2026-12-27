@@ -1,12 +1,12 @@
 #!/bin/sh
 # SkyStream's AppImage entry point.
 #
-# SkyStream takes GTK 3, WebKitGTK 4.1, libsecret and VLC from the system, as
-# the .deb and the tarball do, and needs a system at least as new as the one
-# it was built on. When either fails the binary can't start, and the loader
-# says so only on a terminal, which a launch from the desktop never shows. So
-# this says what is wrong first: on stderr, and in a dialog where the desktop
-# has a dialog tool.
+# SkyStream takes GTK 3, WebKitGTK 4.1, libsecret and what its player needs
+# from the system, as the .deb and the tarball do, and needs a system at least as
+# new as the one it was built on. When either fails the binary can't start, or no
+# film can, and the loader says so only on a terminal, which a launch from the
+# desktop never shows. So this says what is wrong first: on stderr, and in a
+# dialog where the desktop has a dialog tool.
 #
 # Nothing is exported. The binary finds its own libraries through its RUNPATH,
 # and anything set here would pass to every program SkyStream starts, the
@@ -14,12 +14,14 @@
 
 here="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
 bin="$here/opt/skystream/skystream"
+player="$here/opt/skystream/lib/libmpv.so.2"
 
 if command -v ldd >/dev/null 2>&1; then
   # The loader's own account: libraries it can't find, and symbol versions the
   # system's libraries are too old for. The plugins' libraries are the
-  # binary's own NEEDED entries, so one ldd covers them all.
-  trace="$(ldd "$bin" 2>&1)"
+  # binary's own NEEDED entries, so one ldd covers them all, but for the
+  # player's: that one is loaded with the first film.
+  trace="$(ldd "$bin" 2>&1; ldd "$player" 2>&1)"
   missing="$(printf '%s\n' "$trace" | awk '/=> not found/ { print $1 }')"
   too_old="$(printf '%s\n' "$trace" | grep -o "version \`[^']*' not found" | sort -u)"
   message=""
@@ -28,15 +30,27 @@ if command -v ldd >/dev/null 2>&1; then
     # One "what|Debian and Ubuntu packages" line per missing piece.
     report="$(for lib in $missing; do
       case "$lib" in
-        libvlc.so.* | libvlccore.so.*)
-          echo 'VLC|libvlc5 vlc-plugin-base' ;;
-        libwebkit2gtk-4.1.so.* | libjavascriptcoregtk-4.1.so.* | libsoup-3.0.so.*)
+        (libwebkit2gtk-4.1.so.* | libjavascriptcoregtk-4.1.so.* | libsoup-3.0.so.*)
           echo 'WebKitGTK 4.1|libwebkit2gtk-4.1-0' ;;
-        libsecret-1.so.*)
+        (libsecret-1.so.*)
           echo 'libsecret|libsecret-1-0' ;;
-        libgtk-3.so.* | libgdk-3.so.*)
+        (libgtk-3.so.* | libgdk-3.so.*)
           echo 'GTK 3|libgtk-3-0' ;;
-        *)
+        (libasound.so.*)
+          # No package for the command below: apt refuses all of it over a name
+          # that a system doesn't have, and this one's changed.
+          echo 'ALSA (libasound2, or libasound2t64 on newer systems)|' ;;
+        (libpulse.so.*)
+          echo 'PulseAudio (its client library)|libpulse0' ;;
+        (libva.so.* | libva-*.so.*)
+          echo 'VA-API|libva2 libva-drm2 libva-wayland2 libva-x11-2' ;;
+        (libEGL.so.*)
+          echo 'EGL|libegl1' ;;
+        (libXpresent.so.*)
+          echo 'libXpresent|libxpresent1' ;;
+        (libXss.so.*)
+          echo 'libXss|libxss1' ;;
+        (*)
           echo "$lib|" ;;
       esac
     done | sort -u)"

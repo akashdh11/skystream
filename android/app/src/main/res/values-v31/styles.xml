@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and later, when the OS's Dark Mode setting is off. The system splash screen there takes its
+         background from windowSplashScreenBackground, or from windowBackground only when that is a single colour.
+         Ours is a layer-list, so without the black below a phone in light mode shows a white splash. A style in a
+         qualified folder replaces the base one instead of adding to it, so this is values/styles.xml's LaunchTheme,
+         parent and window background included, with the splash background added. -->
+    <style name="LaunchTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+    </style>
+</resources>

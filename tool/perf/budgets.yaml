@@ -1,0 +1,201 @@
+# The performance budgets, from spec §7 (docs/superpowers/redesign/revamp-design.md, "Performance and
+# stability budgets"). They are first targets: after the first measurement on a real device they are
+# re-baselined in docs/superpowers/redesign/perf-log.md. A line that changes carries a one-line comment with
+# its reason and the perf-log entry's date, so git keeps the reason.
+#
+# metrics:    <metric>: {max: {<class>: <limit>}}. A class is tv_low, phone_low, desktop, ios, or all (every
+#             class), and a class's own limit beats all; any other name is an error, as is a limit that is
+#             not a finite number. A value at its limit passes and one above it fails.
+#             TV-low is the floor: a metric that names only tv_low is reported, not judged, on the others. A
+#             metric no suite produces yet reads "not measured" and passes, unless the run names it with
+#             `compare.dart --require`.
+# tolerances: how much worse than a recorded baseline (`compare.dart --baseline`) a metric may read before it
+#             regresses: above base * (1 + relative) and above base + absolute. The tolerance comes from the end
+#             of the metric's name: _ms is time_ms, _mb is memory_mb, _ratio is ratio, anything else is count.
+metrics:
+  # Cold start to shell visible (spec §7's first row): a person's launch of the installed app to its first frame on
+  # screen, as Android's Fully drawn, the median of five launches from a force-stop after a speed-profile compile
+  # (run_android.sh, cold_start.perf.json). It is measured on the preview profile build, which is not debuggable, so
+  # the compile applies as on an installed release build (android/app/build.gradle.kts, 1J-7 Ruling C3). MainActivity
+  # reports it on every Android version the app supports, and only Android has it.
+  cold_start.fully_drawn_ms: {max: {tv_low: 2500, phone_low: 1500}}
+  # Engine entry to the first rasterized frame after a same-build reinstall (start_up_info.json), since flutter run
+  # installs the APK before every run: hot files, uncompiled code, not comparable with the cold start. On the desktop
+  # it is the start-up's only measure, and the only one judged by it. Android reports it, and a baseline compares it.
+  # 2026-11-06 (perf-log, 1J-9): desktop only. On Android it read above the true cold start, 1000.6 against 725 ms.
+  startup.engine_first_frame_ms: {max: {desktop: 1000}}
+  # Home showing cached content, from start. Measured from Phase 3.
+  startup.home_cached_ms: {max: {tv_low: 3500}}
+  # Idle screen: frames the framework asked for in 5 s while nothing changes. Phase 3 allows the hero's transitions,
+  # which its suites leave out of the count.
+  idle_kit.requests_5s: {max: {all: 0}}
+  idle_shell.requests_5s: {max: {all: 0}}
+  # Holding the D-pad on a rail: 90th-percentile build and raster, and no frame over 50 ms.
+  rail_hold.build_p90_ms: {max: {tv_low: 8}}
+  rail_hold.raster_p90_ms: {max: {tv_low: 12}}
+  rail_hold.build_worst_ms: {max: {tv_low: 50}}
+  rail_hold.raster_worst_ms: {max: {tv_low: 50}}
+  # Key press to visible focus.
+  key_to_focus.max_ms: {max: {tv_low: 50}}
+  # UI isolate: no task over 16 ms after the first frame, except a page's first build (50 ms).
+  ui.after_start_max_gap_ms: {max: {tv_low: 16}}
+  ui.tab_switch_max_gap_ms: {max: {tv_low: 50}}
+  # The return to Search: its list built from the sections it kept, at a tab switch's limit.
+  # 2026-12-22 (perf-log, 3I): set here; 3G and 3F read 7.4 to 11.8 ms.
+  ui.search_return_max_gap_ms: {max: {tv_low: 50}}
+  # Memory (PSS) after every tab, 5 title pages and a search, and never killed by the low-memory killer.
+  memory.tour_pss_peak_mb: {max: {tv_low: 220}}
+  memory.lmk_kills: {max: {all: 0}}
+  memory.process_lost: {max: {all: 0}}
+  # Search with 60 extensions installed: peak, and what a second identical search adds. Measured from Phase 2.
+  memory.search60_pss_peak_mb: {max: {tv_low: 280}}
+  memory.search60_repeat_growth_mb: {max: {tv_low: 10}}
+  # Image decode: the largest decoded-to-drawn size ratio; 1.05 is the drawn size plus 5 %.
+  decode.max_over_drawn_ratio: {max: {all: 1.05}}
+  # The kit's hero-and-rails screen (plan 3C, Ruling 3C-25), its hero rotating over a rail: no frame asked for outside
+  # its slide changes, each from its start to its settled, and one change per 5 s at most; and every backdrop and poster
+  # decoded at its drawn size plus 5 %.
+  idle_kit_hero.requests_5s: {max: {all: 0}}
+  idle_kit_hero.transitions_per_5s: {max: {all: 1}}
+  decode_hero_rails.max_over_drawn_ratio: {max: {all: 1.05}}
+  # The low class's image cache cap (plan 3B, Ruling 3B-23), held on the kit's hero-and-rails screen at three slides by
+  # a walk along its rail and back that spans a slide change: no poster decoded again on the way back, and no change
+  # in the walk whose backdrop the cache let go. D7's floors, so TV-low's alone.
+  cache_cap.poster_redecodes: {max: {tv_low: 0}}
+  cache_cap.backdrop_misses: {max: {tv_low: 0}}
+  # Home on the real app, over a provider's rails (plan 3E, Ruling 3E-18): holding the D-pad along a rail and down
+  # through the rows, held to the rail's lines, and key press to visible focus; no frame asked for outside the hero's
+  # slide changes, whether it rotates or is paused on its art; and one change per 5 s at most, each from its start to
+  # its fade's end within the fade's 400 ms and one frame at 50 Hz (Ruling 3E-21).
+  home_hold.build_p90_ms: {max: {tv_low: 8}}
+  home_hold.raster_p90_ms: {max: {tv_low: 12}}
+  home_hold.build_worst_ms: {max: {tv_low: 50}}
+  home_hold.raster_worst_ms: {max: {tv_low: 50}}
+  home_key_to_focus.max_ms: {max: {tv_low: 50}}
+  idle_home.requests_5s: {max: {all: 0}}
+  idle_home_paused.requests_5s: {max: {all: 0}}
+  hero.transitions_per_5s: {max: {all: 1}}
+  hero.transition_max_ms: {max: {all: 420}}
+  # Search on the real app, over SearchSteps' set (plan 3T, Ruling 3T-17): holding the D-pad along a section and down
+  # through the sections, at Home's lines: 90th-percentile build and raster, the raster recorded for the stick (Ruling
+  # 2K-63), and no frame over 50 ms.
+  search_hold.build_p90_ms: {max: {tv_low: 8}}
+  search_hold.raster_p90_ms: {max: {tv_low: 12}}
+  search_hold.build_worst_ms: {max: {tv_low: 50}}
+  search_hold.raster_worst_ms: {max: {tv_low: 50}}
+  # A TV's alone, on U3's letter grid: a single press to visible focus, and an OK to the frame whose field shows the
+  # change. A recent the suite plants first holds each text its OKs make (Ruling 3T-53), so the first OK's frame starts
+  # the edit's panel over the held results, and the fifth Backspace's frame ends it: search_type judges both. A phone
+  # makes neither, so it reads them "not measured", and tool/perf/require/tv.txt names them.
+  search_key_to_focus.max_ms: {max: {tv_low: 50}}
+  search_type.max_ms: {max: {tv_low: 50}}
+  # Explore on the real app, over ExploreSteps' stand-ins in TMDB mode (plan 3F, Rulings 3F-24 and 3F-25): its page is
+  # Home's shape, so it is held to Home's lines, holding the D-pad along row 1 and down through the rows, and a single
+  # press to visible focus, on TV-low; and, on every class, no frame asked for outside the hero's slide changes,
+  # whether it rotates or is paused on its art, and one change per 5 s at most, each within Home's 420 ms.
+  explore_hold.build_p90_ms: {max: {tv_low: 8}}
+  explore_hold.raster_p90_ms: {max: {tv_low: 12}}
+  explore_hold.build_worst_ms: {max: {tv_low: 50}}
+  explore_hold.raster_worst_ms: {max: {tv_low: 50}}
+  explore_key_to_focus.max_ms: {max: {tv_low: 50}}
+  idle_explore.requests_5s: {max: {all: 0}}
+  idle_explore_paused.requests_5s: {max: {all: 0}}
+  explore_hero.transitions_per_5s: {max: {all: 1}}
+  explore_hero.transition_max_ms: {max: {all: 420}}
+  # Library on the real app (plan 5A, R15 and task 5A-11). Over a usual library, 500 episodes of 40 shows, 60 bookmarks
+  # and 300 history titles: no frame asked for on any of its tabs, and holding the D-pad through 100 of its rows with
+  # every show open, and a single press to visible focus, at Home's lines; and three rows that load, told of twice a
+  # second, which build no more than a held D-pad may. Over a big one, 2,000 downloads and 3,000
+  # bookmarks: the longest the UI isolate is held until a tab's first row is there, a page's first build (50 ms), and
+  # after it (16 ms). And v2's import with 1,000 downloads: the most it holds the UI isolate, one frame.
+  idle_library.requests_5s: {max: {all: 0}}
+  library_progress.build_p90_ms: {max: {tv_low: 8}}
+  library_hold.build_p90_ms: {max: {tv_low: 8}}
+  library_hold.raster_p90_ms: {max: {tv_low: 12}}
+  library_hold.build_worst_ms: {max: {tv_low: 50}}
+  library_hold.raster_worst_ms: {max: {tv_low: 50}}
+  library_key_to_focus.max_ms: {max: {tv_low: 50}}
+  library_open.max_gap_ms: {max: {tv_low: 50}}
+  library_after_open.max_gap_ms: {max: {tv_low: 16}}
+  library_import.ui_max_gap_ms: {max: {tv_low: 16}}
+  # Settings on the real app, with a page of 40 rows added after its own (plan 6A, §9): the tab's first build, a page's;
+  # holding Down through the list and down that page, at Home's lines; a single press to visible focus; the page that is
+  # built beside the list as the focus rests on a section, while the person may press on, so it keeps to the isolate's
+  # 16 ms and not to a first build's 50; and no frame asked for at rest. A phone has one pane and no page beside a list:
+  # it reads settings_preview "not measured", and tool/perf/require/tv.txt names it.
+  # 2026-12-24 (perf-log/6a.md): the TV emulator's raster is recorded for the stick, as Search's is (Ruling 2K-63):
+  # one and the same app read 2.7 ms there on one day and 20.4 on the next.
+  settings_page.first_build_ms: {max: {tv_low: 50}}
+  settings_hold.build_p90_ms: {max: {tv_low: 8}}
+  settings_hold.raster_p90_ms: {max: {tv_low: 12}}
+  settings_hold.build_worst_ms: {max: {tv_low: 50}}
+  settings_hold.raster_worst_ms: {max: {tv_low: 50}}
+  settings_key_to_focus.max_ms: {max: {tv_low: 50}}
+  settings_preview.build_worst_ms: {max: {tv_low: 16}}
+  idle_settings.requests_5s: {max: {all: 0}}
+  # An extension hub on a TV with 40 repositories and 1,200 extensions (plan 6C, §9): the page's first build beside
+  # Settings' list; the longest the UI isolate is held as the lists come, by a check and by a search that is typed; Down
+  # held through 200 of the 1,200 results and a single press to visible focus, at Home's lines; and no frame asked for at
+  # rest. Elsewhere the suite is skipped, so tool/perf/require/tv.txt names them.
+  extension_hub_page.first_build_ms: {max: {tv_low: 50}}
+  extension_hub_work.fill_max_gap_ms: {max: {tv_low: 16}}
+  extension_hub_work.check_max_gap_ms: {max: {tv_low: 16}}
+  extension_hub_work.filter_max_gap_ms: {max: {tv_low: 16}}
+  extension_hub_hold.build_p90_ms: {max: {tv_low: 8}}
+  extension_hub_hold.raster_p90_ms: {max: {tv_low: 12}}
+  extension_hub_hold.build_worst_ms: {max: {tv_low: 50}}
+  extension_hub_hold.raster_worst_ms: {max: {tv_low: 50}}
+  extension_hub_key_to_focus.max_ms: {max: {tv_low: 50}}
+  idle_extension_hub.requests_5s: {max: {all: 0}}
+  # A film on an engine of the port (plan NP-08, Task 9): nothing of the app is drawn over it while its controls are
+  # hidden, whether it plays or is paused, and with the bars up one frame a second, for the clock and the seek bar, and
+  # one for a second that has begun when the 30 s do. require/android.txt names them, and no desktop's list yet.
+  player_idle.hidden_requests_30s: {max: {all: 0}}
+  player_idle.paused_requests_30s: {max: {all: 0}}
+  player_idle.bars_requests_30s: {max: {all: 31}}
+  # A title's links (plan 4A), the list alone over a stand-in for a film, as the sources panel's cards (sources_*) and
+  # as the rows of the player's tab (source_rows_*): holding Down through 60 of them, a single press to visible focus,
+  # links that arrive in tens, or their checks, while the picture moves 24 times a second, and no frame asked for at
+  # rest. Home's lines, since a film may play under both; and the isolate's 16 ms for the frames that build what landed.
+  sources_hold.build_p90_ms: {max: {tv_low: 8}}
+  sources_hold.raster_p90_ms: {max: {tv_low: 12}}
+  sources_hold.build_worst_ms: {max: {tv_low: 50}}
+  sources_hold.raster_worst_ms: {max: {tv_low: 50}}
+  sources_key_to_focus.max_ms: {max: {tv_low: 50}}
+  sources_arriving.build_p90_ms: {max: {tv_low: 8}}
+  sources_arriving.raster_p90_ms: {max: {tv_low: 12}}
+  sources_arriving.build_worst_ms: {max: {tv_low: 50}}
+  sources_arriving.raster_worst_ms: {max: {tv_low: 50}}
+  sources_landing.build_worst_ms: {max: {tv_low: 16}}
+  idle_sources.requests_5s: {max: {all: 0}}
+  source_rows_hold.build_p90_ms: {max: {tv_low: 8}}
+  source_rows_hold.raster_p90_ms: {max: {tv_low: 12}}
+  source_rows_hold.build_worst_ms: {max: {tv_low: 50}}
+  source_rows_hold.raster_worst_ms: {max: {tv_low: 50}}
+  source_rows_checking.build_p90_ms: {max: {tv_low: 8}}
+  source_rows_checking.raster_p90_ms: {max: {tv_low: 12}}
+  source_rows_checking.build_worst_ms: {max: {tv_low: 50}}
+  source_rows_checking.raster_worst_ms: {max: {tv_low: 50}}
+  source_rows_landing.build_worst_ms: {max: {tv_low: 16}}
+  idle_source_rows.requests_5s: {max: {all: 0}}
+  # A title's page on the real app, a series of 1,200 episodes (plan 4B, §6): the longest gap as it opens, a page's first
+  # build, without and with a place in each of its episodes; then the isolate's 16 ms, as its details land and as Back
+  # comes to it from a page over it; Down and Up held through its episodes and a single press to visible focus, at
+  # Home's lines; and no frame asked for at rest. A phone has no first focus to press from: it reads title_hold and
+  # title_key_to_focus "not measured", and tool/perf/require/tv.txt names them.
+  title_page.open_max_gap_ms: {max: {tv_low: 50}}
+  title_page.places_max_gap_ms: {max: {tv_low: 50}}
+  title_page.details_max_gap_ms: {max: {tv_low: 16}}
+  title_page.return_max_gap_ms: {max: {tv_low: 16}}
+  title_hold.build_p90_ms: {max: {tv_low: 8}}
+  title_hold.raster_p90_ms: {max: {tv_low: 12}}
+  title_hold.build_worst_ms: {max: {tv_low: 50}}
+  title_hold.raster_worst_ms: {max: {tv_low: 50}}
+  title_key_to_focus.max_ms: {max: {tv_low: 50}}
+  idle_title.requests_5s: {max: {all: 0}}
+tolerances:
+  # The QoE suite's rule (tool/qoe/report.py): worse by more than 10 % and by more than N.
+  time_ms: {relative: 0.10, absolute: 2}
+  memory_mb: {relative: 0.10, absolute: 5}
+  ratio: {absolute: 0.02}
+  count: {absolute: 0}

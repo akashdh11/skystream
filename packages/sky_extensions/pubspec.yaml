@@ -1,0 +1,52 @@
+name: sky_extensions
+description: "Extension scheduler, JS runtime pool, the CloudStream bridge, Nuvio, Stremio, catalogs and update passes."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_core: ^0.1.0
+  sky_net: ^0.1.0
+  sky_data: ^0.1.0
+  meta: ^1.19.0
+  clock: ^1.1.3
+  # The in-repo QuickJS bridge. It is not a workspace member, so it comes by
+  # path, as it does for the app.
+  flutter_js_ng:
+    path: ../flutter_js_ng
+  # The CloudStream engine's client, and the bot-check browser. Neither is a
+  # workspace member, so they come by path, as they do for the app.
+  cs3_engine:
+    path: ../cs3_engine
+  challenge_browser:
+    path: ../challenge_browser
+  html_unescape: ^2.0.0
+  # The JS worker's own bridge channels: DOM parsing, AES and PBKDF2, hashes.
+  # Pinned exactly: the Nuvio DOM imports package:html's tokenizer and tree
+  # builder from its src (nuvio_parse.dart), which the parse tests' fuzz holds
+  # to this release, so an upgrade must fail loudly, not lean on the fuzz.
+  html: 0.15.7
+  # package:html's selector parser, which the Nuvio DOM's matcher reads
+  # selectors with (Ruling 2E-31).
+  csslib: ^1.0.2
+  pointycastle: ^4.0.0
+  crypto: ^3.0.7
+  # SkyStream's `.sky` archives (plan 2H-6, Ruling 2H-7), at the app's
+  # constraint, so the lock holds one release for both.
+  archive: ^4.0.7
+  # v2's read/delete rule for a SkyStream plugin's folder
+  # (`resolvePluginPathWithin`, Ruling 2H-37), at the constraint the app,
+  # sky_core and sky_data hold, so the lock holds one release for all.
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  fake_async: ^1.3.3
+  sky_test: ^0.1.0

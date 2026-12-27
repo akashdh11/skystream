@@ -1,8 +1,11 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_data/sky_data.dart' show ChosenTracks, PrefKeys;
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
 
 import '../../../../core/storage/history_repository.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../settings/presentation/general_settings_provider.dart';
+import '../../../../core/logger/app_logger.dart' show talker;
 
 export '../../../../core/storage/history_repository.dart' show HistoryItem;
 
@@ -24,32 +27,20 @@ class WatchHistory extends _$WatchHistory {
     state = repository.getWatchHistory();
   }
 
-  Future<void> clearAllHistory() async {
-    final repository = ref.read(historyRepositoryProvider);
-    await repository.clearAllHistory();
-    refresh();
-  }
-
+  /// Ends the title at [url]. With the history switched off the place in it is an
+  /// old one, from before that, and the title starts over.
   Future<void> removeFromHistory(String url) async {
     final repository = ref.read(historyRepositoryProvider);
-    await repository.removeFromHistory(url);
+    final enabled = ref
+        .read(preferencesProvider)
+        .peek(PrefKeys.watchHistoryEnabled);
+    await repository.removeFromHistory(url, startsOver: !enabled);
     refresh();
   }
 
-  Future<void> updateHistoryItemTimestampAndPosition(
-    HistoryItem item,
-    int timestamp,
-    int position,
-  ) async {
-    final repository = ref.read(historyRepositoryProvider);
-    await repository.updateHistoryItemTimestampAndPosition(
-      item,
-      timestamp,
-      position,
-    );
-    refresh();
-  }
-
+  /// Stores where the viewer is in [item]. With [moves] false only a place that
+  /// the history has already changes: nothing new comes into it, no series goes on
+  /// to another episode, and what is finished stays so.
   Future<void> saveProgress(
     MultimediaItem item,
     int position,
@@ -60,8 +51,11 @@ class WatchHistory extends _$WatchHistory {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {
-    final enabled = ref.read(generalSettingsProvider).watchHistoryEnabled;
+    final enabled = ref
+        .read(preferencesProvider)
+        .peek(PrefKeys.watchHistoryEnabled);
     if (!enabled) return;
 
     // For livestreams, we don't save progress but we still want it in history
@@ -70,17 +64,49 @@ class WatchHistory extends _$WatchHistory {
     final finalDuration = isLivestream ? 0 : duration;
 
     final repository = ref.read(historyRepositoryProvider);
-    await repository.saveProgress(
-      item,
-      finalPosition,
-      finalDuration,
-      lastStreamUrl: lastStreamUrl,
-      lastEpisodeUrl: lastEpisodeUrl,
-      season: season,
-      episode: episode,
-      episodeTitle: episodeTitle,
-      episodePosterUrl: episodePosterUrl,
-    );
+    try {
+      await repository.saveProgress(
+        item,
+        finalPosition,
+        finalDuration,
+        lastStreamUrl: lastStreamUrl,
+        lastEpisodeUrl: lastEpisodeUrl,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+        episodePosterUrl: episodePosterUrl,
+        moves: moves,
+      );
+    } catch (error) {
+      // Progress writes are periodic and best effort, and the player fires
+      // them and forgets, so a failure here would be uncaught (plan 2A). A
+      // store failure is logged, and the next write tries again. Once the
+      // provider has gone, as the app exits or a test ends, the database may
+      // have closed under the write, and drift says so with an Error too (a
+      // StateError for a statement sent after the close): that is dropped as
+      // well. Any other Error is a bug, and goes on.
+      if (error is! Exception && ref.mounted) rethrow;
+      talker.warning('History: progress not saved (${error.runtimeType})');
+      return;
+    }
     refresh();
+  }
+
+  /// Keeps what the viewer chose of the tracks of the title at [url], for the next
+  /// time it is opened. With the history switched off nothing is kept, nor for a
+  /// title that isn't in it.
+  ///
+  /// No list says anything of it, so nobody who watches the history hears of it. A
+  /// failure is taken as in [saveProgress].
+  Future<void> keepTracks(String url, ChosenTracks tracks) async {
+    if (!ref.read(preferencesProvider).peek(PrefKeys.watchHistoryEnabled)) {
+      return;
+    }
+    try {
+      await ref.read(historyRepositoryProvider).keepTracks(url, tracks);
+    } catch (error) {
+      if (error is! Exception && ref.mounted) rethrow;
+      talker.warning('History: tracks not kept (${error.runtimeType})');
+    }
   }
 }

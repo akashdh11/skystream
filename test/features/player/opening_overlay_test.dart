@@ -1,27 +1,37 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/core/extensions/extension_manager.dart';
+import 'package:nightfall/nightfall.dart' show DeviceClass, NfTheme;
+import 'package:sky_core/sky_core.dart'
+    show DeviceFacts, MultimediaItem, StreamResult;
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
+import 'package:skystream/common/device/device_facts_provider.dart';
 import 'package:skystream/core/storage/history_repository.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
-import 'package:skystream/features/player/presentation/vlc/player_startup_view.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
+import 'package:skystream/features/player/data/registry/extension_manager.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_backdrop.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
+import 'package:skystream/common/tracking/watch_tracker.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
 
+import '../../support/fake_watch_tracker.dart';
+import '../../support/memory_preferences.dart';
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
 /// The startup gap this file exists for.
 ///
-/// `setMedia` does no network work: it hands libVLC a URL and returns, so the
-/// screen can reach the playing stage while the engine has opened nothing and
-/// `VlcPlayer` is showing an empty surface - many seconds on a cold source,
-/// forever on a dead one. The video widget has to stay mounted through that
+/// The screen reaches the playing stage while the engine still opens its source
+/// and its surface is empty - many seconds on a cold source, forever on a dead
+/// one. The video widget has to stay mounted through that
 /// (nothing attaches otherwise), so an opaque overlay above it covers the gap.
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
@@ -33,7 +43,7 @@ void main() {
         await pumpPlayer(tester);
 
         expect(
-          find.byType(VlcPlayer),
+          engineSurface,
           findsOneWidget,
           reason: 'the video has to stay mounted or the engine never attaches',
         );
@@ -41,26 +51,28 @@ void main() {
         expect(
           overlay,
           findsOneWidget,
-          reason: 'setMedia has returned but no frame exists yet',
+          reason: 'the source is open but no frame exists yet',
         );
         expect(
           tester.getSize(overlay),
           tvSize,
           reason: 'a gap the viewer can see through is the gap itself',
         );
-        expect(
-          (tester.widget<ColoredBox>(
-            find.descendant(
-              of: overlay,
+        // The title's picture lies between the two, and this below both.
+        final ground = find
+            .descendant(
+              of: find.byType(PlayerBackdrop),
               matching: find.byType(ColoredBox),
-              matchRoot: true,
-            ),
-          )).color.a,
+            )
+            .first;
+        expect(
+          tester.widget<ColoredBox>(ground).color.a,
           1.0,
           reason: 'opaque, and by a plain colour rather than an effect layer',
         );
+        expect(tester.getSize(ground), tvSize);
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsNothing,
           reason: 'a seek bar over a black rectangle is the bug',
         );
@@ -69,7 +81,15 @@ void main() {
 
         expect(find.byKey(openingOverlayKey), findsNothing);
         expect(
-          find.byType(VlcPlayerControls),
+          find.descendant(
+            of: find.byType(PlayerBackdrop),
+            matching: find.byType(ColoredBox),
+          ),
+          findsNothing,
+          reason: 'on a TV nothing fades',
+        );
+        expect(
+          find.byKey(PlayerKeys.controls),
           findsOneWidget,
           reason:
               'the chrome takes over the moment there is a picture behind it',
@@ -102,19 +122,33 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              preferencesProvider.overrideWithValue(MemoryPreferences()),
               deviceProfileProvider.overrideWithValue(
                 const AsyncValue.data(DeviceProfile(isTv: false)),
+              ),
+              deviceFactsProvider.overrideWithValue(
+                const DeviceFacts(
+                  isTv: false,
+                  isDesktopOs: false,
+                  osLowRamFlag: false,
+                  is32BitUserland: false,
+                  totalRamMb: 8192,
+                ),
               ),
               playerSettingsProvider.overrideWithBuild(
                 (_, _) => const PlayerSettings(),
               ),
               activeProviderProvider.overrideWithValue(null),
               historyRepositoryProvider.overrideWithValue(NoHistory()),
+              watchTrackerProvider.overrideWithValue(FakeWatchTracker()),
             ],
             child: MaterialApp(
+              // As in the app: a toast over the film is measured by it.
+              theme: NfTheme.build(device: DeviceClass.phone),
+              builder: aroundPages,
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: VlcPlayerScreen(
+              home: PlayerScreen(
                 item: MultimediaItem(
                   title: 'Channel One',
                   url: 'https://example.com/movie.mp4',
@@ -131,7 +165,7 @@ void main() {
         for (var i = 0; i < 6; i++) {
           await tester.pump(const Duration(milliseconds: 50));
           expect(tester.takeException(), isNull);
-          if (find.byKey(PlayerStartupView.rowKey(1)).evaluate().isNotEmpty) {
+          if (find.byKey(PlayerKeys.startupRow(1)).evaluate().isNotEmpty) {
             sawRows = true;
           }
         }
@@ -147,14 +181,14 @@ void main() {
       },
     );
 
-    testWidgets('names the source being opened', variant: texturePlatform, (
+    testWidgets('says which source is being opened', variant: texturePlatform, (
       tester,
     ) async {
       await pumpPlayer(tester);
 
       final l10n = await AppLocalizations.delegate.load(const Locale('en'));
       expect(
-        find.textContaining(l10n.sourceAttempt(1, 1)),
+        openingRow(l10n),
         findsOneWidget,
         reason: 'nine sources failing over must not look like one hanging',
       );
@@ -184,15 +218,18 @@ void main() {
         );
 
         final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-        expect(find.textContaining(l10n.sourceAttempt(1, 2)), findsOneWidget);
+        expect(
+          find.textContaining(l10n.homeSlidePosition(1, 2)),
+          findsOneWidget,
+        );
 
         // No Skip any more: the list is the control, and a row is a choice.
-        expect(find.text(l10n.playerSkipSource), findsNothing);
-        await tester.tap(find.text('Beta · 720p'));
+        expect(find.text('Skip source'), findsNothing);
+        await tester.tap(find.text('720p'));
         await settle(tester);
 
         expect(
-          find.textContaining(l10n.sourceAttempt(2, 2)),
+          find.textContaining(l10n.homeSlidePosition(2, 2)),
           findsOneWidget,
           reason: 'the row the viewer selected is the one being opened',
         );

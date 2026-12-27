@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/vlc/chrome_visibility_controller.dart';
+import 'package:skystream/features/player/application/chrome_visibility_controller.dart';
 
 /// Driven under the widget-test binding purely for its fake clock: the
 /// controller is plain Dart with a Timer, and `tester.pump(duration)` is the
@@ -50,6 +52,33 @@ void main() {
     // The clock re-checks rather than hiding on a schedule, so resuming is
     // noticed within one more period.
     playing = true;
+    await tester.pump(_hideAfter);
+    expect(chrome.value, isFalse);
+  });
+
+  testWidgets('what comes with it is there for as long as it takes to read', (
+    tester,
+  ) async {
+    const read = Duration(seconds: 6);
+    final chrome = armed();
+    await tester.pump(_hideAfter);
+    expect(chrome.value, isFalse);
+
+    chrome.show(atLeast: read);
+    expect(chrome.value, isTrue);
+    // A key on the way makes that no shorter.
+    await tester.pump(const Duration(seconds: 1));
+    chrome.poke();
+    await tester.pump(const Duration(seconds: 5) - _tick);
+    expect(chrome.value, isTrue);
+    await tester.pump(_tick);
+    expect(chrome.value, isFalse);
+
+    // Once the viewer puts it away it is over, and the next time is as ever.
+    chrome.show(atLeast: read);
+    chrome.toggle();
+    expect(chrome.value, isFalse);
+    chrome.poke();
     await tester.pump(_hideAfter);
     expect(chrome.value, isFalse);
   });
@@ -230,6 +259,92 @@ void main() {
       await tester.pump(_hideAfter);
       expect(chrome.value, isFalse, reason: 'ordinary behaviour is restored');
     });
+
+    testWidgets('once it has gone in mid-film, the bars go by themselves', (
+      tester,
+    ) async {
+      screenReader(tester, on: true);
+      final chrome = armed();
+      await tester.pump(_hideAfter * 2);
+
+      screenReader(tester, on: false);
+      chrome.readerChanged();
+      expect(chrome.value, isTrue);
+      await tester.pump(_hideAfter);
+      expect(chrome.value, isFalse);
+
+      chrome.readerChanged();
+      expect(chrome.value, isFalse, reason: 'and nothing brings them back');
+    });
+
+    testWidgets('switched on over hidden bars brings them back', (
+      tester,
+    ) async {
+      final chrome = armed();
+      await tester.pump(_hideAfter);
+      expect(chrome.value, isFalse);
+      screenReader(tester, on: true);
+      chrome.readerChanged();
+      expect(chrome.value, isTrue);
+      await tester.pump(_hideAfter * 5);
+      expect(chrome.value, isTrue);
+    });
+
+    // There the system can say that one is on where nobody listens.
+    testWidgets(
+      'on a computer only once a key has gone into them, and only as long as '
+      'the focus is there',
+      (tester) async {
+        screenReader(tester, on: true);
+        var inBars = false;
+        final chrome = armed()..keyIsInBars = () => inBars;
+        await tester.pump(_hideAfter);
+        expect(chrome.value, isFalse, reason: 'nobody has gone into them');
+
+        chrome.readerChanged();
+        expect(chrome.value, isFalse);
+
+        chrome.poke();
+        inBars = true;
+        await tester.pump(_hideAfter * 5);
+        expect(chrome.value, isTrue);
+
+        // Nobody tells the clock that the focus has gone.
+        inBars = false;
+        await tester.pump(_hideAfter);
+        expect(chrome.value, isFalse);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      }),
+    );
+
+    testWidgets('on Windows whoever has the app described may be one', (
+      tester,
+    ) async {
+      tester.platformDispatcher.semanticsEnabledTestValue = true;
+      var inBars = true;
+      final chrome = armed()..keyIsInBars = () => inBars;
+      await tester.pump(_hideAfter * 5);
+      // The engine always does it on Linux, and a Mac names its reader.
+      expect(chrome.value, defaultTargetPlatform == TargetPlatform.windows);
+
+      inBars = false;
+      await tester.pump(_hideAfter);
+      expect(chrome.value, isFalse);
+      // Here: the test looks for semantics left on before a tear-down runs.
+      tester.platformDispatcher.clearSemanticsEnabledTestValue();
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('without one, a key in the bars keeps nothing up', (
+      tester,
+    ) async {
+      final chrome = armed()..keyIsInBars = () => true;
+      await tester.pump(_hideAfter);
+      expect(chrome.value, isFalse);
+    }, variant: TargetPlatformVariant.desktop());
   });
 
   testWidgets('notifies exactly once per visibility change', (tester) async {

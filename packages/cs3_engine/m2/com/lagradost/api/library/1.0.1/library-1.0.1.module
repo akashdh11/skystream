@@ -10,7 +10,7 @@
   },
   "createdBy": {
     "gradle": {
-      "version": "9.4.1"
+      "version": "9.9.3"
     }
   },
   "variants": [
@@ -57,11 +57,11 @@
         {
           "name": "library-kotlin-1.0.1-sources.jar",
           "url": "library-1.0.1-sources.jar",
-          "size": 249285,
-          "sha512": "a98ffd29a51def57457970a0d2c715e8706114698899b8af9b9df268f31217a88b221565e4f470c7685e8556d40a1c4da93980a473ebb1c03bf47fa3c05811cf",
-          "sha256": "79af0d9f98b976e5367323d0100d91ba6a996786defc4d1c293f551836c8c671",
-          "sha1": "ebc283b0c4eb4902435957ff76a29546cf80e5c2",
-          "md5": "6a5662fa2e6726eb92cf7c6492083c64"
+          "size": 249789,
+          "sha512": "b7989e98f26bcbd9f2ef569d0b37071fbf04f8176d3df1da4c487968699f4763f1a0c60e3b1fd0d782b6908c64aec1e1093d42949879d235e4def4a79624b6ad",
+          "sha256": "60d4d5dce48fb32d7d6735c03d5dbd3ba1f238198d39efcfe15a3b3dccb38529",
+          "sha1": "c3372e68a2c5769c47b92da421957f3338ba6e43",
+          "md5": "5bfcccb63e5fd6dcde5ff655def6ccac"
         }
       ]
     },

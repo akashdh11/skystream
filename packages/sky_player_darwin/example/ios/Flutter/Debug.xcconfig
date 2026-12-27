@@ -1,0 +1,5 @@
+#include "Generated.xcconfig"
+
+// SkyMpv.framework has no Intel slice for the simulator, like the app's own frameworks.
+// Generated.xcconfig would put x86_64 back.
+EXCLUDED_ARCHS[sdk=iphonesimulator*]=i386 x86_64

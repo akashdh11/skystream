@@ -26,10 +26,12 @@ class Event<T> {
         // Every event, so an unloaded plugin's observers can be found; weak, as events come and go.
         private val all: MutableSet<Event<*>> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
-        /** Removes the observers whose code [classLoader] loaded: a plugin being unloaded. */
+        /** Removes the observers whose code [classLoader] loaded, or a loader under it: a plugin being unloaded. */
         fun removeObserversFrom(classLoader: ClassLoader) {
             for (event in synchronized(all) { all.toList() }) {
-                synchronized(event.observers) { event.observers.removeAll { it.javaClass.classLoader === classLoader } }
+                synchronized(event.observers) {
+                    event.observers.removeAll { observer -> generateSequence(observer.javaClass.classLoader) { it.parent }.any { it === classLoader } }
+                }
             }
         }
     }

@@ -17,8 +17,8 @@ import sys
 
 OUTPUT = 'lib/features/player/domain/subtitle_code_pages.dart'
 
-# libVLC's name for each code page (--subsdec-encoding takes these, and they
-# are what the setting stores), Python's, and who writes in it.
+# The name of each code page as the setting stores it, Python's, and who writes
+# in it.
 CODE_PAGES = [
     ('Windows-1250', 'cp1250', 'Central European'),
     ('Windows-1251', 'cp1251', 'Cyrillic'),
@@ -57,7 +57,7 @@ def main():
     w('\n')
     w('/// What the bytes 0x80 to 0xFF stand for in each Windows code page a\n')
     w('/// subtitle file is written in, as Unicode code points, keyed by the\n')
-    w("/// name libVLC takes for it (`--subsdec-encoding`). Below 0x80 every one\n")
+    w('/// name the setting for it stores. Below 0x80 every one\n')
     w('/// of them is ASCII. A byte a code page leaves undefined is U+FFFD.\n')
     w('const Map<String, List<int>> subtitleCodePages = {\n')
     for name, codec, script in CODE_PAGES:

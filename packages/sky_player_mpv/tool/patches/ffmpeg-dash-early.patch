@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: say of a segment that it may not be there
+ yet
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1, and for patches/mpv-waiting.patch.
+
+Where a live manifest names no segments, only the clock says which one is the last,
+and a clock can be wrong. find_segment() has a pace of its own for one that is
+refused, so whoever opens it must not ask again by himself. A segment that the
+manifest names is there, and may well be asked for once more. The option
+"may_be_early" tells the two apart.
+
+Its test: test/engine/real_channel_test.dart, on a real mpv.
+---
+ libavformat/dashdec.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 6fe2bcf..cd398fd 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -2098,6 +2098,10 @@ static int open_input(DASHContext *c, struct representation *pls, struct fragmen
+         av_dict_set_int(&opts, "offset", seg->url_offset, 0);
+         av_dict_set_int(&opts, "end_offset", seg->url_offset + seg->size, 0);
+     }
++    /* What only the clock names may not be there yet, and find_segment() knows what to
++     * do then. Whoever opens it must not ask for it again by himself. */
++    if (is_by_clock(c, pls) && seg != pls->init_section)
++        av_dict_set(&opts, "may_be_early", "1", 0);
+ 
+     ff_make_absolute_url(url, c->max_url_size, c->base_url, seg->url);
+     av_log(pls->parent, AV_LOG_VERBOSE, "DASH request for url '%s', offset %"PRId64"\n",

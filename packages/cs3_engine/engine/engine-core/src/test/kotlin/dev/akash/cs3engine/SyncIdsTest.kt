@@ -19,7 +19,7 @@ import kotlin.test.assertEquals
 
 /**
  * The engine names CloudStream's id keys at start-up, as CloudStream's app does. With the library's empty defaults
- * every addMalId/addAniListId/addImdbId/addTMDbId wrote the one key "" and each overwrote the last: AnimeWorld's
+ * every addMalId/addAniListId/addImdbId/addTMDbId wrote the one key "" and each overwrote the last: AnimeMeadow's
  * Frieren arrived as {"": "{\"AniList\":\"154587\"}"}, its MAL id lost (measured 2026-10-11).
  */
 class SyncIdsTest {

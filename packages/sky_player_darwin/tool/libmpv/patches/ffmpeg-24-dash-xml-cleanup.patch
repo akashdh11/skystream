@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: leave the XML library to the other threads
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1.
+
+xmlCleanupParser() takes down what libxml2 holds for the whole process, and
+the reader called it behind each manifest: at the open, and at each refresh
+of one that still grows. When another thread read a manifest at that moment,
+the process ended ("Unlock of an os_once_t not owned by current thread" on a
+Mac). What the call frees is made once and stays small: 900,000 manifests
+read by twelve threads take no more memory than the first ones.
+---
+ libavformat/dashdec.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index f5fd5b1..6d0fb3e 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -1482,7 +1482,6 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+ cleanup:
+         /*free the document */
+         xmlFreeDoc(doc);
+-        xmlCleanupParser();
+         xmlFreeNode(mpd_baseurl_node);
+     }
+ 

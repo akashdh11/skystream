@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   App-level privacy manifest. Apple aggregates this with the per-plugin ones
-  (vlc_player and flutter_torrent_server each ship their own); the app is
+  (sky_player_darwin and flutter_torrent_server each ship their own); the app is
   responsible for the required-reason APIs its own code and its non-manifest
   dependencies reach.
 
@@ -13,12 +13,17 @@
     File timestamp (C617.1)  - flutter_cache_manager and the download service
                                inspect modification dates of files inside the
                                app container to decide what is stale.
+    Disk space (E174.1)      - before a download, Runner's own code asks how
+                               much room the drive has, and the app says so
+                               when the film doesn't fit.
 
-  NOT declared, because it has not been verified either way: disk space
-  (E174.1) and system boot time (35F9.1). Before an App Store submission, grep
-  the Dart and plugin sources for statfs/volumeAvailableCapacity and for
-  systemUptime/mach_absolute_time, and add the categories that turn up. An
-  inaccurate manifest is itself grounds for rejection, in both directions.
+  System boot time (35F9.1) is declared in flutter_torrent_server's manifest,
+  for its Go framework: Go's runtime measures elapsed time
+  (mach_absolute_time). That package's tool/test_build_libs.py checks the
+  built framework's imports against its manifest. System boot time isn't
+  verified for the app's own code and the other plugins: before an App Store
+  submission, grep them for systemUptime, and add the category if it turns up.
+  An inaccurate manifest is itself grounds for rejection, in both directions.
 -->
 <plist version="1.0">
 <dict>
@@ -44,6 +49,14 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
 			</array>
 		</dict>
 	</array>

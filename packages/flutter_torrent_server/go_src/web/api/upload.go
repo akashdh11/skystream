@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"server/log"
+	"server/safego"
 	"server/torr"
 	"server/web/api/utils"
 
@@ -72,20 +73,22 @@ func torrentUpload(c *gin.Context) {
 			continue
 		}
 
-		go func() {
+		safego.Go("upload: wait for info", func() {
 			if !tor.GotInfo() {
 				log.TLogln("error add torrent:", "timeout connection torrent")
 				return
 			}
 
-			if tor.Title == "" {
-				tor.Title = tor.Name()
-			}
+			tor.Update(func(tor *torr.Torrent) {
+				if tor.Title == "" {
+					tor.Title = tor.Name()
+				}
+			})
 
 			if save {
 				torr.SaveTorrentToDB(tor)
 			}
-		}()
+		})
 
 		break
 	}

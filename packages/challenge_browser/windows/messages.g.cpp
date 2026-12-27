@@ -1505,6 +1505,36 @@ void PageHostApi::SetUp(
     }
   }
   {
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.setGround" + prepended_suffix, &GetCodec());
+    if (api != nullptr) {
+      channel.SetMessageHandler([api](const EncodableValue& message, const ::flutter::MessageReply<EncodableValue>& reply) {
+        try {
+          const auto& args = std::get<EncodableList>(message);
+          const auto& encodable_page_id_arg = args.at(0);
+          if (encodable_page_id_arg.IsNull()) {
+            reply(WrapError("page_id_arg unexpectedly null."));
+            return;
+          }
+          const int64_t page_id_arg = encodable_page_id_arg.LongValue();
+          const auto& encodable_color_arg = args.at(1);
+          const auto* color_arg = std::get_if<int64_t>(&encodable_color_arg);
+          std::optional<FlutterError> output = api->SetGround(page_id_arg, color_arg);
+          if (output.has_value()) {
+            reply(WrapError(output.value()));
+            return;
+          }
+          EncodableList wrapped;
+          wrapped.push_back(EncodableValue());
+          reply(EncodableValue(std::move(wrapped)));
+        } catch (const std::exception& exception) {
+          reply(WrapError(exception.what()));
+        }
+      });
+    } else {
+      channel.SetMessageHandler(nullptr);
+    }
+  }
+  {
     BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.focus" + prepended_suffix, &GetCodec());
     if (api != nullptr) {
       channel.SetMessageHandler([api](const EncodableValue& message, const ::flutter::MessageReply<EncodableValue>& reply) {
@@ -1523,6 +1553,34 @@ void PageHostApi::SetUp(
           }
           const auto& forward_arg = std::get<bool>(encodable_forward_arg);
           std::optional<FlutterError> output = api->Focus(page_id_arg, forward_arg);
+          if (output.has_value()) {
+            reply(WrapError(output.value()));
+            return;
+          }
+          EncodableList wrapped;
+          wrapped.push_back(EncodableValue());
+          reply(EncodableValue(std::move(wrapped)));
+        } catch (const std::exception& exception) {
+          reply(WrapError(exception.what()));
+        }
+      });
+    } else {
+      channel.SetMessageHandler(nullptr);
+    }
+  }
+  {
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.refocus" + prepended_suffix, &GetCodec());
+    if (api != nullptr) {
+      channel.SetMessageHandler([api](const EncodableValue& message, const ::flutter::MessageReply<EncodableValue>& reply) {
+        try {
+          const auto& args = std::get<EncodableList>(message);
+          const auto& encodable_page_id_arg = args.at(0);
+          if (encodable_page_id_arg.IsNull()) {
+            reply(WrapError("page_id_arg unexpectedly null."));
+            return;
+          }
+          const int64_t page_id_arg = encodable_page_id_arg.LongValue();
+          std::optional<FlutterError> output = api->Refocus(page_id_arg);
           if (output.has_value()) {
             reply(WrapError(output.value()));
             return;

@@ -4,47 +4,44 @@
 /// plugin's details page, whose provider has never heard of a `cnc:` id.
 library;
 
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hive_flutter/hive_flutter.dart';
-import 'package:skystream/core/addons/models/addon_meta.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_data/sky_data.dart';
+import 'package:sky_extensions/sky_extensions.dart'
+    show StremioMeta, kStremioItemSource;
 import 'package:skystream/core/storage/history_repository.dart';
 import 'package:skystream/core/storage/storage_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late Directory dir;
+  late AppDatabase db;
   late HistoryRepository history;
 
   setUp(() async {
-    dir = Directory.systemTemp.createTempSync('history_addon_item');
-    Hive.init(dir.path);
-    final storage = StorageService();
-    await storage.initHistory();
-    history = HistoryRepository(storage);
+    db = AppDatabase.memory();
+    final titles = HistoryStore(db);
+    await titles.warm();
+    history = HistoryRepository(
+      StorageService(history: titles, episodeWatch: EpisodeWatchStore(db)),
+    );
   });
 
-  tearDown(() async {
-    await Hive.close();
-    dir.deleteSync(recursive: true);
-  });
+  tearDown(() => db.close());
 
-  final show = AddonMeta.fromJson(
-    {
-      'id': 'cnc:show',
-      'type': 'other',
-      'name': 'Money Heist',
-      'videos': [
-        {'id': 'cnc:s1e1', 'title': 'One', 'season': 1, 'episode': 1},
-        {'id': 'cnc:s1e2', 'title': 'Two', 'season': 1, 'episode': 2},
-      ],
-    },
-    addonId: 'com.bridge',
-    addonName: 'Bridge',
-  ).toMultimediaItem(addonUrl: 'https://bridge.test/manifest.json');
+  final show =
+      StremioMeta.fromJson({
+        'id': 'cnc:show',
+        'type': 'other',
+        'name': 'Money Heist',
+        'videos': [
+          {'id': 'cnc:s1e1', 'title': 'One', 'season': 1, 'episode': 1},
+          {'id': 'cnc:s1e2', 'title': 'Two', 'season': 1, 'episode': 2},
+        ],
+      }).toMultimediaItem(
+        addonUrl: 'https://bridge.test/manifest.json',
+        addonName: 'Bridge',
+      );
 
   test(
     'a Stremio show comes back with its add-on and published type',
@@ -59,31 +56,28 @@ void main() {
       );
 
       final back = history.getWatchHistory().single.item;
-      expect(back.source, kAddonItemSource);
+      expect(back.source, kStremioItemSource);
       expect(back.addonUrl, 'https://bridge.test/manifest.json');
       expect(back.addonType, 'other');
       expect(back.contentType, MultimediaContentType.series);
     },
   );
 
-  test('a resumed position keeps them', () async {
-    await history.saveProgress(
-      show,
-      60000,
-      3600000,
-      lastEpisodeUrl: 'cnc:s1e1',
-      season: 1,
-      episode: 1,
-    );
-    await history.updateHistoryItemTimestampAndPosition(
-      history.getWatchHistory().single,
-      DateTime.now().millisecondsSinceEpoch,
-      90000,
-    );
+  test('a position saved again keeps them', () async {
+    for (final position in [60000, 90000]) {
+      await history.saveProgress(
+        show,
+        position,
+        3600000,
+        lastEpisodeUrl: 'cnc:s1e1',
+        season: 1,
+        episode: 1,
+      );
+    }
 
     final back = history.getWatchHistory().single;
     expect(back.position, 90000);
-    expect(back.item.source, kAddonItemSource);
+    expect(back.item.source, kStremioItemSource);
     expect(back.item.addonUrl, 'https://bridge.test/manifest.json');
     expect(back.item.addonType, 'other');
   });

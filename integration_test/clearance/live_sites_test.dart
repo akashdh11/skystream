@@ -4,9 +4,14 @@
 ///
 /// ```
 /// flutter test integration_test/clearance/live_sites_test.dart -d DEVICE \
-///   --dart-define=CLEARANCE_E2E=true [--dart-define=SITES=URL,URL] \
+///   --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview \
+///   --dart-define=CLEARANCE_E2E=true --dart-define=SITES=URL,URL \
 ///   [--dart-define=AT_ONCE=30]
 /// ```
+///
+/// The sites come from SITES alone, and without it the test skips: no list of
+/// sites stands in this repository. A longer one is best kept in a JSON file
+/// outside of it, `{"SITES": "URL,URL"}`, for `--dart-define-from-file=FILE`.
 ///
 /// Three rounds over the sites, each sending AT_ONCE requests at a time, as a
 /// big search's plugins do:
@@ -30,15 +35,16 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:challenge_browser/challenge_browser.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:skystream/core/extensions/engine/js_engine.dart';
+import 'package:sky_extensions/sky_extensions.dart'
+    show CallScope, ExtensionHttpRequest;
+import 'package:skystream/common/extensions/app_extension_http.dart';
 import 'package:skystream/core/network/clearance/challenge_triage.dart';
 import 'package:skystream/core/network/clearance/clearance.dart';
-import 'package:skystream/core/network/clearance/clearance_interceptor.dart';
 import 'package:skystream/core/network/clearance/clearance_solver.dart';
 import 'package:skystream/core/network/clearance/clearance_store.dart';
 import 'package:skystream/core/network/clearance/site_keys.dart';
@@ -47,11 +53,12 @@ import 'package:skystream/core/network/dio_client_provider.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
 
 import '../cloudstream/support.dart' show whilePumping;
+import 'raw_responses.dart';
 
 const _live = bool.fromEnvironment('CLEARANCE_E2E');
 const _sitesDefine = String.fromEnvironment('SITES');
 
-/// Requests in flight at once: a big search's worth. All 114 at once swamps
+/// Requests in flight at once: a big search's worth. A hundred at once swamp
 /// a 2 GB device with connections and bodies before any check is met.
 const _atOnce = int.fromEnvironment('AT_ONCE', defaultValue: 30);
 
@@ -62,6 +69,10 @@ void main() {
     'bot checks on live sites, through the clearance layer',
     skip: !_live,
     (tester) async {
+      if (_sitesDefine.isEmpty) {
+        markTestSkipped('no sites given: --dart-define=SITES=URL,URL');
+        return;
+      }
       // A window on screen, drawing, as the app's always is: Linux's hidden
       // pages take taps only then.
       await tester.pumpWidget(
@@ -70,9 +81,7 @@ void main() {
         ),
       );
       final keys = await SiteKeys.load();
-      final urls = _sitesDefine.isEmpty
-          ? [..._checked, ..._blocked]
-          : _sitesDefine.split(',');
+      final urls = _sitesDefine.split(',');
       final file = File(
         '${(await Directory.systemTemp.createTemp('clearance')).path}'
         '/clearances.json',
@@ -147,7 +156,7 @@ class _Layer {
     await Clearance.fitToBrowser(solver);
     Clearance.instance.debugUse(store: store, siteKeys: keys, solver: solver);
     final container = ProviderContainer();
-    // Sized for the device, as the app's ClearanceBridge does.
+    // Sized for the device, as the app's start-up does.
     Clearance.instance.fitTo(
       await container.read(deviceProfileProvider.future),
     );
@@ -161,7 +170,9 @@ class _Layer {
       container,
       dio,
     );
-    // First, so it sees each response before the clearance interceptor does.
+    // First, so it stamps each request with the address asked before the
+    // clearance interceptor can move it, and sees each response before the
+    // clearance interceptor does.
     dio.interceptors.insert(0, layer.raw);
     return layer;
   }
@@ -178,7 +189,7 @@ class _Layer {
   final Map<String, DateTime> loadedAt;
   final ProviderContainer container;
   final Dio dio;
-  final _RawResponses raw = _RawResponses();
+  final RawResponses raw = RawResponses();
 
   Future<void> close() async {
     await store.flush();
@@ -187,46 +198,6 @@ class _Layer {
     // layer's.
     dio.close(force: true);
     container.dispose();
-  }
-}
-
-/// Every response as the server sent it, before the clearance layer.
-class _RawResponses extends Interceptor {
-  final Map<String, List<String>> seen = {};
-
-  @override
-  void onResponse(Response<dynamic> response, ResponseInterceptorHandler h) {
-    _note(response);
-    h.next(response);
-  }
-
-  @override
-  void onError(DioException err, ErrorInterceptorHandler h) {
-    if (err.response case final response?) _note(response);
-    h.next(err);
-  }
-
-  static bool _sentCookies(RequestOptions options) => options.headers.entries
-      .any((e) => e.key.toLowerCase() == 'cookie' && '${e.value}'.isNotEmpty);
-
-  void _note(Response<dynamic> response) {
-    final options = response.requestOptions;
-    final key = options.extra['test.url'] as String? ?? '${options.uri}';
-    final mitigated = response.headers.value('cf-mitigated');
-    final server = response.headers.value('server') ?? '';
-    seen
-        .putIfAbsent(key, () => [])
-        .add(
-          [
-            '${response.statusCode}',
-            if (mitigated != null) 'cf-$mitigated',
-            if (server.isNotEmpty) server,
-            if (options.extra[ClearanceExtra.retried] == true) 'retried',
-            // The clearance interceptor adds the site's cookies to these
-            // same options before sending.
-            if (_sentCookies(options)) 'sent-cookies',
-          ].join(' '),
-        );
   }
 }
 
@@ -328,31 +299,36 @@ Future<Map<String, Object?>> _visit(
   final out = <String, Object?>{'round': round, 'url': url, 'site': site};
   Triage? left;
   try {
-    final response = await fetchCappedPlainBody(
-      layer.dio,
-      url,
-      options: Options(
+    // As a JS extension's request goes: AppExtensionHttp over the layer's
+    // client, with v2's options (15 s each way, every status an answer,
+    // redirects followed), and no person waiting.
+    final response = await AppExtensionHttp(() => layer.dio).send(
+      ExtensionHttpRequest(
         method: 'GET',
-        headers: {
+        url: Uri.parse(url),
+        headers: const {
           'Accept':
               'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
-        validateStatus: (_) => true,
-        followRedirects: true,
-        sendTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 15),
-        extra: {ClearanceExtra.personWaiting: false, 'test.url': url},
       ),
+      scope: CallScope(),
     );
     final status = response.statusCode;
-    left = triageHeaders(status, response.headers.value);
+    // Decoded as v2's fetchCappedPlainBody decoded it, and its headers read
+    // through dio's, as v2's were.
+    final body = utf8.decode(
+      response.body.materialize().asUint8List(),
+      allowMalformed: true,
+    );
+    left = triageHeaders(status, Headers.fromMap(response.headers).value);
     if (left == Triage.unsure || left == Triage.none && status >= 400) {
-      left = triageBody(response.body);
+      left = triageBody(body);
     }
     out['status'] = status;
+    out['final'] = '${response.finalUrl}';
     out['left'] = left.name;
-    out['title'] = _title(response.body);
-    out['bytes'] = response.body.length;
+    out['title'] = _title(body);
+    out['bytes'] = body.length;
   } catch (e) {
     final text = '$e'.replaceAll('\n', ' ');
     out['error'] = text.length > 140 ? text.substring(0, 140) : text;
@@ -447,131 +423,3 @@ void _check(Map<String, List<Map<String, Object?>>> rounds) {
   }
   print('CLR-END $broken broken, $revoked refused their clearance early');
 }
-
-/// Sites that answered a plain client with a bot check: hosts of CloudStream
-/// and JS extensions (the MegaRepo survey, 2026-10-01), then public sites.
-const _checked = [
-  // Cloudflare's challenge, extension hosts.
-  'https://1azayf9w.xyz/',
-  'https://1jour1film.shop/',
-  'https://1jour1film0426c.site/',
-  'https://abysscdn.com/',
-  'https://anime-phoenix.com/',
-  'https://anime3rb.com/',
-  'https://animepahe.com/',
-  'https://animepahe.org/',
-  'https://animepahe.pw/',
-  'https://api.allanime.day/',
-  'https://buzzheavier.com/',
-  'https://cinehdplus.org/',
-  'https://cinemacity.cc/',
-  'https://d0000d.com/',
-  'https://d000d.com/',
-  'https://d0o0d.com/',
-  'https://data.simkl.in/',
-  'https://dn4z5b.movielinkbd.li/',
-  'https://do7go.com/',
-  'https://dood.la/',
-  'https://dood.li/',
-  'https://dood.re/',
-  'https://dood.wf/',
-  'https://doods.pro/',
-  'https://dooodster.com/',
-  'https://doply.net/',
-  'https://dorabash.in/',
-  'https://dotplay.net/',
-  'https://ds2play.com/',
-  'https://ext.to/',
-  'https://extranet.torrentbay.st/',
-  'https://extto.com/',
-  'https://exxample.com/',
-  'https://flemmix.cafe/',
-  'https://flexy.stream/',
-  'https://french-anime.com/',
-  'https://funmovieslix.com/',
-  'https://gat.animerco.org/',
-  'https://gudangvape.com/',
-  'https://jkanime.net/',
-  'https://kinoger.com/',
-  'https://kuramadrive.com/',
-  'https://masstamilan.dev/',
-  'https://mlsbd.co/',
-  'https://moflix-stream.xyz/',
-  'https://movielinkbd.shop/',
-  'https://movielinkbd.tv/',
-  'https://movielinkbd.work/',
-  'https://myvidplay.com/',
-  'https://net52.cc/',
-  'https://playmogo.com/',
-  'https://qiwi.gg/',
-  'https://r.cimalight.co/',
-  'https://rumble.com/',
-  'https://savefiles.com/',
-  'https://vcloud.fit/',
-  'https://vide0.net/',
-  'https://vidtube.one/',
-  'https://w1.anime4up.rest/',
-  'https://w30.shahidwbas.tv/',
-  'https://web31018x.faselhdx.bid/',
-  'https://web31312x.faselhdx.bid/',
-  'https://wecima.ac/',
-  'https://witanime.you/',
-  'https://www.documaniatv.com/',
-  'https://www.skillshare.com/',
-  'https://www.tamildhool.tech/',
-  'https://www.watch-movies.com.pk/',
-  'https://www.wcoflix.tv/',
-  'https://www.wcoforever.net/',
-  'https://yip.su/',
-  'https://zw73hk.movielinkbd.li/',
-  // DDoS-Guard, extension hosts.
-  'https://aniworld.to/',
-  'https://doodstream.com/',
-  'https://filmo.to/',
-  'https://goofy-banana.com/',
-  'https://kinoger.ru/',
-  'https://monstro.online/',
-  'https://player.videasy.to/',
-  'https://serienstream.to/',
-  'https://streamed.pk/',
-  'https://voe.sx/',
-  'https://waaw.to/',
-  'https://ww3.gnulahd.nu/',
-  // Public sites behind Cloudflare's challenge.
-  'https://www.scrapingcourse.com/cloudflare-challenge',
-  'https://nopecha.com/demo/cloudflare',
-  'https://gitlab.com/users/sign_in',
-  'https://www.indeed.com/',
-  'https://chatgpt.com/',
-  'https://www.crunchyroll.com/',
-  'https://www.patreon.com/login',
-  'https://www.g2.com/',
-  // Turnstile in a page: no interstitial, so nothing for the layer to do.
-  'https://demo.turnstile.workers.dev/',
-  'https://seleniumbase.io/apps/turnstile',
-  'https://2captcha.com/demo/cloudflare-turnstile',
-  'https://nowsecure.nl/',
-];
-
-/// Cloudflare block pages, extension hosts: no check clears them, so no page
-/// may open for them.
-const _blocked = [
-  'https://animesdrive.online/',
-  'https://api.kryzox.xyz/',
-  'https://cdn.imgnex.top/',
-  'https://comix.to/',
-  'https://def11.ycnapi.com/',
-  'https://deft.yacinelive.com/',
-  'https://desustream.me/',
-  'https://embed.settlar.io/',
-  'https://engifuosi.com/',
-  'https://kuronime.biz/',
-  'https://megap.norami.top/',
-  'https://n.elif.news/',
-  'https://pegasus.5387692.xyz/',
-  'https://search.pingora.fyi/',
-  'https://seriesboa.live/',
-  'https://uakino.best/',
-  'https://v4.kuramanime.run/',
-  'https://watchanimeworld.top/',
-];

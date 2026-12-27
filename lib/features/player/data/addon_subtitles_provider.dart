@@ -1,7 +1,8 @@
 import 'package:dio/dio.dart';
 
-import '../../../core/addons/data/addon_subtitle_service.dart';
-import '../../../core/addons/models/addon_manifest.dart';
+import 'registry/addon_manifest.dart';
+import 'registry/addon_stream_source.dart';
+import 'registry/addon_subtitle_service.dart';
 import '../domain/entity/subtitle_model.dart';
 import '../domain/track_language.dart';
 
@@ -33,6 +34,7 @@ class AddonSubtitlesProvider extends SubtitleProvider {
     int? tmdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) async {

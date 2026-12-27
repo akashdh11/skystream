@@ -11,9 +11,17 @@ import dev.akash.cs3engine.ui.PageStandIn
  * (index and layout) and reads as the page in the window's tree, so the page node keeps its number (Task 2).
  */
 internal class PageSlot private constructor(val page: WebView, val session: Int, val standIn: StandIn) {
-    /** Holds the page's place, drawing nothing. */
+    /**
+     * Holds the page's place, drawing nothing. It goes when the page's extension takes the page away (`GONE`) while
+     * it's lent: no empty box stays in the sheet. A page made `INVISIBLE` keeps its room, as in any layout: one that is
+     * hidden for a moment keeps its view in the sheet, and on a TV its focus.
+     */
     @SuppressLint("ViewConstructor")
-    class StandIn(override val page: WebView) : View(page.context), PageStandIn
+    class StandIn(override val page: WebView) : View(page.context), PageStandIn {
+        // View may ask before [page] is set, from its own constructor.
+        @Suppress("UNNECESSARY_SAFE_CALL")
+        override fun getVisibility(): Int = if (page?.visibility == View.GONE) View.GONE else super.getVisibility()
+    }
 
     /** Puts the page back where the stand-in is; false when the extension took the stand-in out meanwhile. */
     fun putBack(): Boolean {

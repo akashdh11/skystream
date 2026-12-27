@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: a film's silent subtitles do not hold the
+ picture up
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1, after
+"a segment that is refused or empty costs no more than itself".
+
+A segment of subtitles in which nobody speaks gives no packet. The reader fetched
+one after the other until somebody did, and picture and sound waited all the
+while: a track of forced subtitles could cost all the film's segments of it
+before the picture's second. The next one is asked for when the film is there
+now, as it is behind a segment that is lacking.
+---
+ libavformat/dashdec.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index d31fd11..6977cde 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -126,6 +126,7 @@ struct representation {
+     uint32_t init_sec_buf_read_offset;
+     int64_t cur_timestamp;
+     int is_restart_needed;
++    int is_silent; /* subtitles of a film: this segment has given no packet yet */
+     int eof;
+     int is_at_end; /* there is no further segment, and none will come. 2: the last ones were refused */
+ };
+@@ -2338,6 +2339,7 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation
+     if (pls->ctx) {
+         close_demux_for_component(pls);
+     }
++    pls->is_silent = !c->is_live && pls->type == AVMEDIA_TYPE_SUBTITLE;
+ 
+     if (ff_check_interrupt(&s->interrupt_callback)) {
+         ret = AVERROR_EXIT;
+@@ -2826,6 +2828,7 @@ static int dash_read_packet(AVFormatContext *s, AVPacket *pkt)
+         ret = av_read_frame(cur->ctx, pkt);
+         if (ret >= 0) {
+             /* If we got a packet, return it */
++            cur->is_silent = 0;
+             cur->cur_timestamp = av_rescale(pkt->pts, (int64_t)cur->ctx->streams[0]->time_base.num * 90000, cur->ctx->streams[0]->time_base.den);
+             pkt->stream_index += cur->stream_index;
+             return 0;
+@@ -2835,6 +2838,13 @@ static int dash_read_packet(AVFormatContext *s, AVPacket *pkt)
+             cur->init_sec_buf_read_offset = 0;
+             cur->is_restart_needed = 0;
+             ff_format_io_close(cur->parent, &cur->input);
++            if (cur->is_silent) {
++                /* Nobody speaks here. The next one is asked for when the film is there, as
++                 * behind one that is lacking: a whole film can be silent. */
++                close_demux_for_component(cur);
++                cur->n_open_failures = 1;
++                return FFERROR_REDO;
++            }
+             ret = open_next_segment(s, cur);
+         } else if (ret == AVERROR_EOF) {
+             cur->eof = 1;

@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 class AccountsTest {
     @Test
     fun `a plugin reading a person's Simkl or AniList lists finds nobody signed in`() = runBlocking {
-        // CineStream and TorraStream wrap these in a SyncRepo when they load.
+        // CineBrook and TorraBrook wrap these in a SyncRepo when they load.
         for (api in listOf(AccountManager.simklApi, AccountManager.aniListApi)) {
             val repo = SyncRepo(api)
             assertNull(repo.authData())
@@ -46,7 +46,7 @@ class AccountsTest {
 
     @Test
     fun `a plugin built before the account rework starts on its saved account`() {
-        // FStream extends InAppAuthAPIManager and calls init() while it loads.
+        // FBrook extends InAppAuthAPIManager and calls init() while it loads.
         TestStore.install()
         val api = object : InAppAuthAPIManager(0) {
             override val idPrefix = "test_${System.nanoTime()}"
@@ -58,12 +58,12 @@ class AccountsTest {
         CloudStreamApp.setKey("${api.idPrefix}_active", 3)
         api.init()
         assertEquals(3, api.accountIndex)
-        assertEquals("Mela", AuthAPI.LoginInfo(name = "Mela", accountIndex = 3).name)
+        assertEquals("Vela", AuthAPI.LoginInfo(name = "Vela", accountIndex = 3).name)
     }
 
     @Test
     fun `AniList's data classes read AniList's answers`() {
-        // TorraStream parses AniList's GraphQL replies into these.
+        // TorraBrook parses AniList's GraphQL replies into these.
         val media = parseJson<Media>(
             """{"title":{"english":"Frieren","romaji":"Sousou no Frieren"},
                "coverImage":{"medium":"m.jpg","large":"l.jpg","extraLarge":"xl.jpg"},

@@ -1,0 +1,238 @@
+# libmpv for the Linux and the Windows app, built from the commit being built:
+# mpv, FFmpeg and their libraries in one file for each architecture, uploaded as
+# libmpv-<system>-<arch>-<key> (with its SHA256SUMS and BUILDINFO), where <key>
+# is packages/sky_player_mpv/tool/libmpv_key.sh's. Nothing built is committed: a
+# workflow that builds one of the apps calls this one and puts its artifact into
+# packages/sky_player_mpv/<system>/prebuilt/<arch>/, and a local tree fetches
+# master's (tool/fetch_libmpv.sh there) or builds it
+# (tool/build_libmpv_<system>.sh).
+#
+# The build takes long, so its result is also cached by its key. Only a change
+# of the build scripts, their patches or their checks builds again; every other
+# run uploads the cached files. A build of a named branch (`ref`) reads that
+# cache and writes nothing into it, and its keys begin with preview-, so that
+# nobody takes its files for master's. Whether built or cached, the files are loaded
+# and checked where users are first. Only then do they get the name that others
+# look for; until then it ends in -unchecked.
+name: libmpv Artifacts
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit or branch to build; empty for the caller's own.
+        type: string
+        default: ''
+    outputs:
+      linux:
+        description: The key of the artifacts for Linux; their names end in it.
+        value: ${{ jobs.key.outputs.mark }}${{ jobs.key.outputs.linux }}
+      windows:
+        description: The key of the artifact for Windows; its name ends in it.
+        value: ${{ jobs.key.outputs.mark }}${{ jobs.key.outputs.windows }}
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    name: Key
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.key.outputs.linux }}
+      windows: ${{ steps.key.outputs.windows }}
+      # In the artifacts' names alone: the cache is looked up by the key itself.
+      mark: ${{ inputs.ref != '' && 'preview-' || '' }}
+      # The jobs below take this commit, not a branch that may move meanwhile.
+      sha: ${{ steps.key.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Key
+        id: key
+        run: |
+          set -euo pipefail
+          for system in linux windows; do
+            key=$(bash packages/sky_player_mpv/tool/libmpv_key.sh "$system")
+            printf '%s=%s\n' "$system" "$key" >> "$GITHUB_OUTPUT"
+          done
+          printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # In Ubuntu 22.04, like the app for Linux itself: its glibc is the oldest the
+  # library then runs with. The one for Windows is built there too.
+  build:
+    name: Build for ${{ matrix.system }} ${{ matrix.arch }}
+    needs: key
+    runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux
+            arch: x86_64
+            library: libmpv.so.2
+            os: ubuntu-26.04
+          - system: linux
+            arch: aarch64
+            library: libmpv.so.2
+            os: ubuntu-26.04-arm
+          - system: windows
+            arch: x86_64
+            library: libmpv-2.dll
+            os: ubuntu-26.04
+    env:
+      ARTIFACT: libmpv-${{ matrix.system }}-${{ matrix.arch }}-${{ needs.key.outputs.mark }}${{ needs.key.outputs[matrix.system] }}
+      CACHE: libmpv-${{ matrix.system }}-${{ matrix.arch }}-${{ needs.key.outputs[matrix.system] }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The image is bare: steps run as root, and there is no git. The build
+      # script installs what it needs itself.
+      - name: Prepare Build Container
+        run: |
+          set -euo pipefail
+          apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
+          apt-get install -y --no-install-recommends ca-certificates git
+          # ports.ubuntu.com, which arm64 uses, resets plain-HTTP connections
+          # often enough to flake the job: HTTPS from here on.
+          sed -i 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' /etc/apt/sources.list
+          # The checkout belongs to the runner's user, not to root.
+          git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.key.outputs.sha }}
+
+      - name: Restore the Finished Build
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: out
+          key: ${{ env.CACHE }}
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: packages/sky_player_mpv/tool/build_libmpv_${{ matrix.system }}.sh out work
+
+      # Before the cache takes it: a file that breaks a rule is not kept.
+      - name: Check
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          OBJDUMP: work/toolchain/bin/llvm-objdump
+        run: packages/sky_player_mpv/tool/check_libmpv_${{ matrix.system }}.sh out/${{ matrix.library }}
+
+      # Only of the caller's own commit. A preview builds any branch, whose own
+      # scripts say what the key is: a release would take what they built.
+      - name: Keep the Finished Build
+        if: steps.cache.outputs.cache-hit != 'true' && inputs.ref == ''
+        uses: actions/cache/save@v6
+        with:
+          path: out
+          key: ${{ env.CACHE }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}-unchecked
+          path: out
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload the Logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: libmpv-${{ matrix.system }}-${{ matrix.arch }}-logs
+          path: work/log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Where users are. For Linux: only the system libraries the app's packages
+  # depend on, on the oldest Ubuntu the app runs on and on the next one.
+  load:
+    name: Load ${{ matrix.arch }} on ${{ matrix.image || matrix.os }}
+    needs: [key, build]
+    runs-on: ${{ matrix.os }}
+    # None for Windows.
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: linux, arch: x86_64, os: ubuntu-26.04, image: 'ubuntu:22.04', asound: libasound2}
+          - {system: linux, arch: x86_64, os: ubuntu-26.04, image: 'ubuntu:24.04', asound: libasound2t64}
+          - {system: linux, arch: aarch64, os: ubuntu-26.04-arm, image: 'ubuntu:22.04', asound: libasound2}
+          - {system: linux, arch: aarch64, os: ubuntu-26.04-arm, image: 'ubuntu:24.04', asound: libasound2t64}
+          - {system: windows, arch: x86_64, os: windows-2022}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The check itself needs git (the checkout), binutils, openssl and
+      # python3. A Windows runner has them.
+      - name: Install the System Libraries
+        if: matrix.system == 'linux'
+        run: |
+          set -euo pipefail
+          apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
+          apt-get install -y --no-install-recommends \
+            binutils ca-certificates git openssl python3 \
+            ${{ matrix.asound }} libegl1 libfontconfig1 libfreetype6 \
+            libfribidi0 libharfbuzz0b libpulse0 libstdc++6 libva-drm2 \
+            libva-wayland2 libva-x11-2 libva2 libwayland-client0 \
+            libwayland-cursor0 libwayland-egl1 libx11-6 libxext6 libxfixes3 \
+            libxkbcommon0 libxpresent1 libxrandr2 libxss1 zlib1g
+          git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.key.outputs.sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: libmpv-${{ matrix.system }}-${{ matrix.arch }}-${{ needs.key.outputs.mark }}${{ needs.key.outputs[matrix.system] }}-unchecked
+          path: out
+
+      - name: Check the Checksums
+        run: cd out && sha256sum --check SHA256SUMS
+
+      - name: Check on Linux
+        if: matrix.system == 'linux'
+        run: packages/sky_player_mpv/tool/check_libmpv_linux.sh out/libmpv.so.2
+
+      - name: Check on Windows
+        if: matrix.system == 'windows'
+        run: python -I packages/sky_player_mpv/tool/check_libmpv.py out/libmpv-2.dll
+
+  # The same files under their real name.
+  publish:
+    name: Publish ${{ matrix.system }} ${{ matrix.arch }}
+    needs: [key, load]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: linux, arch: x86_64}
+          - {system: linux, arch: aarch64}
+          - {system: windows, arch: x86_64}
+    env:
+      ARTIFACT: libmpv-${{ matrix.system }}-${{ matrix.arch }}-${{ needs.key.outputs.mark }}${{ needs.key.outputs[matrix.system] }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARTIFACT }}-unchecked
+          path: out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: out
+          retention-days: 90
+          if-no-files-found: error

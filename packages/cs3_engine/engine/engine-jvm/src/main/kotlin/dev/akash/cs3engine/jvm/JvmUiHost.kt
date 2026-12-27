@@ -9,11 +9,13 @@ import com.lagradost.cloudstream3.CommonActivity
 import dev.akash.cs3engine.host.HostHooks
 import dev.akash.cs3engine.stubs.MainThread
 import dev.akash.cs3engine.stubs.Ui
+import dev.akash.cs3engine.ui.EngineRefusal
 import dev.akash.cs3engine.ui.ExtensionUiHost
 import dev.akash.cs3engine.ui.KeptWindows
 import dev.akash.cs3engine.ui.NodeIds
 import dev.akash.cs3engine.ui.Popups
 import dev.akash.cs3engine.ui.Sorting
+import dev.akash.cs3engine.ui.StepsBack
 import dev.akash.cs3engine.ui.UiActions
 import dev.akash.cs3engine.ui.UiSession
 import dev.akash.cs3engine.ui.UiTree
@@ -41,7 +43,25 @@ class JvmUiHost(
     /** The orientation extensions asked of the app's activity, if any: a full-screen window carries it (Phase 7c's §5). */
     private val orientation: () -> Int? = { CommonActivity.activity?.requestedOrientation?.takeIf { it != -1 } },
 ) : ExtensionUiHost, Ui.Listener {
-    private class Captured(val window: Ui.Window, val session: UiSession, val number: Int)
+    private class Captured(val window: Ui.Window, val session: UiSession, val number: Int) {
+        val id = "w$number"
+        val steps = StepsBack()
+
+        /** Whether a callback of its extension's takes Back now, which goes a step back by it: Compose's `BackHandler` is one. */
+        val hasCallback get() = (window.owner as? Dialog)?.cs3TakesBack() == true
+
+        /** Whether its dialog is one of the extension's that does with Back what it likes: nobody can say afterwards what. */
+        val overridesBack get() = (window.owner as? Dialog)?.cs3OverridesBack() == true
+
+        /**
+         * Set once its key listener left a Back alone and it stood all the same, as a dialog does that isn't cancelable:
+         * the next one is the app's, until the person does something in the screen.
+         */
+        var leftAlone = false
+
+        /** Whether Back is its page's to take, for the app: by a callback, its own Back, or a key listener, which hears it first. */
+        val takesBack get() = hasCallback || overridesBack || (!leftAlone && (window.owner as? Dialog)?.cs3HearsKeys() == true)
+    }
 
     /** [support]: Support opened it ([openKept]); closing it, or one of its windows, puts back what it took (the spec's §7). */
     private class Screen(val session: UiSession, val support: Boolean = false) {
@@ -50,6 +70,12 @@ class JvmUiHost(
 
         /** The windows Support took from the kept ones: only these go back; one that joined meanwhile closes as anywhere. */
         val fromKept: MutableSet<Ui.Window> = Collections.newSetFromMap(IdentityHashMap())
+
+        /**
+         * Set once a question of the extension's held up a close of this ([close]): the next one ends all of it, also
+         * where that went by itself. Until the person does something in here again: that was their answer.
+         */
+        var wasHeld = false
     }
 
     private val captured = ArrayList<Captured>()
@@ -90,20 +116,40 @@ class JvmUiHost(
     }
 
     override suspend fun act(session: UiSession, node: Int, action: String, value: Any?) = withContext(Dispatchers.Main.immediate) {
-        val screen = screenOf(session) ?: throw IllegalStateException("screen ${session.id} is closed")
-        val view = screen.tree.ids.view(node) ?: throw IllegalArgumentException("node $node is gone")
+        val screen = screenOf(session) ?: throw EngineRefusal("screen ${session.id} is closed")
+        val view = screen.tree.ids.view(node)
         try {
             if (action == "close") {
-                val window = captured.lastOrNull { it.session === session && (it.window.root === view || view.isWithin(it.window.root)) }
-                    ?: throw IllegalArgumentException("node $node is in no open window")
-                if (screen.support && window.window in screen.fromKept) putBack(session, listOf(window)) else dismiss(window, force = value == "force")
+                val window = windowOf(screen, node, view) ?: throw EngineRefusal("node $node is in no open window")
+                val force = value == "force"
+                // A page inside a window of Support's goes back to the one before, as anywhere. But a key listener there
+                // isn't asked: many a pop-up closes itself by one, and would be gone from Support.
+                val isKept = screen.support && window.window in screen.fromKept
+                val goesBehind = isKept && (force || !window.hasCallback)
+                if (!force && !goesBehind && window.takesBack) window.steps.asked(screen.tree.rootOf(window.window.root))
+                if (goesBehind) putBack(session, listOf(window)) else dismiss(window, force, asksKeys = !isKept)
             } else {
+                if (view == null) throw EngineRefusal("node $node is gone")
+                screen.wasHeld = false
+                captured.forEach {
+                    if (it.session !== session) return@forEach
+                    it.steps.acted()
+                    it.leftAlone = false
+                }
                 Ui.acting { UiActions.apply(view, action, value) }
             }
         } finally {
             // Read after the action, whatever it changed.
             Ui.changed()
         }
+    }
+
+    /** The window that [node], [view], is in, or was the root of ([UiTree.windowOf]): two quick Backs name the same root. */
+    private fun windowOf(screen: Screen, node: Int, view: View?): Captured? {
+        val windows = captured.filter { it.session === screen.session }
+        val id = screen.tree.windowOf(node)
+        return windows.lastOrNull { view != null && (it.window.root === view || view.isWithin(it.window.root)) }
+            ?: windows.lastOrNull { it.id == id }
     }
 
     override suspend fun close(session: UiSession, force: Boolean) = withContext(Dispatchers.Main.immediate) {
@@ -119,9 +165,13 @@ class JvmUiHost(
         if (back.isNotEmpty()) putBack(session, back)
         val rest = windows - back.toSet()
         if (rest.isEmpty()) return@withContext
+        val wasHeld = screen?.wasHeld == true
         rest.forEach { dismiss(it, force) }
         if (!force) {
-            MainThread.postDelayed({ captured.filter { it.session === session }.asReversed().forEach { dismiss(it, force = true) } }, FORCE_AFTER_MS)
+            MainThread.postDelayed({
+                val left = captured.filter { it.session === session }
+                if (!wasHeld && left.any { it !in windows }) screen?.wasHeld = true else left.asReversed().forEach { dismiss(it, force = true) }
+            }, FORCE_AFTER_MS)
         }
     }
 
@@ -312,7 +362,7 @@ class JvmUiHost(
             val dialog = c.window.owner as? Dialog
             val fullScreen = dialog?.cs3FullScreen() == true
             screen.tree.window(
-                "w${c.number}",
+                c.id,
                 c.window.kind,
                 null,
                 dialog?.cs3Cancelable() ?: true,
@@ -322,6 +372,8 @@ class JvmUiHost(
                 keepScreenOn = dialog?.cs3KeepScreenOn() == true,
                 // A game turns the activity before its window shows: an iPhone turns with it.
                 orientation = if (fullScreen) orientation() else null,
+                takesBack = c.takesBack,
+                steps = c.steps,
             )
         }
         if (trees == screen.last) return
@@ -367,10 +419,19 @@ class JvmUiHost(
      * cancelable, after its own Back callbacks. [force]d, it's dismissed at once (a fragment's dialog through its
      * fragment, which then goes too).
      */
-    private fun dismiss(window: Captured, force: Boolean) {
+    private fun dismiss(window: Captured, force: Boolean, asksKeys: Boolean = true) {
         val dialog = window.window.owner as? Dialog
         if (!force) {
-            runCatching { dialog?.cs3Back() }
+            val isItsOwn = window.hasCallback || window.overridesBack
+            val tookIt = runCatching {
+                if (asksKeys) return@runCatching dialog?.cs3Back() == true
+                dialog?.onBackPressed()
+                false
+            }.getOrDefault(true)
+            if (!tookIt && !isItsOwn) {
+                window.steps.leftAlone()
+                window.leftAlone = true
+            }
             return
         }
         forceOut(window.window)

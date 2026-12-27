@@ -2,49 +2,49 @@
 /// fake, because the setting is not a field - it is a claim about what is on
 /// screen once media has finished opening.
 ///
-/// Two things draw subtitles: SkyStream, which reads the source's subtitle
-/// files and draws them over the video, and libVLC, which draws the tracks
-/// inside the video. What turns one on without anybody asking, each tested
-/// here:
+/// The engine has a source's subtitle files as tracks beside those inside the
+/// video, and draws them all. What turns one on without anybody asking, each
+/// tested here:
 ///
 ///  * Auto, choosing the source's file in the viewer's language, or failing
 ///    that a track inside the video in it, or failing that the source's last
 ///    file;
-///  * libVLC choosing an EMBEDDED track for itself on the input thread, which
-///    lands as a snapshot some time after `setMedia` returned;
+///  * the engine choosing an EMBEDDED track for itself, some time after the
+///    open;
 ///  * the same again on the next media, because a failover, a recovery and an
 ///    episode advance are each a fresh open.
 ///
 /// And one thing must be able to turn one on: the viewer, from the Subtitles
 /// tab, with nothing turning it back off again for that media.
 ///
-/// A file on screen is found by its text - the harness serves every file as
-/// one line reading the file's own name ([servedSubtitle]). A track inside
-/// the video is read off [FakeVlcEngine.emit], the only snapshot carrying
-/// `subtitleTrack`.
+/// Whether a file is on is [showsFile], and a track inside the video
+/// [PlayedFilm.activeSubtitleId].
 ///
 /// Harness rules apply - `settle`, never `pumpAndSettle`, and every test
 /// unmounts in-body so no watchdog timer outlives it.
 library;
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show PlayerPanel;
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel_row.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
-import 'fake_vlc_engine.dart';
+import 'support/played_film.dart';
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
-void main() {
-  late FakeVlcEngine engine;
+void main() => onEveryEngine(_cases);
+
+void _cases() {
+  late PlayedFilm film;
 
   setUp(() {
-    engine = FakeVlcEngine();
-    installEngineMocks(engine: engine);
+    film = PlayedFilm();
+    installEngineMocks(film: film);
   });
   tearDown(removeEngineMocks);
 
@@ -56,16 +56,12 @@ void main() {
     subtitleDefault: SubtitleDefault.off,
   );
 
-  /// One healthy snapshot from the fake, past the screen's 250 ms throttle.
-  ///
-  /// This is the only thing in the harness that tells the screen which
-  /// subtitle track is on, and the natives send one on every ordinary tick as
-  /// well as on ESAdded.
+  /// One healthy report of the film, with the tracks as they are now.
   Future<void> tick(
     WidgetTester tester, [
     Map<String, Object?> partial = const <String, Object?>{},
   ]) async {
-    await engine.emit(partial);
+    await film.emit(partial);
     await tester.pump(const Duration(milliseconds: 400));
   }
 
@@ -83,8 +79,11 @@ void main() {
         subtitles: subtitles,
       );
 
-  /// Whether SkyStream is drawing the file [name].srt.
-  bool drawing(String name) => find.text('$name.srt').evaluate().isNotEmpty;
+  /// Whether the file [name].srt is on.
+  bool drawing(String name) => showsFile('/subs/$name.srt');
+
+  /// How often the engine was told to turn its subtitles off.
+  int turnedOff() => subtitlesAsked().where((id) => id == -1).length;
 
   /// The tracks inside the video, as the engine lists them - which it does
   /// once the demuxer has read them, well after the open.
@@ -93,9 +92,9 @@ void main() {
     List<Map<String, Object?>> tracks, {
     int active = -1,
   }) async {
-    engine.subtitle = tracks;
-    engine.activeSubtitleId = active;
-    await engine.bumpTracks();
+    film.subtitle = tracks;
+    film.activeSubtitleId = active;
+    await film.emit();
     await tester.pump(const Duration(milliseconds: 400));
   }
 
@@ -104,9 +103,9 @@ void main() {
   Future<void> openSubtitles(WidgetTester tester) async {
     final l10n = await english();
     await revealPlayerControls(tester);
-    await tester.tap(find.byTooltip(l10n.options));
+    await tester.tap(playerButton(PlayerStop.options));
     await settle(tester);
-    expect(find.byType(PlayerPanel), findsOneWidget);
+    expect(find.byKey(PlayerKeys.panel), findsOneWidget);
     await tester.tap(find.text(l10n.subtitles));
     await settle(tester);
   }
@@ -132,24 +131,20 @@ void main() {
 
       expect(drawing('english'), isFalse);
       expect(drawing('french'), isFalse);
-      expect(
-        engine.methods,
-        isNot(contains('addSubtitle')),
-        reason: 'the files are SkyStream\'s to draw, not libVLC\'s',
-      );
+      expect(filesAdded(), 0, reason: 'the engine has them with its source');
 
       await openSubtitles(tester);
       expect(
-        find.widgetWithText(PanelRow, 'english'),
+        panelText('english'),
         findsOneWidget,
         reason: 'Off is a default: the viewer can still turn one on',
       );
-      expect(find.widgetWithText(PanelRow, 'french'), findsOneWidget);
+      expect(panelText('french'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
 
-    testWidgets('turns off an embedded track libVLC selected for itself', (
+    testWidgets('turns off an embedded track the engine selected for itself', (
       tester,
     ) async {
       await pumpPlayer(
@@ -164,7 +159,7 @@ void main() {
         <String, Object?>{'id': 3, 'name': 'Track 3'},
       ], active: 3);
 
-      expect(engine.activeSubtitleId, -1);
+      expect(film.activeSubtitleId, -1);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -177,21 +172,21 @@ void main() {
         preloadedStreams: <StreamResult>[source('/sources/alpha.mkv')],
         settings: off,
       );
-      final int before = engine.callsTo('disableSubtitle').length;
+      final int before = turnedOff();
 
       // An engine that keeps reporting the same selected track: a backend that
       // ignored the disable, or simply the next four snapshots before it took
       // effect. Restating a fact is not a second fact.
-      engine.subtitle = const <Map<String, Object?>>[
+      film.subtitle = const <Map<String, Object?>>[
         <String, Object?>{'id': 3, 'name': 'Track 3'},
       ];
       for (var i = 0; i < 4; i++) {
-        engine.activeSubtitleId = 3;
+        film.activeSubtitleId = 3;
         await tick(tester);
       }
 
       expect(
-        engine.callsTo('disableSubtitle').length - before,
+        turnedOff() - before,
         1,
         reason:
             'applied once per media. A rule that fired on every tick could '
@@ -219,7 +214,7 @@ void main() {
       expect(drawing('english'), isFalse, reason: 'started off, as asked');
 
       await openSubtitles(tester);
-      await tester.tap(find.widgetWithText(PanelRow, 'english'));
+      await tester.tap(panelText('english'));
       await settle(tester);
 
       expect(
@@ -227,7 +222,7 @@ void main() {
         isTrue,
         reason: 'Off is a default, not a lock: the menu still works',
       );
-      final int disables = engine.callsTo('disableSubtitle').length;
+      final int disables = turnedOff();
 
       // Time passes with the pick in place. Nothing may take it away.
       for (var i = 0; i < 4; i++) {
@@ -235,7 +230,7 @@ void main() {
       }
       expect(drawing('english'), isTrue);
       expect(
-        engine.callsTo('disableSubtitle').length,
+        turnedOff(),
         disables,
         reason: 'the rule stood down when the panel opened and never returns',
       );
@@ -277,7 +272,7 @@ void main() {
             'a failover nobody asked for must not switch subtitles on behind '
             'a viewer who set the default to Off',
       );
-      expect(engine.activeSubtitleId, -1);
+      expect(film.activeSubtitleId, -1);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -297,18 +292,23 @@ void main() {
       await tick(tester);
 
       await openSubtitles(tester);
-      await tester.tap(find.widgetWithText(PanelRow, 'english'));
+      await tester.tap(panelText('english'));
       await settle(tester);
       expect(drawing('english'), isTrue);
+      // The engine says that it is on.
+      await tick(tester);
 
-      // The source drops after playing and is reopened: new media to libVLC,
-      // the same film to the viewer, who was reading it. A reopen restores
-      // the position, and what was on screen goes back with it - the way a
-      // track inside the video is put back after one.
+      // The source drops after playing and is reopened: new media to the
+      // engine, the same film to the viewer, who was reading it. A reopen
+      // restores the position, and what was on screen goes back with it - the
+      // way a track inside the video is put back after one.
       await tick(tester, <String, Object?>{
         'state': 'error',
         'errorDescription': 'the socket closed',
       });
+      await settle(tester);
+      // The app gives the server a second before it opens the source again.
+      await tester.pump(const Duration(seconds: 1));
       await settle(tester);
       await tick(tester);
 
@@ -339,11 +339,11 @@ void main() {
 
       expect(drawing('english'), isTrue);
       expect(drawing('french'), isFalse);
-      expect(engine.methods, isNot(contains('addSubtitle')));
+      expect(filesAdded(), 0);
       expect(
-        engine.methods,
-        isNot(contains('disableSubtitle')),
-        reason: 'libVLC had nothing on, so there was nothing to turn off',
+        turnedOff(),
+        0,
+        reason: 'the engine had nothing on, so there was nothing to turn off',
       );
 
       await tester.pumpWidget(const SizedBox());
@@ -401,7 +401,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
 
-    testWidgets('keeps an embedded track libVLC selected for itself', (
+    testWidgets('keeps an embedded track the engine selected for itself', (
       tester,
     ) async {
       await pumpPlayer(
@@ -416,8 +416,8 @@ void main() {
       await tick(tester);
       await tick(tester);
 
-      expect(engine.activeSubtitleId, 3);
-      expect(engine.methods, isNot(contains('disableSubtitle')));
+      expect(film.activeSubtitleId, 3);
+      expect(turnedOff(), 0);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -430,17 +430,16 @@ void main() {
         settings: auto,
       );
 
-      // libVLC turns an embedded track on by itself only when the file flags
-      // it as the default, so a film carrying English subtitles started
-      // without them.
+      // Only its name says the language, which an engine need not read: a film
+      // carrying English subtitles would start without them.
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 3, 'name': 'Track 1 - [French]'},
-        <String, Object?>{'id': 4, 'name': 'Track 2 - [English]'},
+        <String, Object?>{'id': 3, 'name': 'French'},
+        <String, Object?>{'id': 4, 'name': 'English'},
       ]);
       await tick(tester);
       await tick(tester);
 
-      expect(engine.activeSubtitleId, 4);
+      expect(film.activeSubtitleId, 4);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -455,23 +454,23 @@ void main() {
 
       // A resumed MKV: the audio is listed and on before the demuxer has got
       // to the subtitles, so Auto's first look finds none.
-      engine.audio = const <Map<String, Object?>>[
+      film.audio = const <Map<String, Object?>>[
         <String, Object?>{'id': 1, 'name': 'Track 1 - [English]'},
       ];
-      engine.activeAudioId = 1;
-      await engine.bumpTracks();
+      film.activeAudioId = 1;
+      await film.emit();
       await tester.pump(const Duration(milliseconds: 400));
       await tick(tester);
-      expect(engine.activeSubtitleId, -1);
+      expect(film.activeSubtitleId, -1);
 
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 3, 'name': 'Track 2 - [French]'},
-        <String, Object?>{'id': 4, 'name': 'Track 3 - [English]'},
+        <String, Object?>{'id': 3, 'name': 'French'},
+        <String, Object?>{'id': 4, 'name': 'English'},
       ]);
       await tick(tester);
       await tick(tester);
 
-      expect(engine.activeSubtitleId, 4);
+      expect(film.activeSubtitleId, 4);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -486,13 +485,13 @@ void main() {
       );
 
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 3, 'name': 'Forced - [English]'},
-        <String, Object?>{'id': 4, 'name': 'SDH - [English]'},
+        <String, Object?>{'id': 3, 'name': 'English Forced'},
+        <String, Object?>{'id': 4, 'name': 'English SDH'},
       ], active: 3);
       await tick(tester);
       await tick(tester);
 
-      expect(engine.activeSubtitleId, 4);
+      expect(film.activeSubtitleId, 4);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -543,21 +542,21 @@ void main() {
 
       // Still opening: the audio is listed and on, nothing has played and
       // the subtitles are not listed yet.
-      engine.audio = const <Map<String, Object?>>[
+      film.audio = const <Map<String, Object?>>[
         <String, Object?>{'id': 1, 'name': 'Track 1 - [English]'},
       ];
-      engine.activeAudioId = 1;
-      await engine.bumpTracks(<String, Object?>{'state': 'paused'});
+      film.activeAudioId = 1;
+      await film.emit(<String, Object?>{'state': 'opening', 'position': 0});
       await tester.pump(const Duration(milliseconds: 400));
       expect(drawing('spanish'), isFalse);
 
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 4, 'name': 'Track 2 - [English]'},
+        <String, Object?>{'id': 4, 'name': 'English'},
       ]);
       await tick(tester, <String, Object?>{'position': 3000});
       await tick(tester, <String, Object?>{'position': 4500});
 
-      expect(engine.activeSubtitleId, 4);
+      expect(film.activeSubtitleId, 4);
       expect(drawing('spanish'), isFalse);
       expect(drawing('french'), isFalse);
 
@@ -576,16 +575,16 @@ void main() {
         ],
         settings: auto,
       );
-      engine.audio = const <Map<String, Object?>>[
+      film.audio = const <Map<String, Object?>>[
         <String, Object?>{'id': 1, 'name': 'Track 1 - [English]'},
       ];
-      engine.activeAudioId = 1;
+      film.activeAudioId = 1;
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 4, 'name': 'Track 2 - [English]'},
+        <String, Object?>{'id': 4, 'name': 'English'},
       ]);
       await tick(tester);
       await tick(tester);
-      expect(engine.activeSubtitleId, 4, reason: 'Auto turned it on');
+      expect(film.activeSubtitleId, 4, reason: 'Auto turned it on');
 
       // The source drops and the media is opened again. The new media lists
       // its audio first, and its subtitles a moment later.
@@ -594,19 +593,22 @@ void main() {
         'errorDescription': 'the socket closed',
       });
       await settle(tester);
-      engine.subtitle = const <Map<String, Object?>>[];
-      engine.activeSubtitleId = -1;
-      await engine.bumpTracks(<String, Object?>{'state': 'paused'});
+      // The app gives the server a second before it opens the source again.
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
+      film.subtitle = const <Map<String, Object?>>[];
+      film.activeSubtitleId = -1;
+      await film.emit(<String, Object?>{'state': 'opening', 'position': 0});
       await tester.pump(const Duration(milliseconds: 400));
 
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 7, 'name': 'Track 2 - [English]'},
+        <String, Object?>{'id': 7, 'name': 'English'},
       ]);
       await tick(tester, <String, Object?>{'position': 3000});
       await tick(tester, <String, Object?>{'position': 4500});
 
       expect(
-        engine.activeSubtitleId,
+        film.activeSubtitleId,
         7,
         reason: 'the viewer was reading English, and this media has it',
       );
@@ -623,49 +625,22 @@ void main() {
       );
       await tick(tester);
       await openSubtitles(tester);
-      final int sets = engine.callsTo('setSubtitleTrack').length;
+      final int sets = subtitlesAsked().length;
 
       await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 4, 'name': 'Track 1 - [English]'},
+        <String, Object?>{'id': 4, 'name': 'English'},
       ]);
       await tick(tester);
       await tick(tester);
 
-      expect(engine.callsTo('setSubtitleTrack').length, sets);
-      expect(engine.activeSubtitleId, -1);
+      expect(subtitlesAsked().length, sets);
+      expect(film.activeSubtitleId, -1);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
   });
 
   group('a file and a track inside the video', () {
-    testWidgets('are never on together: libVLC\'s own goes off under a file', (
-      tester,
-    ) async {
-      await pumpPlayer(
-        tester,
-        preloadedStreams: <StreamResult>[
-          source(
-            '/sources/alpha.mkv',
-            subtitles: <SubtitleFile>[sub('english', 'en')],
-          ),
-        ],
-        settings: auto,
-      );
-      await tick(tester);
-      expect(drawing('english'), isTrue);
-
-      // The media turns one of its own on, as it may at any time.
-      await embed(tester, const <Map<String, Object?>>[
-        <String, Object?>{'id': 3, 'name': 'Track 3'},
-      ], active: 3);
-
-      expect(engine.activeSubtitleId, -1);
-      expect(drawing('english'), isTrue);
-
-      await tester.pumpWidget(const SizedBox());
-    }, variant: texturePlatform);
-
     testWidgets('picking the track inside the video takes the file off', (
       tester,
     ) async {
@@ -686,17 +661,17 @@ void main() {
       expect(drawing('english'), isTrue);
 
       await openSubtitles(tester);
-      await tester.tap(find.widgetWithText(PanelRow, 'Commentary'));
+      await tester.tap(panelText('Commentary'));
       await settle(tester);
       await tick(tester);
 
-      expect(engine.activeSubtitleId, 3);
+      expect(film.activeSubtitleId, 3);
       expect(drawing('english'), isFalse);
 
       // And it stays on: nothing is left believing a file is showing.
       await tick(tester);
       await tick(tester);
-      expect(engine.activeSubtitleId, 3);
+      expect(film.activeSubtitleId, 3);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);
@@ -717,11 +692,11 @@ void main() {
       final l10n = await english();
 
       await openSubtitles(tester);
-      await tester.tap(find.widgetWithText(PanelRow, l10n.off));
+      await tester.tap(panelText(l10n.off));
       await settle(tester);
 
       expect(drawing('english'), isFalse);
-      expect(engine.activeSubtitleId, -1);
+      expect(film.activeSubtitleId, -1);
 
       await tester.pumpWidget(const SizedBox());
     }, variant: texturePlatform);

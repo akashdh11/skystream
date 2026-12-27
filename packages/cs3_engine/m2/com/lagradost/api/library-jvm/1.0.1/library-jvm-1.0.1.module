@@ -11,7 +11,7 @@
   },
   "createdBy": {
     "gradle": {
-      "version": "9.4.1"
+      "version": "9.9.3"
     }
   },
   "variants": [
@@ -37,11 +37,11 @@
         {
           "name": "library-jvm-1.0.1.jar",
           "url": "library-jvm-1.0.1.jar",
-          "size": 2910144,
-          "sha512": "95e96f4c870d265ac399b971dd0fdb82a9b661440490619dee19d99c33bac9cb4f2364249705b4ee5d43770035b3284ce15ca482bdfe7eda0126bf4bca31d006",
-          "sha256": "46da83d33c8d875b735d7a11db18d2d43fb92f93aed9d573f71db5dc1dcad2f1",
-          "sha1": "dab10bee2a412c2f87b0f24b9bcc8adc6312fc30",
-          "md5": "166713d518626b11f53dedbdca2edb2b"
+          "size": 2929543,
+          "sha512": "370ab60ed12020f4be6082faed86636c1b2e04992aa3619024b584292d86d85005337ff2ba9b38cd5d768843863cd67db65c2d3b6d4d110e5a2d92c064ab6e02",
+          "sha256": "a54f478e54122f478f0945cc16201b0f5b73207c0f8ce13df2bce604088f6f56",
+          "sha1": "129f631c65d12b9e0410382151be3a55aac17912",
+          "md5": "9934af9c47090a21056dcb7110635640"
         }
       ]
     },
@@ -181,11 +181,11 @@
         {
           "name": "library-jvm-1.0.1.jar",
           "url": "library-jvm-1.0.1.jar",
-          "size": 2910144,
-          "sha512": "95e96f4c870d265ac399b971dd0fdb82a9b661440490619dee19d99c33bac9cb4f2364249705b4ee5d43770035b3284ce15ca482bdfe7eda0126bf4bca31d006",
-          "sha256": "46da83d33c8d875b735d7a11db18d2d43fb92f93aed9d573f71db5dc1dcad2f1",
-          "sha1": "dab10bee2a412c2f87b0f24b9bcc8adc6312fc30",
-          "md5": "166713d518626b11f53dedbdca2edb2b"
+          "size": 2929543,
+          "sha512": "370ab60ed12020f4be6082faed86636c1b2e04992aa3619024b584292d86d85005337ff2ba9b38cd5d768843863cd67db65c2d3b6d4d110e5a2d92c064ab6e02",
+          "sha256": "a54f478e54122f478f0945cc16201b0f5b73207c0f8ce13df2bce604088f6f56",
+          "sha1": "129f631c65d12b9e0410382151be3a55aac17912",
+          "md5": "9934af9c47090a21056dcb7110635640"
         }
       ]
     },
@@ -204,11 +204,11 @@
         {
           "name": "library-jvm-1.0.1-sources.jar",
           "url": "library-jvm-1.0.1-sources.jar",
-          "size": 252900,
-          "sha512": "6720a1e746eafef13bb2e42bdc1edb6343e94d4987991722a071ed1dbfcab5a64fcf964fb38ef15c2ea0e91839ad8ea9b9adc30cd8256eccb02d64187ce0083f",
-          "sha256": "823fae5b863162eee672aa20c8e5084c0479ee3ebc523647e3386957778b3e83",
-          "sha1": "91e2eff82d7f2620991eb70fa60f588b7aba6426",
-          "md5": "9c26efb5a8bfc241eee56543e5d51718"
+          "size": 253404,
+          "sha512": "b74a37beaf5ed09d1fcc24d0a756fe6031fcbdbc68e20e47bdbe4b15371c388180d2cc550c6dc8d073a5a271fa00615c011fe348307f0cd1a1df81f3a3b71842",
+          "sha256": "4d4dd1b26fc404dfaaf7ce6929b3a2c63b5c4a10ef4238567c407307144d324f",
+          "sha1": "ebcf6b76c7d25a20f5657dfb447031b38c702b30",
+          "md5": "17b52531da4f876fa141363180f31450"
         }
       ]
     }

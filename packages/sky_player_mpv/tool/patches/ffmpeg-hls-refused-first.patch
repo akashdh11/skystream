@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: take the length from the first playlist that is
+ there
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1.
+
+The length of a film, and whether one can seek in it, were those of the very first
+variant's playlist. Where a server refused that one the film had no length and
+stood where it was, though all others played. The first one that has any parts says
+it now.
+
+Its test: test/engine/real_lists_test.dart, on a real mpv.
+---
+ libavformat/hls.c | 34 ++++++++++++++++++++++------------
+ 1 file changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 19cdfe1..b1a6c5f 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -980,9 +980,21 @@ static const char *skip_to_first_line(const char *p)
+     return p + strspn(p, " \t\r\n");
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: the playlist that says how long all is, and
++ * whether one can seek in it, is the first variant's that has parts. The very first
++ * may have been refused. NULL if none has any. */
++static const struct playlist *telling_playlist(const HLSContext *c)
++{
++    for (int i = 0; i < c->n_variants; i++)
++        if (c->variants[i]->n_playlists && c->variants[i]->playlists[0]->n_segments)
++            return c->variants[i]->playlists[0];
++    return NULL;
++}
++
+ static int parse_playlist(HLSContext *c, const char *url,
+                           struct playlist *pls, AVIOContext *in)
+ {
++    const struct playlist *telling;
+     int ret = 0, is_segment = 0, is_variant = 0;
+     int64_t duration = 0;
+     enum KeyType key_type = KEY_NONE;
+@@ -1346,17 +1358,14 @@ fail:
+     if (close_in)
+         ff_format_io_close(c->ctx, &in);
+     c->ctx->ctx_flags = c->ctx->ctx_flags & ~(unsigned)AVFMTCTX_UNSEEKABLE;
+-    if (!c->n_variants || !c->variants[0]->n_playlists ||
+-        !c->variants[0]->playlists[0]->n_segments)
++    telling = telling_playlist(c);
++    if (!telling)
+         c->ctx->ctx_flags |= AVFMTCTX_UNSEEKABLE;
+ 
+-    if (c->n_variants && c->variants[0]->n_playlists &&
+-        c->variants[0]->playlists[0]->type == PLS_TYPE_EVENT &&
+-        !c->variants[0]->playlists[0]->finished) {
+-        struct playlist *p = c->variants[0]->playlists[0];
++    if (telling && telling->type == PLS_TYPE_EVENT && !telling->finished) {
+         int64_t duration = 0;
+-        for (int i = 0; i < p->n_segments; i++)
+-            duration += p->segments[i]->duration;
++        for (int i = 0; i < telling->n_segments; i++)
++            duration = av_sat_add64(duration, telling->segments[i]->duration);
+         c->ctx->duration = duration;
+     }
+ 
+@@ -2695,6 +2704,7 @@ static int hls_close(AVFormatContext *s)
+ static int hls_read_header(AVFormatContext *s)
+ {
+     HLSContext *c = s->priv_data;
++    const struct playlist *telling;
+     int ret = 0, i;
+     int64_t highest_cur_seq_no = 0;
+ 
+@@ -2769,11 +2779,11 @@ static int hls_read_header(AVFormatContext *s)
+ 
+     /* Calculate the total duration of the stream if all segments are
+      * available (finished or EVENT playlists). */
+-    if (c->variants[0]->playlists[0]->finished ||
+-        c->variants[0]->playlists[0]->type == PLS_TYPE_EVENT) {
++    telling = telling_playlist(c);
++    if (telling && (telling->finished || telling->type == PLS_TYPE_EVENT)) {
+         int64_t duration = 0;
+-        for (i = 0; i < c->variants[0]->playlists[0]->n_segments; i++)
+-            duration += c->variants[0]->playlists[0]->segments[i]->duration;
++        for (i = 0; i < telling->n_segments; i++)
++            duration = av_sat_add64(duration, telling->segments[i]->duration);
+         s->duration = duration;
+     }
+ 

@@ -2,8 +2,11 @@ package dev.akash.cs3engine
 
 import android.content.Context
 import com.fasterxml.jackson.databind.JsonNode
+import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import dev.akash.cs3engine.host.HostHooks
@@ -21,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class EngineUiTest {
     private fun cs3(className: String): File {
@@ -209,8 +213,9 @@ class EngineUiTest {
     fun `a links call doesn't time out while its extension's full-screen window shows, and says it showed`() = runBlocking {
         // Phase 7c's §4: a game left open past its call's time keeps the call; its end, with no links, says so.
         val host = Host()
-        // The screen's own hold on the shared clock ends at once here: only the full-screen window holds the call.
-        val engine = Engine(TestLoader, { context }, "test", host, waitingHoldLimitMs = 50)
+        // The screen's own hold on the shared clock ends at once here: only the full-screen window holds the call. One
+        // that has found nothing gets no longer than the others here.
+        val engine = Engine(TestLoader, { context }, "test", host, waitingHoldLimitMs = 50, noLinksLimitMs = 300)
         val file = cs3(GamePlugin::class.java.name)
         engine.answer("loadPlugin", "path" to file.path)
         fun showFor(ms: Long, fullScreen: Boolean) {
@@ -270,6 +275,70 @@ class EngineUiTest {
         }
         Unit
     }
+
+    @Test
+    fun `a dialog that comes up in a call made ahead opens no screen, as it does while a person waits`() = runBlocking {
+        // The next episode's links, asked for while this one plays: "Pick a server" would come up over the picture.
+        val host = Host()
+        val engine = Engine(TestLoader, { context }, "test", host)
+
+        /** How a dialog, and then a page, are sorted while [method] runs. */
+        suspend fun sorted(method: String, vararg more: Pair<String, Any?>): Pair<Sorting?, Sorting?> {
+            // An extension of its own each time: for 5 s after a call that a person waited on, its windows are theirs.
+            val file = cs3(DialogPlugin::class.java.name)
+            var dialog: Sorting? = null
+            var page: Sorting? = null
+            DialogApi.show = {
+                dialog = host.popups!!.sort(file, holdsPage = false).also { (it as? Sorting.Show)?.session?.end("closed") }
+                // Its end too, or every call's clock stands still while it shows, in the tests after this one as well.
+                page = host.popups!!.sortPage(file).also { (it as? Sorting.Show)?.session?.end("closed") }
+            }
+            engine.answer("loadPlugin", "path" to file.path)
+            engine.answer(method, "provider" to "Test dialog", "plugin" to file.path, "url" to "title", "data" to "title", *more)
+            engine.answer("unloadPlugin", "path" to file.path)
+            return dialog to page
+        }
+        try {
+            for (method in listOf("load", "loadLinks")) {
+                assertTrue(sorted(method).first is Sorting.Show, "$method: a person waits")
+                // It stays a call of its extension: a background page that comes up is one it may wait on.
+                assertEquals(Sorting.Keep to Sorting.Drop, sorted(method, "ahead" to true), method)
+                for (other in listOf(false, null, "true", 1)) {
+                    assertTrue(sorted(method, "ahead" to other).first is Sorting.Show, "$method: only true says so, not $other")
+                }
+            }
+        } finally {
+            DialogApi.show = null
+        }
+        Unit
+    }
+
+    @Test
+    fun `a call made ahead takes nothing from one a person makes at the same time`() = runBlocking {
+        val host = Host()
+        val engine = Engine(TestLoader, { context }, "test", host)
+        val file = cs3(DialogPlugin::class.java.name)
+        val sorted = Collections.synchronizedList(mutableListOf<Sorting>())
+        fun dialog() {
+            sorted += host.popups!!.sort(file, holdsPage = false).also { (it as? Sorting.Show)?.session?.end("closed") }
+        }
+        engine.answer("loadPlugin", "path" to file.path)
+        DialogApi.show = {
+            // While the person's call runs, the other one comes, shows a dialog, and goes.
+            DialogApi.show = ::dialog
+            runBlocking { engine.answer("loadLinks", "provider" to "Test dialog", "data" to "next", "ahead" to true) }
+            dialog()
+        }
+        try {
+            engine.answer("loadLinks", "provider" to "Test dialog", "data" to "this")
+            assertEquals(2, sorted.size)
+            assertTrue(sorted.all { it is Sorting.Show }, "the person waits all the while: $sorted")
+        } finally {
+            DialogApi.show = null
+            engine.answer("unloadPlugin", "path" to file.path)
+        }
+        Unit
+    }
 }
 
 /** A plugin with a settings screen, counting its loads. */
@@ -319,7 +388,38 @@ class UnloadedPlugin : Plugin() {
     }
 }
 
-/** A plugin whose one provider's links run [GameApi.duringLinks], as Ayu's games show their full-screen window there. */
+/** A plugin whose one provider's title and links run [DialogApi.show]: an extension that asks something first. */
+class DialogPlugin : Plugin() {
+    override fun load(context: Context) {
+        registerMainAPI(DialogApi())
+    }
+}
+
+class DialogApi : MainAPI() {
+    override var name = "Test dialog"
+
+    override suspend fun load(url: String): LoadResponse {
+        show?.invoke()
+        return newMovieLoadResponse("Test title", url, TvType.Movie, url)
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean {
+        show?.invoke()
+        return true
+    }
+
+    companion object {
+        @JvmStatic
+        var show: (() -> Unit)? = null
+    }
+}
+
+/** A plugin whose one provider's links run [GameApi.duringLinks], as Aro's games show their full-screen window there. */
 class GamePlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(GameApi())

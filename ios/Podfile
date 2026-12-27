@@ -1,16 +1,17 @@
-# Uncomment this line to define a global platform for your project
-# 15.6, matching the Runner target. The project-level configurations and
-# this file both used to say 15.0 while the target said 15.6, so pods were
-# built against a floor the app does not actually support.
-platform :ios, '15.6'
+# The same as every IPHONEOS_DEPLOYMENT_TARGET of the Runner project, or pods
+# are built for a system the app doesn't run on.
+platform :ios, '18.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
 project 'Runner', {
-  'Debug' => :debug,
-  'Profile' => :release,
-  'Release' => :release,
+  'Debug-production' => :debug,
+  'Profile-production' => :release,
+  'Release-production' => :release,
+  'Debug-preview' => :debug,
+  'Profile-preview' => :release,
+  'Release-preview' => :release,
 }
 
 def flutter_root
@@ -32,22 +33,6 @@ flutter_ios_podfile_setup
 
 target 'Runner' do
   use_frameworks!
-
-  # MobileVLCKit downloads from download.videolan.org (by choice since 3.7.4,
-  # 2026-10-02). That host is the only place VideoLAN publishes these
-  # frameworks -- no mirror carries /pub/cocoapods/, there are no upstream
-  # GitHub release assets, and the SPM manifest points back at the same host
-  # -- so when it went down on 2026-09-20 `pod install` died on
-  # `curl (7) Failed to connect` and took the iOS build with it. A podspec
-  # `source` accepts exactly one URL, so unlike
-  # packages/vlc_player/windows/CMakeLists.txt there is no mirror list to fall
-  # back to.
-  #
-  # 3.7.3 was served from a SkyStream release asset after that outage. If the
-  # host fails again, do the same; the `description` field in
-  # vendor/MobileVLCKit.podspec.json has the steps. CocoaPods enforces the
-  # sha256 either way.
-  pod 'MobileVLCKit', :podspec => 'vendor/MobileVLCKit.podspec.json'
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do

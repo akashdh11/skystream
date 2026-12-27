@@ -1,0 +1,20 @@
+{
+ "what": "v2 opened again; pulled 3 to 4 s later (trackTasks ran, start's own restart comes after 5 s)",
+ "tasks": {
+  "2871716491": "film killed in the last step"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/2871716491": "{\"url\":\"http://10.0.2.2:18481/slow1500/sample-paused-parts.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797931626309,\"taskId\":\"2871716491\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-paused-parts\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":2,\"progress\":1.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{&quot;2871716491&quot;:{&quot;taskId&quot;:&quot;2871716491&quot;,&quot;url&quot;:&quot;http://10.0.2.2:18481/slow1500/sample-paused-parts.mkv&quot;,&quot;filename&quot;:&quot;Sample Film.mkv&quot;,&quot;headers&quot;:{&quot;Referer&quot;:&quot;https://films.example/&quot;},&quot;directory&quot;:&quot;storage/emulated/0/Download/Skystream/Sample Film&quot;,&quot;baseDirectory&quot;:4,&quot;group&quot;:&quot;default&quot;,&quot;updates&quot;:3,&quot;retries&quot;:3,&quot;retriesRemaining&quot;:3,&quot;allowPause&quot;:true,&quot;metaData&quot;:&quot;https://films.example/watch/sample-paused-parts&quot;,&quot;displayName&quot;:&quot;Sample Film.mkv&quot;,&quot;creationTime&quot;:1797931626309,&quot;taskType&quot;:&quot;DownloadTask&quot;}}</string>\n</map>\n"
+ },
+ "disk": {
+  "cache/com.bbflight.background_downloader-1916329270": [
+   16777547,
+   1797931637604
+  ],
+  "/storage/emulated/0/Download/Skystream/Sample Film/Sample Film.mkv": [
+   634880,
+   1797931637680
+  ]
+ }
+}

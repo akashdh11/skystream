@@ -7,11 +7,19 @@ library;
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_test/sky_test.dart' show ScriptedAdapter;
+import 'package:skystream/common/accounts/service_check.dart';
+import 'package:skystream/common/app_info/app_version.dart'
+    show keptAppVersionProvider;
+import 'package:skystream/core/network/dio_client_provider.dart'
+    show dioClientProvider;
 import 'package:skystream/features/player/domain/entity/subtitle_model.dart';
-import 'package:skystream/features/player/presentation/subtitle_search_provider.dart';
+import 'package:skystream/features/player/domain/subtitle_source_fault.dart';
+import 'package:skystream/features/player/application/subtitle_search_provider.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
 
 typedef _Call = ({
@@ -20,6 +28,7 @@ typedef _Call = ({
   int? tmdbId,
   int? season,
   int? episode,
+  bool? isFilm,
   String? language,
   CancelToken? cancelToken,
 });
@@ -49,6 +58,7 @@ class _RecordingProvider extends SubtitleProvider {
     int? tmdbId,
     int? season,
     int? episode,
+    bool? isFilm,
     String? language,
     CancelToken? cancelToken,
   }) {
@@ -58,6 +68,7 @@ class _RecordingProvider extends SubtitleProvider {
       tmdbId: tmdbId,
       season: season,
       episode: episode,
+      isFilm: isFilm,
       language: language,
       cancelToken: cancelToken,
     );
@@ -76,6 +87,14 @@ OnlineSubtitle _sub(String id, String source) => OnlineSubtitle(
   language: 'en',
   source: source,
   downloadUrl: '',
+);
+
+SubtitleSourceFault _refused(String source) =>
+    SubtitleSourceFault(source, const ServiceRefused(ServiceRefusal.key));
+
+SubtitleSourceFault _silent(String source) => SubtitleSourceFault(
+  source,
+  const ServiceNotChecked(ServiceSilence.noAnswer),
 );
 
 /// Lets the unawaited provider futures and the chained passes run.
@@ -425,9 +444,8 @@ void main() {
       expect(passes, 2, reason: 'id, then title: the chain ran out');
       expect(container.read(subtitleSearchProvider).value, isEmpty);
 
-      // The sheet's search button is its only Retry, and every provider
-      // turns its own network failure into `[]` - so an empty outcome is
-      // exactly the one a viewer asks again for, and must reach the network.
+      // The sheet's search button is its only Retry, and an empty outcome is
+      // exactly the one a viewer asks again for: it must reach the network.
       a.respond = (_, _) async => [_sub('1', 'A')];
       await notifier.search(query: 'The Film', imdbId: 'tt1');
       await _settle();
@@ -438,11 +456,9 @@ void main() {
     });
 
     test('an identical tuple whose providers all threw runs again', () async {
-      // What a dead link really looks like from here: the providers swallow
-      // their own errors in production, but even one that throws is caught,
-      // counted as complete and ends the chain on `AsyncData([])`. That must
-      // not latch, or the button the viewer presses when the link comes back
-      // does nothing at all.
+      // Whatever a provider throws is caught, counted as complete and ends the
+      // chain on `AsyncData([])`. That must not latch, or the button the viewer
+      // presses when the link comes back does nothing at all.
       DioException down() => DioException(
         requestOptions: RequestOptions(path: '/subtitles'),
         type: DioExceptionType.connectionError,
@@ -458,7 +474,7 @@ void main() {
       expect(
         container.read(subtitleSearchProvider).value,
         isEmpty,
-        reason: 'a swallowed failure is indistinguishable from a miss',
+        reason: 'an error of no known kind is a miss',
       );
 
       a.respond = (_, _) async => [_sub('1', 'A')];
@@ -504,6 +520,144 @@ void main() {
         expect(a.calls[0].cancelToken!.isCancelled, isTrue);
       },
     );
+  });
+
+  group('(g) a source that could not be asked', () {
+    test('is kept with its reason, and nothing found is still data', () async {
+      a.respond = (_, _) => Future.error(_refused('A'));
+      await notifier.search(query: 'The Film', imdbId: 'tt1');
+      await _settle();
+      expect(container.read(subtitleSearchProvider).value, isEmpty);
+      expect(container.read(subtitleSearchProvider).hasError, isFalse);
+      expect(
+        [for (final fault in notifier.lastFaults) '$fault'],
+        ['SubtitleSourceFault(A, ServiceRefused(key))'],
+      );
+    });
+
+    test(
+      'is not asked again in the passes that follow; the others are',
+      () async {
+        a.respond = (_, _) => Future.error(_silent('A'));
+        b.respond = (n, _) async => n < 3 ? const [] : [_sub('1', 'B')];
+        await notifier.search(
+          query: 'The Show',
+          imdbId: 'tt1',
+          season: 2,
+          episode: 5,
+        );
+        await _settle();
+        expect(a.calls, hasLength(1));
+        expect(b.calls, hasLength(3));
+        expect(container.read(subtitleSearchProvider).value, hasLength(1));
+        expect(notifier.lastMode, SubtitleSearchMode.bySeasonAfterEpisodeMiss);
+        expect(notifier.lastFaults.single.source, 'A');
+      },
+    );
+
+    test('but one that answered, and could not be read, is, and is forgiven '
+        'once it can', () async {
+      a.respond = (n, _) => n == 1
+          ? Future.error(
+              const SubtitleSourceFault(
+                'A',
+                ServiceNotChecked(ServiceSilence.unreadable),
+              ),
+            )
+          : Future.value([_sub('1', 'A')]);
+      await notifier.search(query: 'The Film', imdbId: 'tt1', isFilm: true);
+      await _settle();
+      expect(a.calls, hasLength(2));
+      expect([for (final call in a.calls) call.isFilm], [true, true]);
+      expect(container.read(subtitleSearchProvider).value, hasLength(1));
+      expect(notifier.lastFaults, isEmpty);
+    });
+
+    test('ends the chain at once where nobody else is left', () async {
+      a.respond = (_, _) => Future.error(_silent('A'));
+      b.respond = (_, _) => Future.error(_silent('B'));
+      await notifier.search(
+        query: 'The Show',
+        imdbId: 'tt1',
+        season: 2,
+        episode: 5,
+      );
+      await _settle();
+      expect([a.calls.length, b.calls.length], [1, 1]);
+      expect(container.read(subtitleSearchProvider).value, isEmpty);
+      expect(notifier.lastFaults, hasLength(2));
+    });
+
+    test('that says so late is news to whoever shows the results', () async {
+      final late = Completer<List<OnlineSubtitle>>();
+      a.respond = (_, _) async => [_sub('1', 'A')];
+      b.respond = (_, _) => late.future;
+      await notifier.search(query: 'The Film', imdbId: 'tt1');
+      await _settle();
+      expect(notifier.lastFaults, isEmpty);
+      final before = seen.length;
+      late.completeError(_refused('B'));
+      await _settle();
+      expect(seen, hasLength(before + 1));
+      expect(seen.last.$1.value!.single.id, '1');
+      expect(notifier.lastFaults.single.source, 'B');
+      // The results have only just come.
+      expect(notifier.lateFaults, isEmpty);
+    });
+
+    test('is late where the results have been there for a while', () async {
+      var now = DateTime(2026);
+      await withClock(Clock(() => now), () async {
+        final late = Completer<List<OnlineSubtitle>>();
+        a.respond = (_, _) async => [_sub('1', 'A')];
+        b.respond = (n, _) =>
+            n == 1 ? late.future : Future.error(_refused('B'));
+        await notifier.search(query: 'The Film', imdbId: 'tt1');
+        await _settle();
+        now = now.add(const Duration(milliseconds: 1100));
+        late.completeError(_refused('B'));
+        await _settle();
+        expect(notifier.lateFaults, notifier.lastFaults);
+        expect(notifier.lateFaults.single.source, 'B');
+
+        // The next search is another one.
+        await notifier.search(query: 'The Film', imdbId: 'tt1');
+        await _settle();
+        expect(notifier.lastFaults.single.source, 'B');
+        expect(notifier.lateFaults, isEmpty);
+      });
+    });
+
+    test(
+      'is asked again at the next press, whatever the others found',
+      () async {
+        a.respond = (_, _) async => [_sub('1', 'A')];
+        b.respond = (n, _) =>
+            n == 1 ? Future.error(_refused('B')) : Future.value(const []);
+        await notifier.search(query: 'The Film', imdbId: 'tt1');
+        await _settle();
+        await notifier.search(query: 'The Film', imdbId: 'tt1');
+        await _settle();
+        expect(b.calls, hasLength(2));
+        expect(notifier.lastFaults, isEmpty, reason: 'its key was mended');
+        await notifier.search(query: 'The Film', imdbId: 'tt1');
+        await _settle();
+        expect(b.calls, hasLength(2), reason: 'everybody has answered');
+      },
+    );
+
+    test('of the search before says nothing of this one', () async {
+      final late = Completer<List<OnlineSubtitle>>();
+      a.respond = (n, _) =>
+          n == 1 ? late.future : Future.value([_sub('2', 'A')]);
+      await notifier.search(query: 'The Film', imdbId: 'tt1');
+      await notifier.search(query: 'Another', imdbId: 'tt2');
+      await _settle();
+      late.completeError(_refused('A'));
+      await _settle();
+      expect(notifier.lastFaults, isEmpty);
+      expect(container.read(subtitleSearchProvider).value!.single.id, '2');
+    });
   });
 
   group('(f) lastMode is assigned before state on every pass', () {
@@ -584,6 +738,41 @@ void main() {
       expect(mode, SubtitleSearchMode.byTitleAfterIdMiss);
     });
   });
+
+  test(
+    "the services are told the app's version as soon as it is read",
+    () async {
+      SubtitleSearch.debugProviders = null;
+      final version = Completer<String>();
+      final net = ScriptedAdapter();
+      final local = ProviderContainer.test(
+        overrides: [
+          dioClientProvider.overrideWithValue(Dio()..httpClientAdapter = net),
+          keptAppVersionProvider.overrideWith((ref) => version.future),
+          playerSettingsProvider.overrideWithBuild(
+            (_, _) => const PlayerSettings(subdlApiKey: 'test-key'),
+          ),
+        ],
+      );
+      local.listen(subtitleSearchProvider, (_, _) {});
+      await local.read(playerSettingsProvider.future);
+      Future<Set<Object?>> toldOf(String query) async {
+        final before = net.calls.length;
+        await local.read(subtitleSearchProvider.notifier).search(query: query);
+        await _settle();
+        return {
+          for (final request in net.calls.skip(before))
+            if (request.uri.host == 'api.subdl.com')
+              request.headers['User-Agent'],
+        };
+      }
+
+      expect(await toldOf('A film'), {'SkyStream'});
+      version.complete('3.0.0 +42');
+      await _settle();
+      expect(await toldOf('Another film'), {'SkyStream v3.0.0'});
+    },
+  );
 
   test('initial mode is byTitle', () {
     expect(notifier.lastMode, SubtitleSearchMode.byTitle);

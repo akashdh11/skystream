@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] demux_lavf: know a playlist from the network by its first
+ line
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0.
+
+lavf takes a playlist for HLS only if its address or its type says so, too. Many a
+script sends the playlist of a film as a web page, from an address without an ending.
+The player had to ask for it a second time then, and a link that works only once was
+used up. What comes from the network may lead to other addresses of the network
+anyway, so there "#EXTM3U" is enough. For a file on this computer nothing changes.
+
+Its test: test/engine/real_unnamed_test.dart, on a real mpv.
+---
+ demux/demux_lavf.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
+index e902512..72dbab4 100644
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -467,6 +467,17 @@ static char *remove_prefix(char *s, const char *const *prefixes)
+ static const char *const prefixes[] =
+     {"ffmpeg://", "lavf://", "avdevice://", "av://", NULL};
+ 
++// lavf takes a playlist for HLS only if its address or its type says so, too, for a
++// file that isn't what it seems must not lead elsewhere. But many a script sends the
++// playlist of a film as a web page. What the network sends may only lead to other
++// addresses of the network anyway, so there the first line is enough.
++static bool begins_as_hls(const char *buf)
++{
++    if (strncmp(buf, "\xEF\xBB\xBF", 3) == 0)
++        buf += 3;
++    return strncmp(buf + strspn(buf, " \t\r\n"), "#EXTM3U", 7) == 0;
++}
++
+ static int lavf_check_file(demuxer_t *demuxer, enum demux_check check)
+ {
+     lavf_priv_t *priv = demuxer->priv;
+@@ -539,6 +550,8 @@ static int lavf_check_file(demuxer_t *demuxer, enum demux_check check)
+             if (nsize <= avpd.buf_size)
+                 final_probe = true;
+             avpd.buf_size = nsize;
++            if (s->is_network && avpd.mime_type && begins_as_hls((char *)avpd.buf))
++                avpd.mime_type = "application/vnd.apple.mpegurl";
+ 
+             priv->avif = av_probe_input_format2(&avpd, avpd.buf_size > 0, &score);
+         }

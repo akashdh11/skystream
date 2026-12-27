@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] win32: show the window with its first picture
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0.
+
+A new window was black until its first picture was drawn, for a second and more when
+the shaders had to be compiled. Now it comes up cloaked: it is there, in its place
+and with the keyboard, but nobody sees it until the picture is. That takes 1.5
+seconds at most, whatever becomes of the picture. With --force-window nothing changes.
+---
+ video/out/vo.c         | 14 ++++++++++++++
+ video/out/vo.h         |  3 +++
+ video/out/w32_common.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 55 insertions(+)
+
+diff --git a/video/out/vo.c b/video/out/vo.c
+index 1221b84..2c89927 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -138,6 +138,7 @@ struct vo_internal {
+     bool send_reset;                // send VOCTRL_RESET
+     bool paused;
+     bool visible;
++    bool told_picture;              // see tell_picture()
+     bool wakeup_on_done;
+     int queued_events;              // event mask for the user
+     int internal_events;            // event mask for us
+@@ -919,6 +920,15 @@ static void wait_until(struct vo *vo, int64_t target)
+     mp_mutex_unlock(&in->lock);
+ }
+ 
++// The window may have waited for this: w32_common.c.
++static void tell_picture(struct vo *vo, bool has_picture)
++{
++    if (!has_picture || vo->in->told_picture)
++        return;
++    vo->in->told_picture = true;
++    vo->driver->control(vo, VOCTRL_PICTURE_SHOWN, NULL);
++}
++
+ static bool render_frame(struct vo *vo)
+ {
+     struct vo_internal *in = vo->in;
+@@ -1011,6 +1021,7 @@ static bool render_frame(struct vo *vo)
+ 
+         stats_time_start(in->stats, "video-draw");
+ 
++        bool has_picture = frame->current; // the driver may own the frame then
+         in->visible = vo->driver->draw_frame(vo, frame);
+ 
+         stats_time_end(in->stats, "video-draw");
+@@ -1020,6 +1031,7 @@ static bool render_frame(struct vo *vo)
+         stats_time_start(in->stats, "video-flip");
+ 
+         vo->driver->flip_page(vo);
++        tell_picture(vo, has_picture);
+ 
+         struct vo_vsync_info vsync = {
+             .last_queue_display_time = -1,
+@@ -1105,8 +1117,10 @@ static void do_redraw(struct vo *vo)
+     frame->duration = -1;
+     mp_mutex_unlock(&in->lock);
+ 
++    bool has_picture = frame->current;
+     vo->driver->draw_frame(vo, frame);
+     vo->driver->flip_page(vo);
++    tell_picture(vo, has_picture);
+ 
+     if (frame != &dummy && !(vo->driver->caps & VO_CAP_FRAMEOWNER))
+         talloc_free(frame);
+diff --git a/video/out/vo.h b/video/out/vo.h
+index f24918d..1ef363e 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -123,6 +123,9 @@ enum mp_voctrl {
+     /* private to vo_gpu and vo_gpu_next */
+     VOCTRL_EXTERNAL_RESIZE,
+ 
++    // The first picture has just been handed over, and not only a background.
++    VOCTRL_PICTURE_SHOWN,
++
+     // Begin VO dragging.
+     VOCTRL_BEGIN_DRAGGING,
+ 
+diff --git a/video/out/w32_common.c b/video/out/w32_common.c
+index f4fd549..24de11b 100644
+--- a/video/out/w32_common.c
++++ b/video/out/w32_common.c
+@@ -36,6 +36,7 @@
+ #include "input/input.h"
+ #include "input/event.h"
+ #include "stream/stream.h"
++#include "video/mp_image.h"
+ #include "common/msg.h"
+ #include "common/common.h"
+ #include "vo.h"
+@@ -61,6 +62,10 @@ EXTERN_C IMAGE_DOS_HEADER __ImageBase;
+ #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+ #endif
+ 
++#ifndef DWMWA_CLOAK
++#define DWMWA_CLOAK 13
++#endif
++
+ #ifndef DWMWA_VISIBLE_FRAME_BORDER_THICKNESS
+ #define DWMWA_VISIBLE_FRAME_BORDER_THICKNESS 37
+ #endif
+@@ -122,6 +127,7 @@ struct vo_w32_state {
+     bool pending_reset_size;
+     bool window_state_changed;
+     bool pending_maximize;
++    bool cloaked;
+ 
+     RECT current_rect; // client rect of the window
+     RECT windowed_rect; // client rect of the window, when windowed.
+@@ -1068,6 +1074,28 @@ static void update_maximized_state(struct vo_w32_state *w32)
+     ShowWindow(w32->window, w32->opts->window_maximized ? SW_MAXIMIZE : SW_RESTORE);
+ }
+ 
++// Changed for SkyStream, 2026-12-28: a new window is black until its first picture
++// is drawn, which takes a second when its shaders have to be compiled. So it comes up
++// cloaked: it is there, in its place and with the keyboard, but nobody sees it. It
++// never stays so for longer than CLOAK_TIME, whatever becomes of the picture.
++#define CLOAK_TIMER ((UINT_PTR)DWMWA_CLOAK)
++#define CLOAK_TIME 1500 // ms
++
++static void set_cloaked(struct vo_w32_state *w32, bool cloaked)
++{
++    if (w32->cloaked == cloaked)
++        return;
++    BOOL value = cloaked;
++    if (FAILED(DwmSetWindowAttribute(w32->window, DWMWA_CLOAK, &value, sizeof(value))))
++        return; // the timer comes again
++    w32->cloaked = cloaked;
++    if (cloaked) {
++        SetTimer(w32->window, CLOAK_TIMER, CLOAK_TIME, NULL);
++    } else {
++        KillTimer(w32->window, CLOAK_TIMER);
++    }
++}
++
+ static void window_resize(struct vo_w32_state *w32);
+ static void window_set_pos(struct vo_w32_state *w32, RECT client_rect);
+ static void update_corners_pref(const struct vo_w32_state *w32);
+@@ -1722,6 +1750,9 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam,
+             set_ime_conversion_mode(w32, IME_CMODE_ALPHANUMERIC);
+             KillTimer(w32->window, (UINT_PTR)WM_CREATE);
+             return 0;
++        } else if (wParam == CLOAK_TIMER) {
++            set_cloaked(w32, false);
++            return 0;
+         }
+         break;
+     case WM_SHOWMENU:
+@@ -1992,6 +2023,9 @@ set_pos_done:
+     update_fullscreen_state(w32);
+ 
+     if (!is_visible(w32->window)) {
++        // --force-window shows a window without a picture.
++        if (vo->params && !vo->params->force_window && !w32->opts->window_minimized)
++            set_cloaked(w32, true);
+         if (w32->opts->window_minimized) {
+             ShowWindow(w32->window, SW_SHOWMINNOACTIVE);
+         } else if (w32->opts->window_maximized && !w32->current_fs) {
+@@ -2308,6 +2342,7 @@ static bool gui_thread_control_supports(int request)
+     case VOCTRL_UPDATE_PLAYBACK_STATE:
+     case VOCTRL_GET_DISPLAY_FPS:
+     case VOCTRL_GET_DISPLAY_RES:
++    case VOCTRL_PICTURE_SHOWN:
+     case VOCTRL_GET_DISPLAY_NAMES:
+     case VOCTRL_GET_ICC_PROFILE:
+     case VOCTRL_GET_FOCUSED:
+@@ -2402,6 +2437,9 @@ static int gui_thread_control(struct vo_w32_state *w32, int request, void *arg)
+ 
+         return VO_TRUE;
+     }
++    case VOCTRL_PICTURE_SHOWN:
++        set_cloaked(w32, false);
++        return VO_TRUE;
+     case VOCTRL_GET_WINDOW_ID: {
+         if (!w32->window)
+             return VO_NOTAVAIL;

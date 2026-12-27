@@ -19,7 +19,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertSame
 
 /**
- * An extension asking whether a class exists (WatchParty asks for CloudStream's player, to tell CloudStream
+ * An extension asking whether a class exists (WatchCircle asks for CloudStream's player, to tell CloudStream
  * from Nuvio) gets Android's answer, though the engine makes placeholders for the app classes it lacks.
  */
 class ProbeRewriteTest {

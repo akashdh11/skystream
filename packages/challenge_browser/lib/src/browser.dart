@@ -40,10 +40,6 @@ class ChallengeBrowser {
   bool _capturing = false;
   bool _disposed = false;
 
-  /// Windows: the isolated world's execution context for the current document; null until made, and
-  /// again after the page starts another.
-  Future<int>? _isolatedContext;
-
   static Future<BrowserCapabilities>? _capabilities;
 
   /// What this platform's backend can do: asked once.
@@ -98,19 +94,15 @@ class ChallengeBrowser {
     return _evaluateOverDevTools(script).timeout(timeout);
   }
 
-  /// WebView2's isolated world, over its DevTools protocol: one per document.
+  /// WebView2's isolated world, over its DevTools protocol.
+  ///
+  /// The world is asked for each time: a document has one of that name, and the engine finds it again. A number kept
+  /// here would outlive its document: nothing says when that goes ([PageStarted] comes while it still stands), and in
+  /// the next one's process the same number can be another world, the page's own even.
   Future<String> _evaluateOverDevTools(String script) async {
-    final context = _isolatedContext ??= _createIsolatedWorld();
-    final int contextId;
-    try {
-      contextId = await context;
-    } catch (_) {
-      if (identical(_isolatedContext, context)) _isolatedContext = null;
-      rethrow;
-    }
     final reply = await _devTools('Runtime.evaluate', {
       'expression': script,
-      'contextId': contextId,
+      'contextId': await _isolatedWorld(),
       'returnByValue': true,
     });
     if (reply['exceptionDetails'] case final Map<String, dynamic> details) {
@@ -120,7 +112,7 @@ class ChallengeBrowser {
     return jsonEncode(result is Map<String, dynamic> ? result['value'] : null);
   }
 
-  Future<int> _createIsolatedWorld() async {
+  Future<int> _isolatedWorld() async {
     final tree = await _devTools('Page.getFrameTree', const {});
     final frameId = ((tree['frameTree'] as Map<String, dynamic>)['frame'] as Map<String, dynamic>)['id'] as String;
     final world = await _devTools('Page.createIsolatedWorld', {'frameId': frameId, 'worldName': 'skystream'});
@@ -156,8 +148,38 @@ class ChallengeBrowser {
   /// The match is plain text on the whole URL, fragment included, as the engine normalizes it (a
   /// path after the host: `http://localhost/#token`). End each prefix after the host with `/`, so
   /// `http://localhost/` can't match `http://localhost.example.com/`, and check the stopped URL's
-  /// origin again before trusting it.
-  Future<void> setNavigationStops(List<String> prefixes) => _host.setNavigationStops(id, prefixes);
+  /// origin again before trusting it. A frame inside the page goes where it likes, and nothing is
+  /// reported of it. Not so on Linux: WebKit there doesn't say which of the two goes, so a frame
+  /// counts as the page.
+  Future<void> setNavigationStops(List<String> prefixes) async {
+    await _host.setNavigationStops(id, prefixes);
+    if (defaultTargetPlatform == TargetPlatform.windows) await _holdStops(prefixes);
+  }
+
+  bool _holdsStops = false;
+
+  /// WebView2 asks for a stopped redirect's address all the same now and then, so DevTools holds
+  /// what goes to [prefixes] before it is sent, and the plugin ends it there. An app's own scheme
+  /// sends nothing. Waited for: DevTools calls "may be processed out of order", and the next page
+  /// must find it so.
+  Future<void> _holdStops(List<String> prefixes) async {
+    final patterns = [
+      for (final prefix in prefixes)
+        if (prefix.startsWith('http'))
+          {
+            'resourceType': 'Document',
+            // `*` and `?` stand for other characters in a pattern unless a backslash is before them.
+            'urlPattern': '${prefix.replaceAllMapped(RegExp(r'[*?\\]'), (sign) => '\\${sign[0]}')}*',
+          },
+    ];
+    if (patterns.isNotEmpty) {
+      _holdsStops = true;
+      await _devTools('Fetch.enable', {'patterns': patterns});
+    } else if (_holdsStops) {
+      await _devTools('Fetch.disable', const {});
+      _holdsStops = false;
+    }
+  }
 
   /// Deletes [url]'s cookie [name], or all of its cookies when [name] is null.
   Future<void> deleteCookies(String url, {String? name}) => _host.deleteCookies(id, url, name);
@@ -246,8 +268,6 @@ class ChallengeBrowser {
 
   void _receive(PageEvent event) {
     if (_disposed) return;
-    // A new document: Windows' isolated world went with the old one.
-    if (event.kind == PageEventKind.pageStarted) _isolatedContext = null;
     final BrowserEvent? out = switch (event.kind) {
       PageEventKind.pageStarted => PageStarted(Uri.parse(event.url ?? '')),
       PageEventKind.pageFinished => PageFinished(Uri.parse(event.url ?? '')),

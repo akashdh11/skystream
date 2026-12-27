@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CloudStream</string>
+    <!-- What Android's own settings call the notifications of the downloads. The app's texts are in lib/l10n. -->
+    <string name="downloads_channel">Downloads</string>
 </resources>

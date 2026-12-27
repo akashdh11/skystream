@@ -1,37 +1,72 @@
 import 'dart:async';
-import 'dart:isolate';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
-import '../media/cenc.dart';
-import '../media/dash_manifest.dart';
-import '../network/http_defaults.dart';
 
-class ProxyOptions {
-  final List<String> mirrorHosts;
-  final List<String> keepCookies;
-  final String? referer;
+import '../../features/player/data/proxy/cookie_jar.dart'
+    show SiteOf, everyHostItsOwn;
+import '../../features/player/data/proxy/proxy_addresses.dart';
+import '../../features/player/data/proxy/proxy_isolate.dart';
+import '../../features/player/data/proxy/proxy_options.dart';
+import '../../features/player/data/proxy/proxy_server.dart';
+import '../../features/player/data/proxy/proxy_session.dart';
+import '../../features/player/data/proxy/server_habit.dart';
+import '../../features/player/data/proxy/several_reads.dart' show SlowWay;
+import '../../features/player/data/proxy/speed_trial.dart';
+import '../../features/player/domain/written_uri.dart';
 
-  ProxyOptions({
+export '../../common/net/local_proxy_provider.dart' show localProxyProvider;
+export '../../features/player/data/proxy/interceptor_fetch.dart'
+    show ProxyInterceptorRoute;
+export '../../features/player/data/proxy/proxy_options.dart'
+    show ProxyOptions, mirrorHostMatches;
+export '../../features/player/data/proxy/proxy_server.dart'
+    show DohProvider, DohSettings, ProxyStats;
+export '../../features/player/data/proxy/proxy_session.dart'
+    show ProxySessionAddress, ProxySessionSpec;
+export '../../features/player/domain/source_client.dart' show useSourceDns;
+
+/// A facade address of this launch, taken apart: the source, its headers, what
+/// the proxy's options meant for its cookies, and whether it is a playlist this
+/// proxy holds ([LocalProxyService.serveM3u8]), which nobody but the proxy has.
+typedef LocalProxyUnwrapped = ({
+  Uri url,
+  Map<String, String> headers,
+  ProxyCookieRules rules,
+  bool inline,
+});
+
+/// What the proxy does with a source's cookies and its Referer, from a plugin's
+/// options ([ProxyOptions]) and the bot check. A download and another player ask
+/// the source without the proxy, and go by them.
+@immutable
+class ProxyCookieRules {
+  const ProxyCookieRules({
+    this.keep = const [],
     this.mirrorHosts = const [],
-    this.keepCookies = const [],
     this.referer,
+    this.hdOn = false,
   });
 
-  factory ProxyOptions.fromJson(Map<String, dynamic> json) {
-    return ProxyOptions(
-      mirrorHosts:
-          (json['mirrorHosts'] as List?)?.map((e) => e.toString()).toList() ??
-          [],
-      keepCookies:
-          (json['keepCookies'] as List?)?.map((e) => e.toString()).toList() ??
-          [],
-      referer: json['referer']?.toString(),
-    );
-  }
+  /// The names of the cookies that go on to every host.
+  final List<String> keep;
+
+  /// The hosts that get all of the source's cookies ([mirrorHostMatches]).
+  final List<String> mirrorHosts;
+
+  /// The Referer to send where the headers have none.
+  final String? referer;
+
+  /// Whether the cookie `hd=on` is sent too.
+  final bool hdOn;
 }
 
+/// The local media proxy as the app sees it. Its server runs in an isolate of
+/// its own (`proxy_isolate.dart`), which starts with the first [startServer].
+///
+/// An address is made here, at once. So the server has to be up by then, or the
+/// address would have no port: [getProxyUrl] and its like throw a [StateError]
+/// while it isn't.
 class LocalProxyService {
   /// Constructs a proxy. Production uses the [instance] singleton; the
   /// constructor is public so a test can stand up its own isolated proxy —
@@ -39,1023 +74,444 @@ class LocalProxyService {
   /// one (audit W14: no seam is why the pooling and TLS defects went
   /// unnoticed for so long).
   ///
-  /// [httpClientFactory] builds the pooled upstream clients; the default is
-  /// the real `HttpClient`. [bindAddress] is the interface the local server
-  /// listens on and must stay loopback in production — [_isAllowedOrigin]
-  /// rejects every non-loopback peer regardless.
+  /// [httpClientFactory] and [bindAddress] are the [ProxyServer]'s, and so are
+  /// their defaults. With a factory the server runs on the calling isolate:
+  /// what a test counts there can't be counted in another. A server that says
+  /// nothing for longer than [patience] doesn't answer.
   LocalProxyService({
     HttpClient Function()? httpClientFactory,
     InternetAddress? bindAddress,
-  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new,
-       _bindAddress = bindAddress ?? InternetAddress.loopbackIPv4;
+    Duration patience = const Duration(seconds: 5),
+  }) : _httpClientFactory = httpClientFactory,
+       _bindAddress = bindAddress,
+       _patience = patience;
 
   static final LocalProxyService _instance = LocalProxyService();
 
   static LocalProxyService get instance => _instance;
 
-  final HttpClient Function() _httpClientFactory;
-  final InternetAddress _bindAddress;
+  final HttpClient Function()? _httpClientFactory;
+  final InternetAddress? _bindAddress;
+  final Duration _patience;
 
-  HttpServer? _server;
-  int _serverPort = 0;
-  final Map<String, String> _playlists = {};
+  /// Called each time a server has started.
+  void Function()? onStarted;
 
-  static const int _maxPlaylists = 50;
+  /// Hears what the proxy finds out about servers.
+  HabitFound? onHabit;
 
-  /// Bound the upstream so a stuck CDN can't freeze the player UI
-  /// indefinitely (audit B4). These cover the long tail of slow but
-  /// eventually-responsive providers without hanging on truly dead hosts.
-  static const Duration _upstreamConnectionTimeout = Duration(seconds: 10);
+  /// This launch's 128-bit token: every address the proxy hands out carries
+  /// it as `t`, and a request without it is refused, so another app on the
+  /// device can't fetch through the proxy, nor read its playlists.
+  final String _launchToken = newLaunchToken();
 
-  /// Long enough that consecutive HLS segments (typically 6 s apart) find the
-  /// pooled connection still open, so the second segment costs no handshake.
-  static const Duration _upstreamIdleTimeout = Duration(seconds: 30);
+  /// Where the server runs, while it does.
+  ProxyHost? _host;
+  int _port = 0;
+  Future<void>? _starting;
 
-  /// Pooled upstream clients, one per `autoUncompress` mode.
-  ///
-  /// Dart pools keep-alive connections **per HttpClient instance**, so a
-  /// client built per request can never reuse a socket: a two-hour HLS film at
-  /// six-second segments meant ~1200 cold TCP+TLS handshakes, which on mobile
-  /// data is latency the user sees as stalling (audit W14). These two live for
-  /// the life of the service and are closed by [shutdown].
-  ///
-  /// Two of them rather than one because `autoUncompress` is a client-level
-  /// flag that has to differ by content type — see [_clientFor] — and mutating
-  /// it per request on a shared client would race between the parallel
-  /// segment fetches VLC issues.
-  HttpClient? _rawClient;
-  HttpClient? _uncompressingClient;
+  DohSettings _dns = const DohSettings();
+  SiteOf _siteOf = everyHostItsOwn;
 
-  int get port => _serverPort;
+  /// What [readSlow] was told, by the server: an address there, and the way.
+  final Map<String, (Uri, SlowWay)> _slow = <String, (Uri, SlowWay)>{};
 
-  /// Returns the pooled upstream client for this content type, building it on
-  /// first use.
-  ///
-  /// [autoUncompress] true: gzip-encoded playlists and manifests arrive as
-  /// UTF-8 text we can parse and rewrite.
-  ///
-  /// [autoUncompress] false: for binary video (MKV, MP4, TS) Dart must never
-  /// inject "Accept-Encoding: gzip" on the outgoing request. CDNs treat gzip +
-  /// Range as incompatible and return 200 (full file) instead of 206
-  /// (partial), which breaks seeking.
-  ///
-  /// Note what is deliberately *absent*: no `badCertificateCallback`. It used
-  /// to be `(cert, host, port) => true`, which accepted any certificate on the
-  /// path that also replays the plugin's session cookies upstream — an on-path
-  /// attacker on café Wi-Fi could harvest those cookies and substitute the
-  /// video, with playback simply working (audit W14). Dart's default rejects a
-  /// chain or hostname that does not validate, and that is now the behaviour.
-  HttpClient _clientFor({required bool autoUncompress}) {
-    final existing = autoUncompress ? _uncompressingClient : _rawClient;
-    if (existing != null) return existing;
-    final client = _httpClientFactory()
-      ..connectionTimeout = _upstreamConnectionTimeout
-      ..idleTimeout = _upstreamIdleTimeout
-      ..autoUncompress = autoUncompress;
-    if (autoUncompress) {
-      _uncompressingClient = client;
-    } else {
-      _rawClient = client;
-    }
-    return client;
-  }
+  /// What is known of servers: what [knows] was told, and what the proxy has
+  /// found out since.
+  final ServerHabits _habits = {};
 
+  /// How many servers were started.
+  @visibleForTesting
+  int debugStarts = 0;
+
+  @visibleForTesting
+  DohSettings get debugDns => _dns;
+
+  /// What [call] gives where the server runs.
+  @visibleForTesting
+  Future<T> debugAsk<T>(ProxyCall<T> call) => _running('debugAsk').ask(call);
+
+  /// Where the server listens; 0 while it doesn't run.
+  int get port => _port;
+
+  /// Starts the server unless it runs. All who ask meanwhile wait for the one
+  /// start. It never throws: a server that can't listen leaves [port] at 0.
   Future<void> startServer() async {
-    if (_server != null) return;
-    try {
-      _server = await HttpServer.bind(_bindAddress, 0);
-      _serverPort = _server!.port;
-      if (kDebugMode) {
-        debugPrint("LocalProxyService: Started on port $_serverPort");
-      }
+    if (_host != null) return;
+    await (_starting ??= _start().whenComplete(() => _starting = null));
+  }
 
-      _server!.listen(_handleRequest);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint("LocalProxyService: Failed to start server: $e");
+  Future<void> _start() async {
+    late final ProxyHost host;
+    void down() {
+      if (!identical(_host, host)) return;
+      _host = null;
+      _port = 0;
+    }
+
+    void found(String server, ServerHabit habit, {required bool isSo}) {
+      final has = _habits[serverKeyOf(server)] ??= {};
+      isSo ? has.add(habit) : has.remove(habit);
+      onHabit?.call(server, habit, isSo: isSo);
+    }
+
+    host = _httpClientFactory == null
+        ? ProxyIsolate(onDown: down, onHabit: found, patience: _patience)
+        : ProxyInProcess(onDown: down, onHabit: found);
+    final (dns, siteOf) = (_dns, _siteOf);
+    debugStarts++;
+    final port = await host.start(
+      _server(
+        token: _launchToken,
+        bindAddress: _bindAddress,
+        httpClientFactory: _httpClientFactory,
+        dns: dns,
+        siteOf: siteOf,
+      ),
+    );
+    if (port == 0) return;
+    _host = host;
+    _port = port;
+    // What was set while it started.
+    if (_dns != dns) host.tell(_setDns(_dns));
+    if (_siteOf != siteOf) host.tell(_setSites(_siteOf));
+    // What the one before it was told.
+    for (final (source, way) in _slow.values) {
+      host.tell(_readSlow(source, way));
+    }
+    if (_habits.isNotEmpty) host.tell(_knows(_habits));
+    onStarted?.call();
+  }
+
+  /// [startServer], and a [StateError] when it doesn't run after that either.
+  ///
+  /// [verify] also has a look whether the server is still heard, and lets it
+  /// listen again if not: iOS takes a suspended app's listener away without a
+  /// word. Once for each stream that is opened is enough.
+  Future<void> ensureStarted({bool verify = false}) async {
+    await startServer();
+    final host = _host;
+    if (verify && host != null) {
+      final port = await _lookAt(host);
+      if (identical(_host, host)) {
+        _port = port;
+        if (port == 0) {
+          _host = null;
+          // One that hangs takes its time, and the next needn't wait for it.
+          unawaited(host.stop());
+        }
+      }
+      await startServer();
+    }
+    if (_host == null) throw StateError('the local proxy did not start');
+  }
+
+  /// Where [host] listens; 0 when it has gone, can't listen any more, or hangs.
+  /// Every stream it serves ends with it, so one that doesn't answer is asked
+  /// again: it may only be busy.
+  Future<int> _lookAt(ProxyHost host) async {
+    for (var look = 0; look < 2 && identical(_host, host); look++) {
+      try {
+        return await host.ask(_checkListener);
+      } on StateError {
+        // It has gone, or is silent.
       }
     }
+    return 0;
   }
+
+  ProxyHost _running(String what) =>
+      _host ?? (throw StateError('$what needs startServer() first'));
 
   /// Stop the proxy and release the bound port. The proxy is a singleton
   /// reused across player sessions, so this is normally only called on app
   /// shutdown (audit B4 — port stays bound for the app lifetime otherwise,
   /// which only matters on desktop / long-running app processes).
   Future<void> shutdown() async {
-    final server = _server;
-    _server = null;
-    _serverPort = 0;
-    _playlists.clear();
-    // Release the pooled keep-alive sockets too, otherwise they sit open for
-    // the full idle timeout after the proxy is meant to be gone.
-    final clients = [_rawClient, _uncompressingClient];
-    _rawClient = null;
-    _uncompressingClient = null;
-    for (final client in clients) {
-      try {
-        client?.close(force: true);
-      } catch (e) {
-        if (kDebugMode) debugPrint("LocalProxyService: client close error: $e");
-      }
+    await _starting;
+    final host = _host;
+    _host = null;
+    _port = 0;
+    await host?.stop();
+  }
+
+  /// Looks names up as [settings] say, from the next request on. They are kept
+  /// for every later start too.
+  void configureDns(DohSettings settings) {
+    if (settings == _dns) return;
+    _dns = settings;
+    _host?.tell(_setDns(settings));
+  }
+
+  /// The device is in another network: see [ProxyServer.changesNetwork].
+  void changesNetwork() => _host?.tell(_changesNetwork);
+
+  /// Lets a cookie go as far as the site that [siteOf] gives for its host.
+  /// Until this is called, each host is a site of its own. [siteOf] is copied
+  /// to the server's isolate, with what it reads.
+  void configureSites(SiteOf siteOf) {
+    if (siteOf == _siteOf) return;
+    _siteOf = siteOf;
+    _host?.tell(_setSites(siteOf));
+  }
+
+  /// Opens a session for the source that [spec] tells of. A [StateError] when
+  /// the server doesn't run.
+  ///
+  /// [id] is for whoever wants the same address for the same [spec] again, and
+  /// [joins] for who leaves it its cookies (see [SessionStore.open]). They close
+  /// it too when this throws. [names] is what the app knows of the source's name.
+  Future<ProxySessionAddress> openSession(
+    ProxySessionSpec spec, {
+    String? id,
+    bool joins = false,
+    KnownNames? names,
+  }) async {
+    final host = _running('openSession');
+    final port = _port;
+    final session = id ?? newSessionId();
+    try {
+      await host.ask(_openSession(session, spec, joins: joins, names: names));
+    } on StateError {
+      // A server that is only slow opens it all the same, for nobody.
+      if (id == null) host.tell(_closeSession(session));
+      rethrow;
     }
-    if (server != null) {
-      try {
-        await server.close(force: true);
-        if (kDebugMode) debugPrint("LocalProxyService: shut down cleanly");
-      } catch (e) {
-        if (kDebugMode) debugPrint("LocalProxyService: shutdown error: $e");
-      }
+    return ProxySessionAddress(
+      port: port,
+      token: _launchToken,
+      sessionId: session,
+    );
+  }
+
+  /// Ends session [id] (see [ProxyServer.closeSession]).
+  void closeSession(String id) => _host?.tell(_closeSession(id));
+
+  /// The session that [address] is of; null when it is of none that this proxy
+  /// has opened since the app's launch.
+  String? sessionIdOf(Uri address) {
+    final target = parseSessionAddress(address);
+    return target != null && tokenMatches(target.token, _launchToken)
+        ? target.sessionId
+        : null;
+  }
+
+  /// What connections to the film at [address] bring, one of this proxy's (see
+  /// [ProxyServer.measure]). Null too when the server doesn't run, or doesn't
+  /// answer.
+  Future<TrialResult?> measure(
+    Uri address, {
+    required double at,
+    Duration? lasts,
+    Duration? within,
+  }) async {
+    try {
+      return await _host?.ask(
+        _measure(address, at, lasts, within),
+        takes: const SpeedTrial().patience,
+      );
+    } on StateError {
+      return null;
     }
   }
 
-  /// Allow-list for incoming request schemes / hosts. We only serve to
-  /// the in-process player (which connects to 127.0.0.1) — any request from
-  /// another origin would mean a local web page is trying to scrape our
-  /// stream URLs (audit B4). Returning false → 403 in the handler.
-  bool _isAllowedOrigin(HttpRequest request) {
-    // Only accept loopback connections at the socket level. The Dart
-    // HttpServer is already bound to loopbackIPv4, but we double-check the
-    // remote address here in case future code binds to anyAddress.
-    final remote = request.connectionInfo?.remoteAddress;
-    if (remote == null) return false;
-    if (remote.isLoopback) return true;
-    // Fail closed.
+  /// Ends the trial that [measure] has begun at [source]'s server, which then
+  /// gives null.
+  void endTrial(Uri source) => _host?.tell(_endTrial(_behind(source)));
+
+  /// From now on [source]'s server is read as [way] says, also by every server
+  /// that is started later. [source] is an address on the web, or one of this
+  /// proxy's for it.
+  void readSlow(Uri source, SlowWay way) {
+    final asked = _behind(source);
+    _slow['${asked.host}:${asked.port}'] = (asked, way);
+    _host?.tell(_readSlow(asked, way));
+  }
+
+  /// Takes in what was known of servers before, for this proxy server and every
+  /// later one.
+  void knows(ServerHabits habits) {
+    for (final MapEntry(:key, :value) in habits.entries) {
+      _habits.putIfAbsent(key, () => {...value});
+    }
+    _host?.tell(_knows(_habits));
+  }
+
+  /// Whether [source]'s server is still read as [readSlow] has said. The server
+  /// here ends that where it hasn't helped; then no later one is told either.
+  /// [source] is a film that [lasts] so long, and is read by what it needs from
+  /// now on.
+  Future<bool> stillSlow(Uri source, {required Duration lasts}) async {
+    final asked = _behind(source), server = '${asked.host}:${asked.port}';
+    if (!_slow.containsKey(server)) return false;
+    try {
+      if (await _host?.ask(_stillSlow(asked, lasts)) ?? true) return true;
+    } on StateError {
+      return true;
+    }
+    _slow.remove(server);
     return false;
   }
 
-  /// Validates that a proxy `?url=...` parameter points at a network resource
-  /// the proxy should fetch. Rejects `javascript:`, `file:`, `data:`, and
-  /// anything that's not a syntactically valid http(s) URL. Audit B4.
-  bool _isProxyableUrl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return false;
-    if (!uri.hasScheme) return false;
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') return false;
-    if (uri.host.isEmpty) return false;
-    return true;
+  /// The address on the web behind [source], which may be one of this proxy's.
+  Uri _behind(Uri source) =>
+      parseSessionAddress(source)?.upstream ??
+      unwrapAddress(source)?.url ??
+      source;
+
+  /// What the server has done since it started; null when it doesn't run.
+  Future<ProxyStats?> stats() async {
+    try {
+      return await _host?.ask(_stats);
+    } on StateError {
+      return null;
+    }
   }
+
+  // What crosses to the server's isolate is made in static functions, which
+  // have nothing of this object that could go along.
+
+  static ProxyServer Function() _server({
+    required String token,
+    required InternetAddress? bindAddress,
+    required HttpClient Function()? httpClientFactory,
+    required DohSettings dns,
+    required SiteOf siteOf,
+  }) =>
+      () => ProxyServer(
+        token: token,
+        bindAddress: bindAddress,
+        httpClientFactory: httpClientFactory,
+        dns: dns,
+        siteOf: siteOf,
+      );
+
+  static ProxyCall<void> _setDns(DohSettings settings) =>
+      (server) => server.setDns(settings);
+
+  static void _changesNetwork(ProxyServer server) => server.changesNetwork();
+
+  static ProxyCall<void> _setSites(SiteOf siteOf) =>
+      (server) => server.siteOf = siteOf;
+
+  static ProxyCall<void> _storePlaylist(String id, String content) =>
+      (server) => server.storePlaylist(id, content);
+
+  // The session stays there: it can't be copied.
+  static ProxyCall<void> _openSession(
+    String id,
+    ProxySessionSpec spec, {
+    required bool joins,
+    required KnownNames? names,
+  }) => (server) {
+    server.openSession(spec, id: id, joins: joins, names: names);
+  };
+
+  static ProxyCall<void> _closeSession(String id) =>
+      (server) => server.closeSession(id);
+
+  static ProxyCall<TrialResult?> _measure(
+    Uri address,
+    double at,
+    Duration? lasts,
+    Duration? within,
+  ) =>
+      (server) => server.measure(address, at: at, lasts: lasts, within: within);
+
+  static ProxyCall<void> _knows(ServerHabits habits) =>
+      (server) => server.knows(habits);
+
+  static ProxyCall<void> _endTrial(Uri source) =>
+      (server) => server.endTrial(source);
+
+  static ProxyCall<void> _readSlow(Uri source, SlowWay way) =>
+      (server) => server.readsSlow(source, way);
+
+  static ProxyCall<bool> _stillSlow(Uri source, Duration lasts) =>
+      (server) => server.stillSlow(source, lasts);
+
+  static Future<int> _checkListener(ProxyServer server) =>
+      server.checkListener();
+
+  static ProxyStats _stats(ProxyServer server) => server.stats();
+
+  int _playlists = 0;
 
   /// Stores a generated M3U8 content and returns the local URL to access it.
   String serveM3u8(String content) {
-    if (_server == null) startServer(); // Ensure started
-
-    // Evict oldest entries if at capacity
-    while (_playlists.length >= _maxPlaylists) {
-      _playlists.remove(_playlists.keys.first);
-    }
-
-    final uuid =
-        "${DateTime.now().millisecondsSinceEpoch}_${(content.length % 1000)}";
-    _playlists[uuid] = content;
-    return "http://127.0.0.1:$_serverPort/$uuid.m3u8";
+    final host = _running('serveM3u8');
+    final id = '${DateTime.now().millisecondsSinceEpoch}_${++_playlists}';
+    // It gets there before any request for the address, which nobody has yet.
+    host.tell(_storePlaylist(id, content));
+    return inlineAddress(port: port, token: _launchToken, id: id);
   }
 
   /// Returns a proxied URL for the given target URL, with optional sticky headers and options.
+  ///
+  /// [clearanceCookies] names the bot-check clearance's cookies in [headers].
   String getProxyUrl(
     String targetUrl, {
     Map<String, String>? headers,
     ProxyOptions? options,
     bool forceM3u8Extension = false,
+    List<String>? clearanceCookies,
   }) {
-    if (_server == null) startServer();
-    final encoded = Uri.encodeComponent(targetUrl);
-    String url = "http://127.0.0.1:$_serverPort/proxy?url=$encoded";
-
-    if (headers != null && headers.isNotEmpty) {
-      final headerJson = jsonEncode(headers);
-      final headerB64 = base64Url.encode(utf8.encode(headerJson));
-      url += "&h=$headerB64";
-    }
-
-    if (options != null) {
-      final optJson = jsonEncode({
-        'mirrorHosts': options.mirrorHosts,
-        'keepCookies': options.keepCookies,
-        'referer': options.referer,
-      });
-      final optB64 = base64Url.encode(utf8.encode(optJson));
-      url += "&o=$optB64";
-    }
-
-    if (forceM3u8Extension) {
-      url += "&extension=.m3u8";
-    }
-
-    return url;
+    _running('getProxyUrl');
+    return facadeAddress(
+      port: port,
+      token: _launchToken,
+      target: targetUrl,
+      headers: headers,
+      options: options,
+      clearanceCookies: clearanceCookies,
+      forceM3u8Extension: forceM3u8Extension,
+    );
   }
 
-  /// Returns a local URL that serves [manifestUrl] with its segments decrypted.
-  ///
-  /// [key] is the 16-byte ClearKey; [keyId] is the KID it belongs to, checked
-  /// against what the media actually declares so a wrong or rotated key fails
-  /// loudly instead of rendering garbage.
-  String getDecryptingDashUrl(
-    String manifestUrl, {
-    required Uint8List key,
-    required Uint8List keyId,
-    Map<String, String>? headers,
-  }) {
-    if (_server == null) startServer();
-    final params = <String, String>{
-      'url': manifestUrl,
-      'k': _hex(key),
-      'kid': _hex(keyId),
-      'mpd': '1',
-    };
-    if (headers != null && headers.isNotEmpty) {
-      params['h'] = base64Url.encode(utf8.encode(jsonEncode(headers)));
+  /// [uri] taken apart when it is a facade address of this launch: a `/proxy`
+  /// address (its source, headers and cookie rules: the options' kept cookies
+  /// plus the clearance's, its mirror hosts and Referer, and `hd=on` when `hd`
+  /// is kept) or an inline playlist's (`inline`: only this proxy has it). Null
+  /// for anything else: another launch's address, any other URL.
+  LocalProxyUnwrapped? unwrapAddress(Uri uri) {
+    if (uri.scheme != 'http' ||
+        uri.host != '127.0.0.1' ||
+        port == 0 ||
+        uri.port != port ||
+        !tokenMatches(uri.queryParameters['t'], _launchToken)) {
+      return null;
     }
-    final url = Uri(
-      scheme: 'http',
-      host: '127.0.0.1',
-      port: _serverPort,
-      path: '/cenc',
-      queryParameters: params,
-    ).toString();
-    if (kDebugMode) debugPrint('[CENC] serving $manifestUrl via proxy');
-    return url;
-  }
-
-  /// Undoes [Uri]'s percent-encoding of the dollar signs in a DASH template.
-  ///
-  /// VLC substitutes `$Number$` textually before issuing the request, so a
-  /// `%24Number%24` in the rewritten manifest means it never asks for a segment
-  /// at all - the failure is silence, not an error, which is why this is worth
-  /// its own function and its own test.
-  static String _restoreTemplateTokens(String url) =>
-      url.replaceAll('%24', r'$');
-
-  /// Serves a manifest, an init segment, or a decrypted media segment.
-  ///
-  /// Deliberately stateless per request: VLC fetches segments out of order and
-  /// in parallel, and any cross-request cipher or parser state here would show
-  /// up as intermittent, unreproducible corruption.
-  Future<void> _handleCencRequest(HttpRequest request) async {
-    final q = request.uri.queryParameters;
-    final target = q['url'];
-    final keyHex = q['k'];
-    if (target == null || keyHex == null || !_isProxyableUrl(target)) {
-      request.response.statusCode = HttpStatus.badRequest;
-      await request.response.close();
-      return;
-    }
-
-    final headers = q['h'] == null
-        ? <String, String>{}
-        : (jsonDecode(utf8.decode(base64Url.decode(q['h']!))) as Map)
-              .map((k, v) => MapEntry(k.toString(), v.toString()));
-
-    // Pooled: a ClearKey stream fetches an init segment plus one media
-    // segment every few seconds off the same origin, and the manifest is
-    // re-fetched on every `minimumUpdatePeriod`. Those all reuse one
-    // connection now. The handler stays stateless per request — the client is
-    // shared, the cipher and parser state is not.
-    final client = _clientFor(autoUncompress: true);
-    try {
-      final upstream = await _fetchBytes(client, target, headers);
-      if (kDebugMode) {
-        final kind = q['mpd'] == '1'
-            ? 'manifest'
-            : (q['init'] == '1' ? 'init' : 'segment');
-        debugPrint(
-          '[CENC] $kind ${upstream?.length ?? -1} bytes <- $target',
-        );
-      }
-      if (upstream == null) {
-        request.response.statusCode = HttpStatus.badGateway;
-        await request.response.close();
-        return;
-      }
-
-      final Uint8List body;
-      final String contentType;
-      if (q['mpd'] == '1') {
-        contentType = 'application/dash+xml';
-        body = utf8.encode(
-          rewriteDashManifest(
-            manifest: utf8.decode(upstream, allowMalformed: true),
-            manifestUrl: Uri.parse(target),
-            proxyUrlFor: (upstreamUrl, {required bool isInit}) => _restoreTemplateTokens(
-              Uri(
-                scheme: 'http',
-                host: '127.0.0.1',
-                port: _serverPort,
-                path: '/cenc',
-                queryParameters: <String, String>{
-                  'url': upstreamUrl,
-                  'k': keyHex,
-                  if (q['kid'] != null) 'kid': q['kid']!,
-                  if (q['h'] != null) 'h': q['h']!,
-                  if (isInit) 'init': '1',
-                },
-              ).toString(),
-            ),
-          ),
-        );
-      } else if (q['init'] == '1') {
-        contentType = 'video/mp4';
-        body = _rewriteInit(upstream, q['kid']);
-        if (kDebugMode) debugPrint('[CENC] init relabelled');
-      } else {
-        contentType = 'video/mp4';
-        body = await _decryptSegment(upstream, keyHex, q['iv']);
-        if (kDebugMode) debugPrint('[CENC] segment decrypted');
-      }
-
-      request.response
-        ..statusCode = HttpStatus.ok
-        ..headers.set(HttpHeaders.contentTypeHeader, contentType)
-        ..headers.set(HttpHeaders.contentLengthHeader, body.length.toString())
-        ..add(body);
-      await request.response.close();
-    } catch (e, st) {
-      if (kDebugMode) debugPrint('[CENC] ERROR on $target: $e\n$st');
-      try {
-        request.response.statusCode = HttpStatus.internalServerError;
-        await request.response.close();
-      } catch (_) {}
-    }
-    // No client.close() here any more: the client outlives the request so the
-    // next segment reuses its connection. It is closed in [shutdown].
-  }
-
-  /// Relabels an init segment so VLC sees a plaintext track.
-  ///
-  /// Also the only place the declared KID can be checked. A mismatch means the
-  /// key we hold is not the key this media needs, which would otherwise decrypt
-  /// to garbage silently - so it fails the request instead.
-  Uint8List _rewriteInit(Uint8List init, String? expectedKidHex) {
-    final info = parseInitSegment(init);
-    if (info == null) return init; // not encrypted; pass through untouched
-    if (expectedKidHex != null && expectedKidHex.isNotEmpty) {
-      final actual = _hex(info.keyId);
-      if (actual.toLowerCase() != expectedKidHex.toLowerCase()) {
-        throw StateError(
-          'CENC: media declares KID $actual but we hold $expectedKidHex',
-        );
-      }
-    }
-    return rewriteInitSegment(init);
-  }
-
-  /// Decrypts a media fragment off the UI isolate.
-  ///
-  /// A segment is a megabyte or so and decryption is pure computation, so it
-  /// runs on a worker isolate; on a low-powered TV box doing it inline would be
-  /// visible jank every few seconds.
-  Future<Uint8List> _decryptSegment(
-    Uint8List segment,
-    String keyHex,
-    String? ivSize,
-  ) {
-    final key = _unhex(keyHex);
-    final iv = int.tryParse(ivSize ?? '') ?? 8;
-    return Isolate.run(() {
-      decryptSegment(segment, key, ivSize: iv);
-      return segment;
-    });
-  }
-
-  Future<Uint8List?> _fetchBytes(
-    HttpClient client,
-    String url,
-    Map<String, String> headers,
-  ) async {
-    final req = await client.getUrl(Uri.parse(url));
-    headers.forEach(req.headers.set);
-    if (req.headers.value(HttpHeaders.userAgentHeader) == null) {
-      req.headers.set(HttpHeaders.userAgentHeader, kDefaultBrowserUserAgent);
-    }
-    final res = await _fetchWithRedirects(client, req, url, null);
-    if (res.statusCode >= 400) return null;
-    final builder = BytesBuilder(copy: false);
-    await for (final chunk in res) {
-      builder.add(chunk);
-    }
-    return builder.takeBytes();
-  }
-
-  static String _hex(Uint8List b) =>
-      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
-
-  static Uint8List _unhex(String s) {
-    final out = Uint8List(s.length ~/ 2);
-    for (var i = 0; i < out.length; i++) {
-      out[i] = int.parse(s.substring(i * 2, i * 2 + 2), radix: 16);
-    }
-    return out;
-  }
-
-  Future<void> _handleRequest(HttpRequest request) async {
-    try {
-      // Reject any non-loopback caller — defence-in-depth on top of the
-      // loopback bind. Audit B4.
-      if (!_isAllowedOrigin(request)) {
-        request.response.statusCode = HttpStatus.forbidden;
-        unawaited(request.response.close());
-        return;
-      }
-
-      final path = request.uri.path;
-
-      // PROXY HANDLER
-      if (path == '/proxy') {
-        await _handleProxyRequest(request);
-        return;
-      }
-
-      // ENCRYPTED DASH HANDLER
-      // libVLC cannot decrypt CENC on any build we ship, so encrypted DASH is
-      // decrypted here and handed to the engine as plaintext.
-      if (path == '/cenc') {
-        await _handleCencRequest(request);
-        return;
-      }
-
-      // M3U8 HANDLER
-      // Expected path: /<uuid>.m3u8
-      if (path.length > 1 && path.endsWith('.m3u8')) {
-        await _handlePlaylistRequest(request, path);
-        return;
-      }
-
-      request.response.statusCode = HttpStatus.notFound;
-      unawaited(request.response.close());
-    } catch (e) {
-      if (kDebugMode) debugPrint("LocalProxyService: Server Error: $e");
-      try {
-        request.response.statusCode = HttpStatus.internalServerError;
-        unawaited(request.response.close());
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint(
-            'LocalProxyService._handleRequest: error response failed: $e',
-          );
-        }
-      }
-    }
-  }
-
-  Future<void> _handlePlaylistRequest(HttpRequest request, String path) async {
-    final uuid = path.substring(1).replaceAll(".m3u8", "");
-    if (_playlists.containsKey(uuid)) {
-      final content = _playlists[uuid]!;
-      request.response.headers.contentType = ContentType(
-        "application",
-        "vnd.apple.mpegurl",
-        charset: "utf-8",
-      );
-      // Scope CORS to the local proxy origin. The player requests these
-        // in-process; no legitimate cross-origin browser should be hitting
-        // these URLs. Audit B4.
-      request.response.headers.add(
-        "Access-Control-Allow-Origin",
-        "http://127.0.0.1:$_serverPort",
-      );
-      request.response.add(utf8.encode(content));
-    } else {
-      request.response.statusCode = HttpStatus.notFound;
-    }
-    unawaited(request.response.close());
-  }
-
-  Future<void> _handleProxyRequest(HttpRequest request) async {
-    final targetUrl = request.uri.queryParameters['url'];
-    if (targetUrl == null) {
-      request.response.statusCode = HttpStatus.badRequest;
-      unawaited(request.response.close());
-      return;
-    }
-
-    // Scheme / shape validation — block file://, javascript:, data: and any
-    // other non-network scheme that a malicious plugin could embed in a
-    // stream URL it returns to us. Audit B4.
-    if (!_isProxyableUrl(targetUrl)) {
-      if (kDebugMode) {
-        debugPrint("[PROXY] Rejecting non-proxyable URL: $targetUrl");
-      }
-      request.response.statusCode = HttpStatus.badRequest;
-      unawaited(request.response.close());
-      return;
-    }
-
-    if (kDebugMode) debugPrint("[PROXY] Incoming Request for: $targetUrl");
-
-    final Map<String, String> stickyHeaders = {};
-    final hBase64 = request.uri.queryParameters['h'];
-    if (hBase64 != null) {
-      try {
-        final decoded = utf8.decode(base64Url.decode(hBase64));
-        final Map<String, dynamic> map =
-            jsonDecode(decoded) as Map<String, dynamic>;
-        map.forEach((key, value) => stickyHeaders[key] = value.toString());
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint("[PROXY] Failed to parse sticky headers: $e");
-        }
-      }
-    }
-
-    ProxyOptions? options;
-    final oBase64 = request.uri.queryParameters['o'];
-    if (oBase64 != null) {
-      try {
-        final decoded = utf8.decode(base64Url.decode(oBase64));
-        options = ProxyOptions.fromJson(
-          jsonDecode(decoded) as Map<String, dynamic>,
-        );
-      } catch (e) {
-        if (kDebugMode) debugPrint("[PROXY] Failed to parse options: $e");
-      }
-    }
-
-    // Check if this is an M3U8 request to handle Range headers and rewriting
-    final isRequestM3u8 = targetUrl.toLowerCase().contains(".m3u8");
-
-    // Pooled, long-lived, and TLS-validating — see [_clientFor]. Content-Length
-    // is stripped for M3U8 responses further down (the body is rewritten, so
-    // its size changes).
-    final client = _clientFor(autoUncompress: isRequestM3u8);
-
-    try {
-      final req = await client.getUrl(Uri.parse(targetUrl));
-
-      // 1. Process incoming request headers first (Player headers)
-      final Map<String, String> mergedCookies = {};
-      request.headers.forEach((name, values) {
-        final lowerName = name.toLowerCase();
-        if (lowerName == 'cookie') {
-          for (final v in values) {
-            for (final pair in v.split(';')) {
-              final parts = pair.split('=');
-              if (parts.length >= 2) {
-                mergedCookies[parts[0].trim()] = parts
-                    .sublist(1)
-                    .join('=')
-                    .trim();
-              }
-            }
-          }
-        } else if (lowerName == 'range' && isRequestM3u8) {
-          // debugPrint("[PROXY] Stripping Range header for M3U8 request to force status 200");
-          // Skip Range header for M3U8 to ensure we get the full file for rewriting
-        } else if (lowerName != 'host' &&
-            lowerName != 'content-length' &&
-            lowerName != 'connection' &&
-            lowerName != 'accept-encoding' &&
-            lowerName != 'referer' &&
-            lowerName != 'user-agent' &&
-            lowerName != 'icy-metadata') {
-          for (final value in values) {
-            req.headers.add(name, value);
-          }
-        }
-      });
-
-      // 2. Process Sticky Headers (Plugin headers - Priority)
-      stickyHeaders.forEach((name, value) {
-        final lowerName = name.toLowerCase();
-        if (lowerName == 'cookie') {
-          for (final pair in value.split(';')) {
-            final parts = pair.split('=');
-            if (parts.length >= 2) {
-              mergedCookies[parts[0].trim()] = parts
-                  .sublist(1)
-                  .join('=')
-                  .trim();
-            }
-          }
-        } else {
-          req.headers.set(name, value);
-        }
-      });
-
-      // 3. Set Merged Cookies
-      if (mergedCookies.isNotEmpty) {
-        final cookieString = mergedCookies.entries
-            .map((e) => "${e.key}=${e.value}")
-            .join("; ");
-        req.headers.set("Cookie", cookieString);
-        // debugPrint("[PROXY] Final Cookie String: $cookieString");
-      }
-
-      // 4. Sanitize and Default Headers
-      _applySanitizedHeaders(req, targetUrl, options);
-
-      // Dart's HttpClient (autoUncompress=true) injects "Accept-Encoding: gzip"
-      // on every outgoing request. CDNs treat gzip + Range as incompatible and
-      // fall back to a 200 full-file response instead of 206, breaking seeks.
-      req.headers.set('accept-encoding', 'identity');
-
-      if (kDebugMode) {
-        final rangeHeader = req.headers.value('range');
-        if (rangeHeader != null) {
-          debugPrint('[PROXY] Range request: $rangeHeader → $targetUrl');
-          debugPrint(
-            '[PROXY] accept-encoding: ${req.headers.value('accept-encoding')}',
-          );
-        }
-      }
-      final response = await _fetchWithRedirects(
-        client,
-        req,
-        targetUrl,
-        options,
-      );
-      if (kDebugMode) {
-        final rangeHeader = req.headers.value('range');
-        if (rangeHeader != null) {
-          debugPrint(
-            '[PROXY] CDN responded: ${response.statusCode}, content-range: ${response.headers.value('content-range')}',
-          );
-        }
-        debugPrint(
-          "[PROXY] Response Status: ${response.statusCode}, Content-Type: ${response.headers.contentType}",
-        );
-      }
-
-      // Detect M3U8 BEFORE copying response headers. Rewriting expands all
-      // segment/rendition URLs, so the rewritten body is much larger than the
-      // original. If we copy Content-Length first and then try to remove it,
-      // Dart's HttpResponse has already stored the value internally and still
-      // enforces the limit — causing "Content size exceeds specified
-      // contentLength" when we write the larger rewritten body.
-      final isResponseM3u8 = _isM3u8(
-        response.headers.contentType?.mimeType,
-        targetUrl,
-      );
-      if (kDebugMode) {
-        debugPrint("[PROXY] Detected isM3u8: $isResponseM3u8 for $targetUrl");
-      }
-
-      // Detect CDN edge gzip-decompression mismatch: some CDNs (e.g. Cloudflare
-      // when origin storage is gzipped) reply to a Range request with status
-      // 206, Transfer-Encoding: chunked, and a content-range header that
-      // reports the COMPRESSED file size while the chunked body delivers the
-      // DECOMPRESSED bytes. mpv/FFmpeg trusts the content-range total and
-      // truncates reads at the bogus size, producing partial AAC/h264 frames
-      // and decoder errors. Diagnostic: 206 + chunked + content-range without
-      // content-length. In that case the response is effectively the full
-      // file, so convert to 200 and drop the misleading content-range.
-      final hasChunkedEncoding =
-          response.headers
-              .value('transfer-encoding')
-              ?.toLowerCase()
-              .contains('chunked') ==
-          true;
-      final hasContentRange = response.headers.value('content-range') != null;
-      final hasContentLength = response.headers.value('content-length') != null;
-      final misleadingContentRange =
-          !isResponseM3u8 &&
-          response.statusCode == 206 &&
-          hasChunkedEncoding &&
-          hasContentRange &&
-          !hasContentLength;
-      if (kDebugMode && misleadingContentRange) {
-        debugPrint(
-          '[PROXY] Detected CDN edge-decompression mismatch — converting '
-          '206→200 and dropping content-range for $targetUrl',
-        );
-      }
-
-      request.response.statusCode =
-          (isResponseM3u8 &&
-              (response.statusCode == 200 || response.statusCode == 206))
-          ? 200
-          : (misleadingContentRange ? 200 : response.statusCode);
-
-      // Dart's autoUncompress=true decompresses gzip bodies but does NOT update
-      // Content-Length (still shows compressed size) or remove Content-Encoding.
-      // We must strip both for gzip responses so mpv doesn't double-decompress
-      // and gets accurate size hints.
-      //
-      // For M3U8 responses the body is rewritten (URLs expanded), so
-      // content-length is always wrong regardless of encoding.
-      //
-      // For plain binary responses (MKV, MP4, JPEG video segments, etc.) we
-      // must forward content-length as-is: mpv relies on it to build the
-      // byte-offset table for seeking. Stripping it makes mpv treat the stream
-      // as "linear" and refuse backward seeks.
-      final wasGzip =
-          response.headers
-              .value('content-encoding')
-              ?.toLowerCase()
-              .contains('gzip') ==
-          true;
-      response.headers.forEach((name, values) {
-        final lowerName = name.toLowerCase();
-        if (lowerName == 'access-control-allow-origin') return;
-        if (lowerName == 'transfer-encoding') return;
-        // Strip content-length when gzip (size changed after decompress) or M3U8
-        // (body will be rewritten). Keep it for binary content so mpv can seek.
-        if (lowerName == 'content-length' && (wasGzip || isResponseM3u8)) {
-          return;
-        }
-        // Strip content-encoding only when we actually decompressed gzip.
-        // Forwarding "Content-Encoding: gzip" with a plain body causes mpv to
-        // attempt decompression and corrupt the data.
-        if (lowerName == 'content-encoding' && wasGzip) return;
-        // Drop the lying content-range from CDN edge-decompression mismatch.
-        if (lowerName == 'content-range' && misleadingContentRange) return;
-        for (final value in values) {
-          request.response.headers.add(name, value);
-        }
-      });
-      // Scope CORS to local proxy origin only — see _handlePlaylistRequest.
-      request.response.headers.add(
-        "Access-Control-Allow-Origin",
-        "http://127.0.0.1:$_serverPort",
-      );
-
-      // Allow rewriting for 200 (OK) and 206 (Partial) if it's an M3U8
-      if (isResponseM3u8 &&
-          (response.statusCode == 200 || response.statusCode == 206)) {
-        if (kDebugMode) {
-          debugPrint("[PROXY] Triggering M3U8 rewrite for: $targetUrl");
-        }
-        request.response.headers.contentType = ContentType(
-          "application",
-          "vnd.apple.mpegurl",
-          charset: "utf-8",
-        );
-        await _rewriteM3u8Response(
-          response,
-          request,
-          targetUrl,
-          stickyHeaders,
-          options,
-        );
-      } else {
-        // Pipe binary data (segments, keys, etc.)
-        await response.pipe(request.response);
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint("LocalProxyService: Proxy Request Error: $e");
-      request.response.statusCode = HttpStatus.badGateway;
-      await request.response.close();
-    }
-  }
-
-  void _applySanitizedHeaders(
-    HttpClientRequest req,
-    String targetUrl,
-    ProxyOptions? options,
-  ) {
-    // Default User-Agent if missing. Uses the app-wide browser identity rather
-    // than an ExoPlayer string, so a proxied request looks like every other
-    // request this app makes for the same stream.
-    if (req.headers['User-Agent'] == null) {
-      req.headers.set("User-Agent", kDefaultBrowserUserAgent);
-    }
-
-    // Default Referer if missing or proxy-based
-    final existingReferer = req.headers['Referer']?.join("");
-    if (existingReferer == null || existingReferer.contains("127.0.0.1")) {
-      final uri = Uri.parse(targetUrl);
-      final optReferer = options?.referer;
-      if (optReferer != null) {
-        req.headers.set("Referer", optReferer);
-      } else {
-        req.headers.set("Referer", "${uri.scheme}://${uri.host}/");
-      }
-    }
-
-    // CLEANUP: If target is CDN, remove session cookies (Mirror's security requirement)
-    // NOTE: For NetMirror, we actually WANT to keep cookies for their specific CDNs if possible,
-    // as they sometimes validate both the 'in' param and the 't_hash_t' cookie.
-    final targetUri = Uri.parse(targetUrl);
-    bool isMirrorSite = false;
-    if (options != null) {
-      isMirrorSite = options.mirrorHosts.any(
-        (host) => targetUri.host.contains(host),
+    final path = uri.path;
+    if (path.length > 1 && path.endsWith('.m3u8')) {
+      return (
+        url: uri,
+        headers: const <String, String>{},
+        rules: const ProxyCookieRules(),
+        inline: true,
       );
     }
-
-    if (!isMirrorSite) {
-      final currentCookies = req.headers['Cookie']?.join("; ") ?? "";
-      if (options != null && options.keepCookies.isNotEmpty) {
-        final filtered = currentCookies
-            .split(';')
-            .map((s) => s.trim())
-            .where((s) {
-              final key = s.split('=')[0];
-              return options.keepCookies.contains(key);
-            })
-            .join("; ");
-        if (filtered.isNotEmpty) {
-          req.headers.set("Cookie", filtered);
-        } else {
-          req.headers.removeAll("Cookie");
-        }
-      } else {
-        req.headers.removeAll("Cookie");
-      }
-    }
-
-    // Default hd=on if keepCookies contains it
-    if (options != null && options.keepCookies.contains("hd")) {
-      final finalCookies = req.headers['Cookie']?.join("; ") ?? "";
-      if (!finalCookies.contains("hd=on")) {
-        if (finalCookies.isEmpty) {
-          req.headers.set("Cookie", "hd=on");
-        } else {
-          req.headers.set("Cookie", "$finalCookies; hd=on");
-        }
-      }
-    }
+    if (path != '/proxy') return null;
+    final target = uri.queryParameters['url'];
+    if (target == null || !isProxyableUrl(target)) return null;
+    final options = optionsOf(uri.queryParameters['o']);
+    final kept = options?.keepCookies ?? const <String>[];
+    final clearance = clearanceNamesOf(uri.queryParameters['c']);
+    final url = parseAsWritten(target)!;
+    return (
+      url: url,
+      headers: stickyHeadersOf(uri.queryParameters['h']),
+      rules: ProxyCookieRules(
+        keep: [...kept, ...clearance.where((name) => !kept.contains(name))],
+        mirrorHosts: options?.mirrorHosts ?? const [],
+        // As the server does: the options' Referer, else the
+        // source's own origin.
+        referer: options?.referer ?? '${url.scheme}://${url.host}/',
+        hdOn: kept.contains('hd'),
+      ),
+      inline: false,
+    );
   }
 
-  /// Manually follow redirects to ensure headers (Referer/User-Agent) are preserved
-  Future<HttpClientResponse> _fetchWithRedirects(
-    HttpClient client,
-    HttpClientRequest initialRequest,
-    String currentUrl,
-    ProxyOptions? options,
-  ) async {
-    HttpClientRequest currentReq = initialRequest;
-    currentReq.followRedirects = false; // We handle it
-
-    int redirectCount = 0;
-    const maxRedirects = 5;
-
-    while (redirectCount < maxRedirects) {
-      final response = await currentReq.close();
-
-      if (response.statusCode == HttpStatus.movedPermanently ||
-          response.statusCode == HttpStatus.found ||
-          response.statusCode == HttpStatus.seeOther ||
-          response.statusCode == HttpStatus.temporaryRedirect ||
-          response.statusCode == HttpStatus.permanentRedirect) {
-        final location = response.headers.value('location');
-        if (location == null) return response;
-
-        final nextUrl = Uri.parse(currentUrl).resolve(location).toString();
-        redirectCount++;
-
-        final nextReq = await client.getUrl(Uri.parse(nextUrl));
-        nextReq.followRedirects = false;
-
-        // PRESERVE CRITICAL HEADERS
-        initialRequest.headers.forEach((name, values) {
-          final lowerName = name.toLowerCase();
-          if (lowerName != 'host' &&
-              lowerName != 'content-length' &&
-              lowerName != 'connection') {
-            for (final v in values) {
-              nextReq.headers.add(name, v);
-            }
-          }
-        });
-
-        // RE-APPLY SANITIZATION for the nextHop (especially cleaning cookies for CDNs)
-        _applySanitizedHeaders(nextReq, nextUrl, options);
-
-        currentReq = nextReq;
-        currentUrl = nextUrl;
-      } else {
-        return response;
-      }
-    }
-
-    throw Exception("Too many redirects");
-  }
-
-  bool _isM3u8(String? mimeType, String url) {
-    final lowerUrl = url.toLowerCase();
-    return (mimeType == "application/vnd.apple.mpegurl" ||
-        mimeType == "application/x-mpegurl" ||
-        mimeType == "audio/x-mpegurl" ||
-        mimeType == "video/x-mpegurl" ||
-        lowerUrl.contains(".m3u8") ||
-        lowerUrl.contains(".m3u") ||
-        lowerUrl.contains("play.php") ||
-        lowerUrl.contains("index.php") ||
-        lowerUrl.contains("playlist.php"));
-  }
-
-  Future<void> _rewriteM3u8Response(
-    HttpClientResponse sourceResponse,
-    HttpRequest clientRequest,
-    String originalUrl,
-    Map<String, String> stickyHeaders,
-    ProxyOptions? options,
-  ) async {
-    final contentBytes = await sourceResponse.toList();
-    final allBytes = contentBytes.expand((x) => x).toList();
-
-    if (!_isValidM3u8(allBytes)) {
-      // debugPrint("[PROXY] M3U8 Validation Failed for: $originalUrl");
-      // Fallback to binary pipe
-      clientRequest.response.add(allBytes);
-      await clientRequest.response.close();
-      return;
-    }
-
-    final content = utf8.decode(allBytes, allowMalformed: true);
-    // debugPrint("[PROXY] Rewriting M3U8 content (${content.length} chars)");
-    final baseUrl = Uri.parse(originalUrl);
-
-    final rewritten = content
-        .split('\n')
-        .map((line) {
-          final trimmed = line.trim();
-          if (trimmed.isEmpty) return line;
-
-          if (trimmed.startsWith("#")) {
-            if (trimmed.contains('URI="')) {
-              return trimmed.replaceAllMapped(RegExp(r'URI="([^"]+)"'), (
-                match,
-              ) {
-                final uri = match.group(1)!;
-                final r = _rewriteUrl(uri, baseUrl, stickyHeaders, options);
-                // debugPrint("[PROXY] Rewrote Tag URI: $uri");
-                return 'URI="$r"';
-              });
-            }
-            return line;
-          }
-
-          // Segment URL
-          final r = _rewriteUrl(
-            trimmed,
-            baseUrl,
-            stickyHeaders,
-            options,
-            isSegment: true,
-          );
-          // debugPrint("[PROXY] Rewrote Segment: $trimmed");
-          return r;
-        })
-        .join('\n');
-
-    clientRequest.response.add(utf8.encode(rewritten));
-    await clientRequest.response.close();
-    // debugPrint("[PROXY] M3U8 Rewrite Complete for: $originalUrl");
-  }
-
-  bool _isValidM3u8(List<int> bytes) {
-    try {
-      if (bytes.length > 4) {
-        final content = utf8
-            .decode(bytes.take(50).toList(), allowMalformed: true)
-            .trim();
-        if (kDebugMode) {
-          debugPrint(
-            "[PROXY] M3U8 Validation Check: '${content.substring(0, content.length > 10 ? 10 : content.length)}...'",
-          );
-        }
-        return content.contains("#EXT");
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('LocalProxyService._isValidM3u8: $e');
-    }
-    return false;
-  }
-
-  String _rewriteUrl(
-    String uri,
-    Uri baseUrl,
-    Map<String, String> stickyHeaders,
-    ProxyOptions? options, {
-    bool isSegment = false,
-  }) {
-    try {
-      Uri resolved = baseUrl.resolve(uri);
-
-      // Generic Mirror Security: If the resolved URL is relative (same host) OR on a mirror host
-      // and has no query, it MUST inherit the query params from the parent playlist.
-      bool isHostMatch = false;
-      if (options != null) {
-        isHostMatch = options.mirrorHosts.any(
-          (host) => resolved.host.contains(host),
-        );
-      }
-
-      if (resolved.query.isEmpty &&
-          baseUrl.query.isNotEmpty &&
-          (resolved.host == baseUrl.host || isHostMatch)) {
-        resolved = resolved.replace(query: baseUrl.query);
-      }
-      final proxyUrl = getProxyUrl(
-        resolved.toString(),
-        headers: stickyHeaders,
-        options: options,
-      );
-      // FFmpeg's HLS demuxer calls av_match_ext(url, allowed_extensions) on
-      // segment URLs. It uses strrchr(url, '.') to extract the extension, so
-      // the LAST dot in the full proxy URL string determines what extension
-      // FFmpeg sees. Without this suffix the last dot lands inside the
-      // percent-encoded CDN path (e.g. ...5795_000.js%3Fin%3D...&h=BASE64)
-      // giving an extension like "js%3F..." which matches nothing.
-      // Appending &_ext=.ts makes strrchr find ".ts" — which IS in FFmpeg's
-      // default allowed_extensions whitelist. Audio rendition segments skip
-      // this check (separate child AVFormatContext path), explaining why audio
-      // worked but video was silently blocked.
-      // The proxy ignores _ext; it only reads url/h/o query params.
-      return isSegment ? '$proxyUrl&_ext=.ts' : proxyUrl;
-    } catch (e) {
-      return uri;
-    }
-  }
+  /// [unwrapAddress] on the app's proxy.
+  static LocalProxyUnwrapped? unwrap(Uri uri) => _instance.unwrapAddress(uri);
 }

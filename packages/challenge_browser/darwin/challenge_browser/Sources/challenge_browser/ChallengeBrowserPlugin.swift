@@ -113,8 +113,15 @@ extension ChallengeBrowserPlugin: @preconcurrency PageHostApi {
   /// Platform views show pages here.
   func setFrame(pageId: Int64, frame: PageFrame?) throws {}
 
+  /// Windows and Linux only: the app covers a platform view itself.
+  func setGround(pageId: Int64, color: Int64?) throws {}
+
   func focus(pageId: Int64, forward: Bool) throws {
     try page(pageId).focus(forward: forward)
+  }
+
+  func refocus(pageId: Int64) throws {
+    try page(pageId).container?.reenter()
   }
 
   func blur(pageId: Int64) throws {

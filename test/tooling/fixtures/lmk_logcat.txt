@@ -1,0 +1,9 @@
+--------- beginning of events
+11-06 10:00:00.104  1234  1300 I am_proc_start: [0,12345,10123,dev.akash.skystream.preview,top-activity,{dev.akash.skystream.preview/dev.akash.skystream.MainActivity}]
+11-06 10:00:41.230  1234  1300 I am_low_memory: 7
+11-06 10:00:41.512  1234  1300 I am_kill : [0,12345,dev.akash.skystream.preview,945,lmk]
+11-06 10:00:41.520  1234  1300 I am_proc_died: [0,999,dev.akash.skystream.preview,0,17]
+11-06 10:00:41.611  1234  1300 I am_kill : [0,12345,dev.akash.skystream.preview,0,stop dev.akash.skystream.preview due to from pid 4321]
+--------- beginning of main
+11-06 10:00:41.498   250   250 I lowmemorykiller: Kill 'dev.akash.skystream.preview' (12345), uid 10123, oom_score_adj 0 to free 123456kB
+11-06 10:00:41.602   250   250 I lowmemorykiller: Kill 'com.other.app' (24680), uid 10200, oom_score_adj 906 to free 45678kB

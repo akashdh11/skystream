@@ -18,7 +18,7 @@ class AppClassesTest {
     private val colorPrimary = 0x01010433 // android.R.attr.colorPrimary
 
     @Test
-    fun `UIHelper reads a colour off an activity's theme as Android reads an unset one — FStream's settings`() {
+    fun `UIHelper reads a colour off an activity's theme as Android reads an unset one — FBrook's settings`() {
         assertEquals(0, with(UIHelper) { Activity().colorFromAttribute(colorPrimary) })
     }
 
@@ -32,7 +32,7 @@ class AppClassesTest {
     }
 
     @Test
-    fun `ImageLoader loads nothing into an image view — StreamCenter's settings icons`() {
+    fun `ImageLoader loads nothing into an image view — StreamOrchard's settings icons`() {
         val view = ImageView(Activity())
         with(ImageLoader) { view.loadImage("https://example.com/icon.png") }
         assertNull(view.drawable)

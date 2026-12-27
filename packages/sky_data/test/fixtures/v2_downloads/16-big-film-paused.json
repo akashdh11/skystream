@@ -1,0 +1,22 @@
+{
+ "what": "v2 opened again, the job started from zero, then paused",
+ "tasks": {
+  "3892475364": "big film"
+ },
+ "files": {
+  "files/backgroundDownloaderPausedTasks/3892475364": "{\"url\":\"http://10.0.2.2:18481/slow/sample-epic.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797931151515,\"taskId\":\"3892475364\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-epic\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\"}",
+  "files/backgroundDownloaderResumeData/3892475364": "{\"task\":{\"url\":\"http://10.0.2.2:18481/slow/sample-epic.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797931151515,\"taskId\":\"3892475364\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-epic\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\"},\"data\":\"/data/user/0/dev.spike.dl/files/com.bbflight.background_downloader1793876165\",\"requiredStartByte\":2685,\"eTag\":\"\\\"sample-epic-1\\\"\"}",
+  "files/backgroundDownloaderTaskRecords/3892475364": "{\"url\":\"http://10.0.2.2:18481/slow/sample-epic.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797931151515,\"taskId\":\"3892475364\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-epic\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":7,\"progress\":0.00006401475205059994,\"expectedFileSize\":-1,\"exception\":null}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{&quot;3892475364&quot;:{&quot;taskId&quot;:&quot;3892475364&quot;,&quot;url&quot;:&quot;http://10.0.2.2:18481/slow/sample-epic.mkv&quot;,&quot;filename&quot;:&quot;Sample Film.mkv&quot;,&quot;headers&quot;:{&quot;Referer&quot;:&quot;https://films.example/&quot;},&quot;directory&quot;:&quot;storage/emulated/0/Download/Skystream/Sample Film&quot;,&quot;baseDirectory&quot;:4,&quot;group&quot;:&quot;default&quot;,&quot;updates&quot;:3,&quot;retries&quot;:3,&quot;retriesRemaining&quot;:3,&quot;allowPause&quot;:true,&quot;metaData&quot;:&quot;https://films.example/watch/sample-epic&quot;,&quot;displayName&quot;:&quot;Sample Film.mkv&quot;,&quot;creationTime&quot;:1797931151515,&quot;taskType&quot;:&quot;DownloadTask&quot;}}</string>\n</map>\n"
+ },
+ "disk": {
+  "files/com.bbflight.background_downloader-1158911263": [
+   2637824,
+   1797931160032
+  ],
+  "files/com.bbflight.background_downloader1793876165": [
+   2685,
+   1797931182580
+  ]
+ }
+}

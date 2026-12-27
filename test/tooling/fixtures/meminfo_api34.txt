@@ -1,0 +1,52 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 5638296 Realtime: 5638296
+
+** MEMINFO in pid 12345 [dev.akash.skystream.preview] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap     5432     5404        0       12     7000    12288     8001     4287
+  Dalvik Heap     2048     2004        0       20     8212     6488     3244     3244
+ Dalvik Other     1104     1004        0        8     2304
+        Stack      920      920        0        0      928
+       Ashmem        2        0        0        0       16
+      Gfx dev     3000     3000        0        0     3000
+    Other dev       20        0       16        0      300
+     .so mmap     4420      300     1200       40    14612
+    .jar mmap     1520        0      300        0     9104
+    .apk mmap      812        0       48        0     6216
+    .ttf mmap       40        0        0        0      200
+    .dex mmap     2072        8     1900        0     2504
+    .oat mmap      104        0        0        0     1008
+    .art mmap     3096     2700       40       20    10404
+   Other mmap      208        8      100        0     1508
+   EGL mtrack     1000     1000        0        0     1000
+    GL mtrack      116      116        0        0      116
+      Unknown     8891     8880        0       58    15760
+        TOTAL    34805    25344     3604      158    84192    18776    11245     7531
+
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:     6804                          20616
+         Native Heap:     5504                           7000
+                Code:     8948                          45960
+               Stack:      920                            928
+            Graphics:     4116                           4116
+       Private Other:     3384
+              System:     5129
+             Unknown:                                    5572
+
+           TOTAL PSS:    34805            TOTAL RSS:    84192       TOTAL SWAP PSS:      158
+
+ Objects
+               Views:       12         ViewRootImpl:        1
+         AppContexts:        6           Activities:        1
+              Assets:       18        AssetManagers:        0
+       Local Binders:       21        Proxy Binders:       41
+       Parcel memory:        6         Parcel count:       25
+    Death Recipients:        2             WebViews:        0
+
+ SQL
+         MEMORY_USED:      536
+  PAGECACHE_OVERFLOW:      126          MALLOC_SIZE:      117

@@ -1,0 +1,5 @@
+/* All that others see of this library. NextLib brings an FFmpeg of its own into the same process, with the same names. */
+{
+  global: Java_dev_akash_skyplayer_*; JNI_OnLoad;
+  local: *;
+};

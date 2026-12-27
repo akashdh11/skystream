@@ -52,6 +52,8 @@ void main() {
     expect(json, isNot(contains('abc123')));
     expect(json, isNot(contains('secret')));
     expect(QoeLog.hostOf('not a url'), '');
+    // The viewer's own machine is nobody's business.
+    expect(QoeLog.hostOf(r'\\nas\films\a.mkv'), '');
   });
 
   test('the first frame is split into the app part and the engine part', () {
@@ -80,24 +82,12 @@ void main() {
     expect(log.events[3].fields['ms'], 750);
   });
 
-  test('the first frame says how long the surface held playback back', () {
-    now = 10;
-    log.engine();
-    now = 1010;
-    log.firstFrame(surfaceWaitMs: 640);
-    expect(log.events.last.fields['surfaceWaitMs'], 640);
-  });
-
-  test('a stall carries libVLC\'s prebuffer when the engine reports one', () {
+  test('a stall carries where it began', () {
     now = 100;
-    log.stall(5000, prebuffer: 0.37);
+    log.stall(5000);
     now = 900;
     log.stallEnd();
-    now = 1000;
-    log.stall(7000);
-
-    expect(log.events[0].fields, {'positionMs': 5000, 'prebufferPct': 37});
-    expect(log.events[2].fields, {'positionMs': 7000});
+    expect(log.events[0].fields, {'positionMs': 5000});
   });
 
   test('the end sums the session: time played, stalls and their total', () {
@@ -159,6 +149,42 @@ void main() {
     expect(log.events[0].fields['keptPicture'], isTrue);
     expect(log.events[1].fields['keptPicture'], isTrue);
     expect(log.events[2].fields.containsKey('keptPicture'), isFalse);
+  });
+
+  // A reopen of a film that the viewer paused opens paused: a trigger row reads
+  // that here.
+  test('an open made paused says so, and one that plays says nothing', () {
+    log
+      ..open(
+        sourceIndex: 0,
+        kind: 'hls',
+        url: 'https://cdn.test/master.m3u8',
+        startAtMs: 120000,
+        reason: 'background',
+        keptPicture: true,
+        autoPlay: false,
+      )
+      ..open(
+        sourceIndex: 0,
+        kind: 'hls',
+        url: 'https://cdn.test/master.m3u8',
+        startAtMs: 120000,
+        reason: 'background',
+        keptPicture: true,
+      );
+
+    expect(log.events[0].toJson(), {
+      'event': 'open',
+      'atMs': 0,
+      'sourceIndex': 0,
+      'kind': 'hls',
+      'host': 'cdn.test',
+      'startAtMs': 120000,
+      'reason': 'background',
+      'keptPicture': true,
+      'autoPlay': false,
+    });
+    expect(log.events[1].fields.containsKey('autoPlay'), isFalse);
   });
 
   test('a wait carries its label and position, and its end how long it '
@@ -298,6 +324,116 @@ void main() {
       'peers': 0,
       'totalPeers': 4,
       'loadedMb': 0,
+    });
+  });
+
+  // An engine's first report of the time comes some while after the first
+  // picture, and differently each run. Counted from motion, starts can be
+  // compared.
+  test('the engine part counts to the start of motion: the first report is '
+      'late by what has already played', () {
+    now = 30;
+    log.engine();
+    now = 1530;
+    log.firstFrame(firstPositionMs: 400);
+
+    expect(log.events.last.fields, {
+      'appMs': 30,
+      'engineMs': 1100,
+      'reportMs': 1500,
+    });
+  });
+
+  test('a resume three minutes in counts from where it opened', () {
+    now = 30;
+    log.engine();
+    now = 2030;
+    log.firstFrame(firstPositionMs: 180400, startAtMs: 180000);
+
+    expect(log.events.last.fields['engineMs'], 1600);
+    expect(log.events.last.fields['reportMs'], 2000);
+  });
+
+  test('a first position short of the start, or none, leaves the first '
+      'report', () {
+    now = 0;
+    log.engine();
+    now = 2000;
+    // An HLS reopen lands on its segment's start, short of the place asked.
+    log.firstFrame(firstPositionMs: 60000, startAtMs: 61000);
+    now = 3000;
+    log.firstFrame();
+
+    expect(
+      [
+        for (final e in log.events.skip(1))
+          (e.fields['engineMs'], e.fields['reportMs']),
+      ],
+      [(2000, 2000), (3000, 3000)],
+    );
+  });
+
+  test('motion never starts before the engine did', () {
+    now = 0;
+    log.engine();
+    now = 300;
+    // HLS time moves in whole seconds: a first report can read a second in.
+    log.firstFrame(firstPositionMs: 1000);
+
+    expect(log.events.last.fields['engineMs'], 0);
+    expect(log.events.last.fields['reportMs'], 300);
+  });
+
+  test('the app and the network are recorded as they change', () {
+    now = 5;
+    log
+      ..lifecycle('paused')
+      ..network(online: false, kinds: ['none']);
+
+    expect(
+      [for (final e in log.events) e.toJson()],
+      [
+        {'event': 'lifecycle', 'atMs': 5, 'state': 'paused'},
+        {
+          'event': 'network',
+          'atMs': 5,
+          'online': false,
+          'kinds': ['none'],
+        },
+      ],
+    );
+  });
+
+  test(
+    'a label switch inside one wait is one wait, stamped when it switched',
+    () {
+      now = 1000;
+      log.wait(label: 'reconnecting', positionMs: 1000);
+      now = 7000;
+      log.wait(label: 'waitingForNetwork', positionMs: 1000);
+      now = 9000;
+      log.waitEnd();
+      now = 10000;
+      log.end('left');
+
+      final waits = log.events
+          .where((e) => e.kind == QoeEventKind.wait)
+          .map((e) => e.atMs)
+          .toList();
+      expect(waits, [1000, 7000]);
+      expect(log.events.last.fields['waits'], 1);
+      expect(log.events.last.fields['waitedMs'], 8000);
+    },
+  );
+
+  test('a late engine report is recorded as lateEngine', () {
+    now = 900;
+    log.lateEngine('error');
+
+    expect(log.events.single.toJson(), {
+      'event': 'lateEngine',
+      'atMs': 900,
+      'state': 'error',
     });
   });
 }

@@ -10,6 +10,9 @@ val framework by configurations.creating { isTransitive = false }
 val frameworkGen by configurations.creating
 val standIns by configurations.creating { isTransitive = false }
 
+// Compose for the extensions whose settings screen is drawn with it: a folder of jars, which ComposeLoader opens.
+val compose by configurations.creating { isTransitive = false }
+
 dependencies {
     implementation(project(":engine-core"))
     implementation(project(":android-stubs"))
@@ -46,6 +49,7 @@ dependencies {
     framework("androidx.loader:loader:1.0.0@aar")
     frameworkGen(project(":framework-gen"))
     standIns(project(":android-stubs"))
+    compose(project(":compose-screens", "bundled"))
 }
 
 sourceSets.test {
@@ -88,16 +92,20 @@ tasks.test {
     useJUnitPlatform()
     // The engine's tests run on the stand-ins as shipped: the filled jar comes before the plain one.
     classpath = files(filledStubsJar) + classpath
+    inputs.files(compose)
+    doFirst { systemProperty("compose.jars", compose.singleFile.path) }
 }
 
 configurations.runtimeClasspath {
     exclude(group = "org.json", module = "json")
 }
 
-// build/dist/lib: the engine jar and every runtime dependency, run with `-cp "lib/*"`; the stand-ins filled.
+// build/dist/lib: the engine jar and every runtime dependency, run with `-cp "lib/*"`; the stand-ins filled. Compose has
+// a folder of its own in it, which that class path doesn't have.
 val dist by tasks.registering(Sync::class) {
     from(tasks.jar)
     from(configurations.runtimeClasspath) { exclude("android-stubs.jar") }
     from(filledStubsJar)
+    from(compose) { into("compose") }
     into(layout.buildDirectory.dir("dist/lib"))
 }

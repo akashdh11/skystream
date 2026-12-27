@@ -1,0 +1,6 @@
+# The build tools, which build.sh puts into WORK_DIR. pkgconf brings the command pkg-config.
+meson==1.13.0 --hash=sha256:7a0a42fbad2c72b18cfb78c6149e2005a8c425081380f7c6efdfd724afa389e2
+ninja==1.13.2 --hash=sha256:fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b
+pkgconf==3.0.7.post0 \
+  --hash=sha256:47cbf6889d84297b9a4e1741ae016daa4e198f3ec8bab7ce74554cc50b77cce4 \
+  --hash=sha256:3a688f02e12602b4a2be79d9a54ed598d5c44fc2fe042a7501aae53054e4688d

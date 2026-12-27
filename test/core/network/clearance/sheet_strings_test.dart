@@ -7,10 +7,10 @@ void main() {
 
   test('the check sheet speaks English: it names the site, and lets the '
       'person keep it from opening by itself', () {
-    final strings = checkSheetStrings('anime4up.rest');
+    final strings = checkSheetStrings('films.example');
     expect(
       strings.note,
-      startsWith('anime4up.rest checks that you are a person.'),
+      startsWith('films.example checks that you are a person.'),
     );
     expect(
       [strings.retry, strings.fullScreen, strings.exitFullScreen],
@@ -32,14 +32,5 @@ void main() {
     expect(checkSheetStrings('a.com').help, contains('Automatic Verification'));
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     expect(checkSheetStrings('a.com').help, isNull);
-  });
-
-  test('the sign-in sheet speaks English, and has no Done: a sign-in '
-      'finishes by itself', () {
-    final strings = signInSheetStrings('MyAnimeList');
-    expect(strings.note, 'Sign in to MyAnimeList to sync what you watch.');
-    expect(strings.verified, 'Signed in');
-    expect(strings.done, isNull);
-    expect(strings.quiet, isNull);
   });
 }

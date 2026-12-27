@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: a track that ends is no error
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1.
+
+A track of a film can end before the film does, and most often subtitles do.
+Behind its last segment the reader gave an error for the whole film, which then
+ended there, and a seek to a place behind it failed. Such a track is closed now,
+until a seek leads back to where it has something, and the others go on. A film
+whose subtitles are not there at all opened not at all, and now it plays, with
+the other languages if there are any. A live channel did so already.
+
+The end of a live stream, when its manifest has become static, was an error in
+the log: "Error when loading first fragment of playlist". It says the same, and
+nothing else, when a server stops in the middle, so the player took the end for a
+break and connected again. Now the end says nothing.
+---
+ libavformat/dashdec.c | 60 ++++++++++++++++++++++++++++---------------
+ 1 file changed, 39 insertions(+), 21 deletions(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index b0daef8..d41d7b6 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -127,6 +127,7 @@ struct representation {
+     int64_t cur_timestamp;
+     int is_restart_needed;
+     int eof;
++    int is_at_end; /* there is no further segment, and none will come */
+ };
+ 
+ typedef struct DASHContext {
+@@ -1801,6 +1802,7 @@ static struct fragment *get_current_fragment(struct representation *pls)
+     DASHContext *c = pls->parent->priv_data;
+     int reload_count = 0;
+ 
++    pls->is_at_end = 0;
+     if (is_early(pls))
+         return NULL;
+     while (( !ff_check_interrupt(c->interrupt_callback)&& pls->n_fragments > 0)) {
+@@ -1828,8 +1830,10 @@ static struct fragment *get_current_fragment(struct representation *pls)
+                        c->max_reload, pls->cur_seq_no);
+                 return NULL;
+             }
+-            if (c->is_over)
++            if (c->is_over) {
++                pls->is_at_end = 1;
+                 return NULL;
++            }
+             if (reload_count > 1 && wait_half_segment(c, pls) < 0)
+                 return NULL;
+             refresh_manifest(pls->parent);
+@@ -1860,8 +1864,10 @@ reload:
+             int has_negative_repeat = 0;
+             for (int i = 0; i < pls->n_timelines; i++)
+                 has_negative_repeat |= pls->timelines[i]->repeat < 0;
+-            if (c->is_over && !has_negative_repeat)
++            if (c->is_over && !has_negative_repeat) {
++                pls->is_at_end = 1;
+                 return NULL;
++            }
+ 
+             /* Only wait if refresh can reveal new segments or finalisation:
+              * can_refresh/minimum_update_period: manifest is dynamic and still updating
+@@ -1916,6 +1922,8 @@ reload:
+         if (!seg) {
+             return NULL;
+         }
++    } else {
++        pls->is_at_end = 1;
+     }
+     if (seg) {
+         char *tmpfilename;
+@@ -2148,6 +2156,8 @@ restart:
+                 av_log(v->parent, AV_LOG_ERROR,
+                        "Reached max consecutive fragment open failures (%d), giving up\n",
+                        c->max_reload);
++                /* Subtitles that are not there: the film goes on without them. */
++                v->is_at_end |= !c->is_live && v->type == AVMEDIA_TYPE_SUBTITLE;
+                 ret = AVERROR_EOF;
+                 goto end;
+             }
+@@ -2263,7 +2273,7 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation
+     pls->ctx->interrupt_callback = s->interrupt_callback;
+     ret = av_probe_input_buffer(&pls->pb.pub, &in_fmt, "", NULL, 0, 0);
+     if (ret < 0) {
+-        av_log(s, AV_LOG_ERROR, "Error when loading first fragment of playlist\n");
++        av_log(s, pls->is_at_end ? AV_LOG_VERBOSE : AV_LOG_ERROR, "Error when loading first fragment of playlist\n");
+         avformat_free_context(pls->ctx);
+         pls->ctx = NULL;
+         goto fail;
+@@ -2304,9 +2314,9 @@ fail:
+     return ret;
+ }
+ 
+-/* A live representation is switched on: it goes on where the others are, by time,
++/* A representation is switched on: it goes on where the others are, by time,
+  * for its numbers can mean another one. Those that are off are behind them. */
+-static void catch_up_live(AVFormatContext *s, struct representation *pls)
++static void catch_up(AVFormatContext *s, struct representation *pls)
+ {
+     DASHContext *c = s->priv_data;
+     int64_t place = INT64_MIN / 2;
+@@ -2321,18 +2331,19 @@ static void catch_up_live(AVFormatContext *s, struct representation *pls)
+ }
+ 
+ /* Goes on with the next segment. A live representation that has none is closed and
+- * leaves the others playing: subtitles until their next is due, all else for good. */
++ * leaves the others playing: subtitles until their next is due, all else for good.
++ * One of a film whose segments end before the film is closed until a seek. */
+ static int open_next_segment(AVFormatContext *s, struct representation *pls)
+ {
+     DASHContext *c = s->priv_data;
+     int ret = is_early(pls) ? AVERROR(EAGAIN) : reopen_demux_for_component(s, pls);
+ 
+-    if (ret >= 0 || !c->is_live || ff_check_interrupt(c->interrupt_callback))
++    if (ret >= 0 || !c->is_live && !pls->is_at_end || ff_check_interrupt(c->interrupt_callback))
+         return ret;
+     if (pls->ctx)
+         close_demux_for_component(pls);
+     ff_format_io_close(s, &pls->input);
+-    for (int i = 0; i < pls->nb_assoc_stream && !is_early(pls); i++)
++    for (int i = 0; i < pls->nb_assoc_stream && c->is_live && !is_early(pls); i++)
+         pls->assoc_stream[i]->discard = AVDISCARD_ALL;
+     return FFERROR_REDO;
+ }
+@@ -2545,11 +2556,12 @@ static int dash_read_header(AVFormatContext *s)
+         rep->stream_index = stream_index;
+         ret = open_demux_for_component(s, rep);
+ 
+-        if (ret && c->is_live && !ff_check_interrupt(c->interrupt_callback)) {
+-            /* A live stream plays without them. */
+-            while (c->n_subtitles > i)
+-                free_representation(c->subtitles[--c->n_subtitles]);
+-            break;
++        if (ret && ret != AVERROR(ENOMEM) && !ff_check_interrupt(c->interrupt_callback)) {
++            /* It plays without them. */
++            free_representation(rep);
++            memmove(&c->subtitles[i], &c->subtitles[i + 1], (--c->n_subtitles - i) * sizeof(*c->subtitles));
++            i--;
++            continue;
+         }
+         if (ret)
+             return ret;
+@@ -2669,22 +2681,26 @@ static void close_unneeded(struct representation **p, int n)
+ 
+ static void recheck_discard_flags(AVFormatContext *s, struct representation **p, int n)
+ {
++    DASHContext *c = s->priv_data;
+     int i, j;
+ 
+     for (i = 0; i < n; i++) {
+         struct representation *pls = p[i];
+         int needed = is_needed(pls);
+ 
+-        if (needed && !pls->ctx) {
++        if (needed && !pls->ctx && (c->is_live || !pls->is_at_end)) {
+             pls->cur_seg_offset = 0;
+             pls->init_sec_buf_read_offset = 0;
+-            /* Catch up */
+-            DASHContext *c = s->priv_data;
++            /* Catch up. One that is at its end may be far ahead of the others. */
++            int by_time = c->is_live && !is_early(pls);
+             for (j = 0; j < n && !c->is_live; j++) {
+-                pls->cur_seq_no = FFMAX(pls->cur_seq_no, p[j]->cur_seq_no);
++                if (p[j]->is_at_end)
++                    by_time = 1;
++                else
++                    pls->cur_seq_no = FFMAX(pls->cur_seq_no, p[j]->cur_seq_no);
+             }
+-            if (c->is_live && !is_early(pls))
+-                catch_up_live(s, pls);
++            if (by_time)
++                catch_up(s, pls);
+             if (open_next_segment(s, pls) >= 0)
+                 av_log(s, AV_LOG_INFO, "Now receiving stream_index %d\n", pls->stream_index);
+         } else if (!needed && pls->ctx) {
+@@ -2786,6 +2802,7 @@ static int dash_seek(AVFormatContext *s, struct representation *pls, int64_t see
+     av_log(pls->parent, AV_LOG_VERBOSE, "DASH seek pos[%"PRId64"ms] %s\n",
+            seek_pos_msec, dry_run ? " (dry)" : "");
+ 
++    pls->is_at_end = 0;
+     // single fragment mode
+     if (pls->n_fragments == 1) {
+         pls->cur_timestamp = 0;
+@@ -2844,9 +2861,10 @@ set_seq_num:
+     pls->cur_seg_offset = 0;
+     pls->init_sec_buf_read_offset = 0;
+     pls->is_restart_needed = 0;
+-    ret = dry_run ? 0 : reopen_demux_for_component(s, pls);
++    ret = dry_run ? 0 : open_next_segment(s, pls);
+ 
+-    return ret;
++    /* One that ends before this place is closed, and the others go there. */
++    return ret == FFERROR_REDO ? 0 : ret;
+ }
+ 
+ static int dash_read_seek(AVFormatContext *s, int stream_index, int64_t timestamp, int flags)

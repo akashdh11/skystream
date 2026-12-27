@@ -1,12 +1,16 @@
 package dev.akash.cs3engine.android.ui
 
 import android.content.Context
+import android.util.Log
 import android.view.View
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 
-/** The sheet's view of an extension's page (`ExtensionPageView` on the Dart side): its own WebView, lent while it shows. */
+/**
+ * An extension's page: its own WebView, lent while the app shows it. Its Dart view is `CloudStreamPageView`, in the
+ * app's `cloudstream_page_view.dart`.
+ */
 internal class ExtensionPageFactory(private val ui: () -> AndroidUiHost?) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val params = args as Map<*, *>
@@ -15,8 +19,11 @@ internal class ExtensionPageFactory(private val ui: () -> AndroidUiHost?) : Plat
         // The full-screen view's page keeps the D-pad and the keyboard (Phase 7c): a game gets every arrow.
         val keepFocus = params["keepFocus"] == true
         lateinit var container: ExtensionPageContainer
-        container = ExtensionPageContainer(context, keepFocus) { direction -> ui()?.pageFocusLeft(container, direction) }
-        ui()?.lendPage(session, node, container)
+        val ground = (params["ground"] as? Number)?.toInt()
+        container = ExtensionPageContainer(context, keepFocus, ground) { direction -> ui()?.pageFocusLeft(container, direction) }
+        // The page can go between the app's reading of the tree and this view. The next reading, half a second later at
+        // most, takes its node away and this view with it.
+        if (ui()?.lendPage(session, node, container) != true) Log.i("cs3", "a page went before the sheet could show it")
         return object : PlatformView {
             override fun getView(): View = container
 

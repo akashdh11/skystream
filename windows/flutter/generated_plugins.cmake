@@ -5,19 +5,18 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   challenge_browser
   connectivity_plus
-  dynamic_color
   flutter_js_ng
   flutter_secure_storage_windows
   permission_handler_windows
   screen_retriever_windows
-  share_plus
   url_launcher_windows
-  vlc_player
+  share_plus
   window_manager
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
   jni
+  sky_player_mpv
 )
 
 set(PLUGIN_BUNDLED_LIBRARIES)

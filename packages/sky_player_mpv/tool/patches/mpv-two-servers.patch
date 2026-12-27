@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] stream_curl: say why a segment can't be had, and wait only so
+ long for it
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, on top of mpv-line-rate.patch, and for
+patches/ffmpeg-two-servers.patch.
+
+lavf heard "Input/output error" for all that failed, and couldn't tell a server that
+has not got one segment from one that is gone. It gets the errors of its own HTTP
+now: AVERROR_HTTP_SERVER_ERROR, AVERROR_HTTP_OTHER_4XX, and ETIMEDOUT for an answer
+that took longer than the option "most_wait" allows. The option "answered" says
+whether the first read of a stream returns at once.
+
+Its test: test/engine/real_two_servers_test.dart, on a real mpv.
+---
+ stream/stream_curl.c | 62 ++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 54 insertions(+), 8 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index f055b3e..629a8e4 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -88,7 +88,9 @@ struct curl_open_args {
+     bool opening;            // the demuxer isn't open yet
+     bool no_wait;            // see take_reply()
+     bool may_be_early;       // the segment may not be there yet
++    int64_t most_wait;       // for the reply, in ns, or 0 for no limit
+     bool is_live;            // of a live DASH
++    int *error;              // why it can't be opened, for lavf
+ };
+ 
+ struct curl_opts {
+@@ -283,6 +285,7 @@ struct priv {
+     // Probe state. Set on the curl thread read by curl_open after.
+     bool probed;
+     bool stream_ok;
++    long probe_refused;        // the server has answered, but with this error
+ 
+     // Shared state, protected by mtx.
+     mp_mutex mtx;
+@@ -305,6 +308,8 @@ struct priv {
+     bool gave_way;       // the last one was
+     bool watching;       // CMD_WATCH was sent
+     bool no_wait;        // opened before its reply was there, see take_reply()
++    int64_t reply_by;    // until then, or 0 for no limit
++    bool is_late;        // it wasn't there then
+ };
+ 
+ // Curl thread
+@@ -1166,6 +1171,7 @@ static void on_http_header(struct priv *p, struct bstr line)
+ 
+     if (!is_http_success(resp)) {
+         MP_ERR(p, "HTTP error %ld\n", resp);
++        p->probe_refused = resp;
+         goto done;
+     }
+ 
+@@ -1581,8 +1587,8 @@ static void on_checked(struct priv *p, CURLcode code)
+     parse_content_range(p->check, &from, &to, &total);
+     bool first = p->checks_first;
+     bool doubts = p->doubts;
+-    int64_t after = retry_after(p->check);
+     int64_t part = p->asks_part;
++    int64_t after = retry_after(p->check);
+     end_check(p);
+     if (part) {
+         if (resp == 206 && from == part) {
+@@ -2566,14 +2572,21 @@ static int take_reply(stream_t *s)
+     struct priv *p = s->priv;
+ 
+     mp_mutex_lock(&p->mtx);
+-    while (!p->probed && !p->gave_way &&
++    while (!p->probed && !p->gave_way && !p->is_late &&
+            !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+     {
+-        p->gave_way = !wait_for_news(p);
++        if (p->reply_by) {
++            int64_t left = p->reply_by - mp_time_ns();
++            p->is_late = left <= 0;
++            if (left > 0)
++                mp_cond_timedwait(&p->cond, &p->mtx, left);
++        } else {
++            p->gave_way = !wait_for_news(p);
++        }
+     }
+     mp_mutex_unlock(&p->mtx);
+ 
+-    if (p->gave_way) {
++    if (p->gave_way || p->is_late) {
+         mp_cancel_trigger(s->cancel); // so that it isn't logged as an error
+         return STREAM_ERROR;
+     }
+@@ -2592,6 +2605,16 @@ static int take_reply(stream_t *s)
+     return STREAM_OK;
+ }
+ 
++// Why there is no stream, as lavf's own http says it.
++static int get_error(struct priv *p)
++{
++    long resp = p->probe_refused ? p->probe_refused : p->busy_status;
++    return p->gave_way ? AVERROR_EXIT
++         : p->is_late ? AVERROR(ETIMEDOUT)
++         : resp >= 500 || resp == 429 ? AVERROR_HTTP_SERVER_ERROR
++         : resp ? AVERROR_HTTP_OTHER_4XX : AVERROR(EIO);
++}
++
+ static int curl_open(stream_t *s, const struct stream_open_args *args)
+ {
+     if (s->mode != STREAM_READ)
+@@ -2639,6 +2662,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         // stays open, and a read error in it would stick.
+         p->gives_way = p->opts->patience && !oa->opening;
+         p->no_wait = oa->no_wait;
++        p->reply_by = oa->most_wait > 0 ? mp_time_ns() + oa->most_wait : 0;
+         p->most_refused = oa->may_be_early ? 0 : MOST_REFUSED;
+         p->is_live_dash = oa->is_live;
+     }
+@@ -2662,8 +2686,11 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+ 
+     if (!p->no_wait) {
+         int r = take_reply(s);
+-        if (r != STREAM_OK)
++        if (r != STREAM_OK) {
++            if (args->special_arg)
++                *((const struct curl_open_args *)args->special_arg)->error = get_error(p);
+             return r;
++        }
+         s->seekable = p->seekable;
+     }
+ 
+@@ -2716,6 +2743,7 @@ struct curl_avio_cookie {
+     struct stream *stream;
+     struct mp_cancel *cancel;
+     const char *location; // final URL after redirects, exposed via the "location" opt
++    int answered;         // see curl_avio_child_next()
+     AVIOContext *transport;
+ };
+ 
+@@ -2726,15 +2754,28 @@ static const AVClass curl_avio_cookie_class = {
+         {"location", "The actual location of the data received",
+          offsetof(struct curl_avio_cookie, location),
+          AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, AV_OPT_FLAG_DECODING_PARAM},
++        {"answered", "Whether the first read of a stream opened with no_wait returns at once",
++         offsetof(struct curl_avio_cookie, answered),
++         AV_OPT_TYPE_INT, {.i64 = 0}, 0, 1, AV_OPT_FLAG_DECODING_PARAM},
+         {0}
+     },
+     .version = LIBAVUTIL_VERSION_INT,
+ };
+ 
++// Whoever asks for one of the options above comes through here first, so what
++// changes by itself is brought up to date here.
+ static void *curl_avio_child_next(void *obj, void *prev)
+ {
+     AVIOContext *pb = obj;
+-    return prev ? NULL : pb->opaque; // the cookie
++    struct curl_avio_cookie *c = pb->opaque;
++    if (prev || !c)
++        return NULL;
++    struct priv *p = c->stream->priv;
++    mp_mutex_lock(&p->mtx);
++    c->answered = p->probed ||
++                  atomic_load_explicit(&p->aborted, memory_order_relaxed);
++    mp_mutex_unlock(&p->mtx);
++    return c;
+ }
+ 
+ static const AVClass curl_avio_class = {
+@@ -2767,7 +2808,7 @@ static int curl_avio_read(void *opaque, uint8_t *buf, int size)
+     struct priv *p = c->stream->priv;
+     if (p->no_wait) {
+         if (take_reply(c->stream) != STREAM_OK)
+-            return p->gave_way ? AVERROR_EXIT : AVERROR(EIO);
++            return get_error(p);
+         p->no_wait = false;
+         if (c->stream->effective_url)
+             c->location = c->stream->effective_url;
+@@ -2833,9 +2874,11 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+     if (curl_failed(demuxer->global->curl, demuxer->log, MSGL_V))
+         return AVERROR(ENOSYS);
+ 
++    int error = AVERROR(EIO);
+     struct curl_open_args oa = {
+         .demuxer = demuxer,
+         .opening = demux_get_num_stream(demuxer) == 0,
++        .error = &error,
+     };
+     if (options && *options) {
+         AVDictionaryEntry *e;
+@@ -2847,6 +2890,9 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+         if ((e = av_dict_get(*options, "end_offset", NULL, 0)))
+             oa.end_offset = strtoll(e->value, NULL, 10);
+         oa.no_wait = av_dict_get(*options, "no_wait", NULL, 0);
++        // Of a film whose qualities are on several servers, while it is opened.
++        if ((e = av_dict_get(*options, "most_wait", NULL, 0)))
++            oa.most_wait = MP_TIME_US_TO_NS(strtoll(e->value, NULL, 10));
+         oa.may_be_early = av_dict_get(*options, "may_be_early", NULL, 0);
+         // lavf/dashdec.c says this of each segment of a live stream, and only then.
+         oa.is_live = demuxer->filetype && strcmp(demuxer->filetype, "dash") == 0 &&
+@@ -2877,7 +2923,7 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+     if (r != STREAM_OK || !s) {
+         talloc_free(cancel);
+         return patience && !oa.opening && demux_read_interrupted(demuxer)
+-                   ? AVERROR_EXIT : AVERROR(EIO);
++                   ? AVERROR_EXIT : error;
+     }
+ 
+     struct curl_avio_cookie *c = talloc_zero(NULL, struct curl_avio_cookie);

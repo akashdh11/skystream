@@ -1,40 +1,43 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart' show CancelToken;
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_torrent_server/flutter_torrent_server.dart'
+    show ExternalPlayerWords;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/core/extensions/base_provider.dart';
-import 'package:skystream/core/extensions/extension_manager.dart';
-import 'package:skystream/core/extensions/providers.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nightfall/nightfall.dart' show NfProgressBar;
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_extensions/sky_extensions.dart' show CallScope;
+import 'package:skystream/common/sources/source_row.dart' show SourceReach;
+import 'package:skystream/common/widgets/quiet_row.dart' show nameInParts;
 import 'package:skystream/core/models/torrent_status.dart';
-import 'package:skystream/core/services/torrent_service.dart';
 import 'package:skystream/core/services/download_service.dart';
+import 'package:skystream/core/services/torrent_service.dart';
 import 'package:skystream/core/storage/episode_watch_repository.dart';
 import 'package:skystream/core/storage/history_repository.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_episodes_tab.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show PlayerPanel;
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel_row.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_sources_tab.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_tracks_tab.dart';
-import 'package:skystream/features/player/presentation/vlc/player_startup_view.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
+import 'package:skystream/features/player/data/registry/base_provider.dart';
+import 'package:skystream/features/player/data/registry/extension_manager.dart';
+import 'package:skystream/features/player/data/torrent_service_provider.dart';
+import 'package:skystream/features/player/application/panel_data.dart'
+    show PlayerPanelTab;
+import 'package:skystream/features/player/application/player_ui_controller.dart'
+    show ChromeMode;
+import 'package:skystream/features/player/domain/network_buffer.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
+import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
-import 'fake_vlc_engine.dart';
-
-import 'package:skystream/features/player/domain/network_buffer.dart';
-import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
-
+import 'support/engine_driver.dart';
+import 'support/panel_finders.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
 /// The panel as the screen drives it: Options opens the panel and the viewer
 /// selects a tab. A pick reaches the engine, and a failover updates the panel
-/// that is already up. The panel's own behaviour is pinned in
-/// player_panel_test.dart; this file is about the wiring between the two.
+/// that is already up. The panel's own behaviour is pinned under presentation/;
+/// this file is about the wiring between the two.
 ///
 /// An episode advance under an open panel is the one moment every input the
 /// panel reads changes media at once, so most of what is here is about that.
@@ -55,20 +58,17 @@ class _SeededHistory extends NoHistory {
   final Map<String, int> durations;
 
   @override
-  int getEpisodePosition(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => positions[url] ?? 0;
-
-  @override
-  int getEpisodeDuration(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => durations[url] ?? 0;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => switch (episode) {
+    Episode(:final url) => (
+      positionMs: positions[url] ?? 0,
+      durationMs: durations[url] ?? 0,
+      updatedAtMs: 0,
+    ),
+    null => null,
+  };
 }
 
 /// Episodes marked watched by hand from the details screen. An explicit mark
@@ -83,22 +83,24 @@ class _MarkedWatched extends QuietEpisodeWatch {
       urls.contains(episode.url) ? true : null;
 }
 
-/// The episode row whose composed label mentions [needle]. Episode labels are
-/// built from the number and the name (`S1 E2 - Ep 02`), so a test that means
-/// "the row for episode 2" cannot match on the raw name.
-Finder _episodeRow(String needle) => find.byWidgetPredicate(
-  (widget) => widget is PanelRow && widget.label.contains(needle),
-  skipOffstage: false,
-);
+/// What three episodes are called. A name that is only a number is none.
+const _names = ['Ebb', 'Flood', 'Slack water'];
+
+/// The episode row whose title mentions [needle]. A title is built from the
+/// number and the name (`2. Flood`), so a test that means "the row for episode 2"
+/// cannot match on the raw name.
+Finder _episodeRow(String needle) =>
+    panelRowsThat((row) => row.name.contains(needle));
 
 /// The value of the progress bar across the foot of [needle]'s still, or null
 /// when that row has none.
 double? _rowBar(WidgetTester tester, String needle) {
+  expect(_episodeRow(needle), findsOneWidget);
   final bars = tester
-      .widgetList<LinearProgressIndicator>(
+      .widgetList<NfProgressBar>(
         find.descendant(
           of: _episodeRow(needle),
-          matching: find.byType(LinearProgressIndicator, skipOffstage: false),
+          matching: find.byType(NfProgressBar, skipOffstage: false),
         ),
       )
       .toList();
@@ -106,12 +108,11 @@ double? _rowBar(WidgetTester tester, String needle) {
   return bars.isEmpty ? null : bars.single.value;
 }
 
-void main() {
-  late FakeVlcEngine engine;
+void main() => onEveryEngine(_cases);
 
+void _cases() {
   setUp(() {
-    engine = FakeVlcEngine();
-    installEngineMocks(engine: engine);
+    installEngineMocks();
   });
   tearDown(removeEngineMocks);
 
@@ -124,13 +125,6 @@ void main() {
     StreamResult(url: '/sources/beta.mkv', source: 'Beta', providerName: 'B'),
     StreamResult(url: '/sources/gamma.mkv', source: 'Gamma', providerName: 'C'),
   ];
-
-  /// The labels of the rows showing the tick.
-  List<String> selectedRows(WidgetTester tester) => tester
-      .widgetList<PanelRow>(find.byType(PanelRow, skipOffstage: false))
-      .where((row) => row.selected)
-      .map((row) => row.label)
-      .toList();
 
   /// The source playing fails again and again until [done]. A source that
   /// has played is reopened after each of the 1, 2, 4 and 8 s back-offs - a
@@ -149,14 +143,14 @@ void main() {
   /// Opens the panel from the bottom bar, the way a remote does, and waits
   /// out the slide-in.
   Future<void> openFromBar(WidgetTester tester, String tooltip) async {
-    final l10n = await english();
-    await tester.tap(find.byTooltip(l10n.options));
+    await tester.tap(playerButton(PlayerStop.options));
     await settle(tester);
-    await tester.tap(
-      find.text(tooltip == l10n.audioTracks ? l10n.audio : tooltip),
-    );
+    // The tests' letters are wide: the tab may lie beyond the panel's edge.
+    await tester.ensureVisible(find.text(tooltip));
     await settle(tester);
-    expect(find.byType(PlayerPanel), findsOneWidget);
+    await tester.tap(find.text(tooltip));
+    await settle(tester);
+    expect(find.byKey(PlayerKeys.panel), findsOneWidget);
   }
 
   /// Whether whatever holds focus is inside the panel.
@@ -164,21 +158,20 @@ void main() {
   /// The alternative is the enclosing route scope, where focus lands when
   /// every row that could hold it unmounts. A remote cannot get out of that
   /// state, and the player's focus rules forbid it.
-  bool focusInPanel() =>
-      FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<PlayerPanel>() !=
-      null;
+  bool focusInPanel() => focusedWithin(PlayerKeys.panel) != null;
 
-  /// The labels of every source row the open panel is showing.
-  List<String> sourceRows(WidgetTester tester) => tester
-      .widgetList<PanelRow>(
-        find.descendant(
-          of: find.byType(PlayerSourcesTab, skipOffstage: false),
-          matching: find.byType(PanelRow, skipOffstage: false),
-        ),
-      )
-      .map((row) => row.label)
-      .toList();
+  /// The titles of every source row the open panel is showing: none while it
+  /// is on another tab.
+  List<String> sourceRows(WidgetTester tester) =>
+      find
+          .byKey(
+            PlayerKeys.panelBody(PlayerPanelTab.sources),
+            skipOffstage: false,
+          )
+          .evaluate()
+          .isEmpty
+      ? const <String>[]
+      : panelRows(tester);
 
   /// A two-episode show whose first episode is handed in already resolved and
   /// whose second has to be resolved through a plugin. The episode swap is the
@@ -255,12 +248,17 @@ void main() {
   /// The show playing its first episode, with the disk lookup every advance
   /// opens with held shut so the advance can be looked at halfway through.
   ///
+  /// The first episode's links are handed over, unless [handedOver] is false:
+  /// then the plugin answers for it too, and its links are checked three at
+  /// once.
+  ///
   /// Hands back a getter: the download service is built the first time the
   /// advance reads it, which is after this returns.
   Future<GatedDownloads Function()> pumpShow(
     WidgetTester tester, {
     List<StreamResult> episodeOne = streams,
     List<StreamResult> episodeTwo = nextStreams,
+    bool handedOver = true,
   }) async {
     late GatedDownloads downloads;
     await pumpPlayer(
@@ -268,7 +266,7 @@ void main() {
       item: show,
       episode: firstEpisode,
       videoUrl: firstEpisode.url,
-      preloadedStreams: episodeOne,
+      preloadedStreams: handedOver ? episodeOne : null,
       overrides: [
         downloadServiceProvider.overrideWith(
           (ref) => downloads = GatedDownloads(ref),
@@ -276,6 +274,7 @@ void main() {
         extensionManagerProvider.overrideWith(
           () => _FakeExtensions(
             _FakePlugin(<String, List<StreamResult>>{
+              if (!handedOver) firstEpisode.url: episodeOne,
               nextEpisode.url: episodeTwo,
             }),
           ),
@@ -284,6 +283,12 @@ void main() {
     );
     return () => downloads;
   }
+
+  /// Whether whatever holds focus is one of the player's controls - a bar
+  /// button or the key sink, not the route scope behind them.
+  bool focusOnControls() =>
+      focusedWithin(PlayerKeys.controls) != null ||
+      FocusManager.instance.primaryFocus?.debugLabel == PlayerKeys.keySinkFocus;
 
   testWidgets(
     'an episode advance under an open panel drops the finished episode\'s '
@@ -296,7 +301,7 @@ void main() {
 
       await openFromBar(tester, l10n.sources);
       expect(sourceRows(tester), <String>['Alpha', 'Beta', 'Gamma']);
-      expect(selectedRows(tester), <String>['Alpha']);
+      expect(panelRowsOn(tester), <String>['Alpha']);
 
       // The episode runs out with the panel still up and the next one starts
       // resolving, which for a torrent takes minutes. The near-end position is
@@ -306,7 +311,7 @@ void main() {
       await sendEvent(tester, snapshot(state: 'ended'));
       await settle(tester);
 
-      expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
       expect(
         sourceRows(tester),
         isEmpty,
@@ -316,7 +321,7 @@ void main() {
             'episode\'s source list, with no tick on it, and a pick there '
             'acted on media that is no longer playing',
       );
-      expect(find.widgetWithText(PanelRow, 'Alpha'), findsNothing);
+      expect(panelText('Alpha'), findsNothing);
       expect(
         focusInPanel(),
         isTrue,
@@ -332,10 +337,25 @@ void main() {
       downloads().gate.complete();
       await settle(tester);
 
-      expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
       expect(sourceRows(tester), <String>['Delta', 'Epsilon']);
-      expect(selectedRows(tester), <String>['Delta']);
+      expect(panelRowsOn(tester), <String>['Delta']);
       expect(focusInPanel(), isTrue, reason: 'and again when it comes back');
+
+      // Its picture brings controls of its own. They stay away until the panel
+      // has gone, as those did that opened it.
+      await sendEvent(tester, snapshot(position: 9000));
+      await settle(tester);
+      expect(find.byKey(PlayerKeys.controls), findsOneWidget);
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
+      expect(filmControls(tester).mode.value, ChromeMode.hidden);
+      expect(focusInPanel(), isTrue);
+
+      await sendBack(tester);
+      await settle(tester);
+      expect(find.byKey(PlayerKeys.panel), findsNothing);
+      expect(filmControls(tester).mode.value, ChromeMode.full);
+      expect(focusOnControls(), isTrue);
 
       await tester.pumpWidget(const SizedBox());
     },
@@ -380,28 +400,23 @@ void main() {
           tester,
           episodeOne: probedStreams,
           episodeTwo: probedNextStreams,
+          handedOver: false,
         );
         await sendFirstFrame(tester);
         final l10n = await english();
-        // The panel's own chips. The startup view behind it lists the same
-        // sources while the next episode opens, with its own wording for the
-        // row being opened.
-        Finder inPanel(String text) => find.descendant(
-          of: find.byType(PlayerSourcesTab),
-          matching: find.text(text),
-        );
-
         await openFromBar(tester, l10n.sources);
         expect(sourceRows(tester), <String>['Alpha', 'Beta', 'Gamma']);
         expect(
-          find.text(l10n.playerSourceChecking),
-          findsNWidgets(2),
-          reason: 'Beta and Gamma are still being probed, which is the point',
+          sourceReaches(tester),
+          [SourceReach.reachable, SourceReach.checking, SourceReach.checking],
+          reason:
+              'Beta and Gamma are still being probed, which is the point: a '
+              'ring turns on their rows',
         );
 
         // The episode ends under the open panel and the next one resolves.
-        // Two candidates, both instantly healthy, so every chip on screen from
-        // here is one this episode's own probe put there. The near-end
+        // Two candidates, both instantly healthy, so what a row knows from here
+        // on is what this episode's own probe found. The near-end
         // position is load-bearing: an ending with no numbers behind it is a
         // truncated stream, which the screen fails over rather than advancing
         // on.
@@ -410,7 +425,12 @@ void main() {
         downloads().gate.complete();
         await settle(tester);
         expect(sourceRows(tester), <String>['Delta', 'Epsilon']);
-        expect(inPanel(l10n.playerSourceReachable), findsNWidgets(2));
+        const both = [SourceReach.reachable, SourceReach.reachable];
+        expect(
+          sourceReaches(tester),
+          both,
+          reason: 'the one that plays says that in place of "Reachable"',
+        );
 
         // Now the finished episode's probes answer. They are keyed by index
         // into a list that is not on screen any more.
@@ -418,15 +438,14 @@ void main() {
         await settle(tester);
 
         expect(
-          find.text(l10n.unknown),
-          findsNothing,
+          sourceReaches(tester),
+          both,
           reason:
               'a probe belongs to the resolve that asked for it. Index 1 of '
               'the previous episode\'s candidates is not index 1 of this '
               'one\'s, and marking it unreachable says the new source is dead',
         );
         expect(sourceRows(tester), <String>['Delta', 'Epsilon']);
-        expect(inPanel(l10n.playerSourceReachable), findsNWidgets(2));
 
         await tester.pumpWidget(const SizedBox());
       }, () => client);
@@ -471,36 +490,29 @@ void main() {
               'stands from then on. Emptied here, the focused row would '
               'unmount and nothing in the panel would hold focus',
         );
+        expect(sourceReaches(tester), [
+          SourceReach.checking,
+          SourceReach.checking,
+        ], reason: 'a ring turns on each while it is looked at');
         expect(
-          find.descendant(
-            of: find.byType(PlayerSourcesTab),
-            matching: find.text(l10n.playerSourceChecking),
-          ),
-          findsNWidgets(2),
-          reason: 'the panel, not the startup view behind it listing the same',
-        );
-        expect(
-          selectedRows(tester),
+          panelRowsOn(tester),
           isEmpty,
           reason: 'nothing is playing, so no row wears the tick',
         );
-        final opened = engine.callsTo('setSource').length;
+        final opened = engineOpens().length;
 
-        await tester.tap(find.widgetWithText(PanelRow, 'Epsilon'));
+        await tester.tap(panelText('Epsilon'));
         await settle(tester);
 
         // The list on screen is this resolve's own, so the row the viewer
         // chose means what it says: the check ends on it rather than the
         // press doing nothing until the probe decides for them.
         expect(
-          engine.callsTo('setSource'),
+          engineOpens(),
           hasLength(opened + 1),
           reason: 'a pick during the check ends it on that row',
         );
-        expect(
-          (engine.callsTo('setSource').last.arguments as Map)['uri'],
-          'https://cdn.test/epsilon.mkv',
-        );
+        expect(engineOpens().last.url, 'https://cdn.test/epsilon.mkv');
 
         // Let the resolve finish so no probe is left in flight.
         held.complete();
@@ -512,13 +524,40 @@ void main() {
   );
 
   testWidgets(
+    'a torrent session holds the server, and lets go of it when it leaves',
+    variant: texturePlatform,
+    (tester) async {
+      // The server stops when its last holder lets go, not when this
+      // player goes: an external player may still be playing from it.
+      final torrents = _FakeTorrents();
+      await pumpPlayer(
+        tester,
+        preloadedStreams: const <StreamResult>[
+          StreamResult(
+            url: 'magnet:?xt=urn:btih:film',
+            source: 'Torrent 1080p',
+            providerName: 'T',
+          ),
+        ],
+        overrides: [torrentServiceProvider.overrideWithValue(torrents)],
+      );
+      await sendFirstFrame(tester);
+      expect(torrents.holds, <String>['hold']);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(torrents.holds, <String>['hold', 'release']);
+    },
+  );
+
+  testWidgets(
     'a torrent hands TorrServer the size the viewer picked, split to keep '
     'some of it behind the playhead',
     variant: texturePlatform,
     (tester) async {
-      // TorrServer holds a torrent's pieces and libVLC reads them through it,
-      // so both engines get a buffer, and a size the viewer picked is meant
-      // for both.
+      // TorrServer holds a torrent's pieces and the player reads them through
+      // it, so both get a buffer, and a size the viewer picked is meant for
+      // both.
       final torrents = _FakeTorrents();
       await pumpPlayer(
         tester,
@@ -540,8 +579,7 @@ void main() {
         torrentReadAheadPercent(256),
         reason: 'and the split that leaves a backward window behind it',
       );
-      // The remainder is the only backward buffer this player has anywhere:
-      // libVLC 3's prefetch filter takes a size and decides the rest itself.
+      // The remainder is what a step back is played from.
       final behindMb = 256 * (100 - torrents.readAheadPercent!) / 100;
       expect(
         behindMb,
@@ -582,14 +620,6 @@ void main() {
       // 172 MB wanted (180 s at 1080p's 8 Mbit/s), rounded up to a step
       // within the harness device's 256 MB cap.
       expect(torrents.cacheMb, 256);
-      final options =
-          (engine.callsTo('setSource').last.arguments as Map)['mediaOptions']
-              as List;
-      expect(
-        options,
-        contains(':prefetch-buffer-size=16384'),
-        reason: "TorrServer holds the film: libVLC's ring is its 16 MiB",
-      );
       await sendEvent(tester, snapshot(state: 'paused'));
       await tester.pumpWidget(const SizedBox());
 
@@ -626,7 +656,7 @@ void main() {
         overrides: [
           torrentServiceProvider.overrideWithValue(torrents),
           // The show names a plugin, so resolution asks the extension
-          // manager for it - and the real one wants a JS engine.
+          // manager for it - and the real one reads the extension runtimes.
           extensionManagerProvider.overrideWith(
             () => _FakeExtensions(
               _FakePlugin(const <String, List<StreamResult>>{}),
@@ -640,9 +670,12 @@ void main() {
       // Opened first and left up: the file list arrives from the three-second
       // poll, and the bars would have hidden themselves by then.
       await openFromBar(tester, l10n.subtitles);
-      var target = tester
-          .widget<PlayerTracksTab>(find.byType(PlayerTracksTab))
-          .target;
+      expect(
+        find.byKey(PlayerKeys.panelBody(PlayerPanelTab.subtitles)),
+        findsOneWidget,
+      );
+      // What the search page under this tab searches for.
+      var target = playerHooks(tester).debugPanelData.value.subtitleTarget;
       expect(
         (target?.season, target?.episode),
         (1, 1),
@@ -652,17 +685,21 @@ void main() {
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(seconds: 1));
       }
-      await tester.tap(find.text(l10n.playerFiles));
+      await pressPanelTab(tester, PlayerPanelTab.files);
       await settle(tester);
-      expect(find.widgetWithText(PanelRow, 'S01E02.mkv'), findsOneWidget);
+      expect(panelText(nameInParts('Behind the scenes.mkv')), findsOneWidget);
 
-      // The viewer picks the second file out of the pack by hand. What is
+      // The viewer picks a file out of the pack that names no episode. What is
       // playing is now whatever that file is - not the episode the URL match
       // named - so a subtitle search scoped to S01E01 would be scoped to the
       // wrong episode.
-      await tester.tap(find.widgetWithText(PanelRow, 'S01E02.mkv'));
+      await tester.tap(panelText(nameInParts('Behind the scenes.mkv')));
       await settle(tester);
-      expect(find.byType(PlayerPanel), findsNothing, reason: 'closed on pick');
+      expect(
+        find.byKey(PlayerKeys.panel),
+        findsNothing,
+        reason: 'closed on pick',
+      );
 
       // The pick reopens the engine on the new file, so the chrome only comes
       // back once that file has produced a frame.
@@ -677,9 +714,7 @@ void main() {
       );
 
       await openFromBar(tester, l10n.subtitles);
-      target = tester
-          .widget<PlayerTracksTab>(find.byType(PlayerTracksTab))
-          .target;
+      target = playerHooks(tester).debugPanelData.value.subtitleTarget;
       expect(target?.title, 'Show', reason: 'the show is still the show');
       expect(
         (target?.season, target?.episode),
@@ -690,6 +725,85 @@ void main() {
             'than to an episode it cannot vouch for',
       );
 
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  // The pack is one source, whichever of its files plays.
+  testWidgets(
+    'after a hand-picked pack file, the next episode goes on from the pack',
+    variant: texturePlatform,
+    (tester) async {
+      final pack = StreamResult(
+        url: 'magnet:?xt=urn:btih:pack',
+        source: 'Torrent Pack 720p',
+        providerName: 'T',
+        quality: 720,
+        bingeGroup: 'pack-720',
+        subtitles: [
+          SubtitleFile(url: 'https://cdn.test/one.srt', label: 'English'),
+        ],
+      );
+      await pumpPlayer(
+        tester,
+        item: show,
+        episode: firstEpisode,
+        videoUrl: firstEpisode.url,
+        preloadedStreams: [pack],
+        overrides: [
+          torrentServiceProvider.overrideWithValue(_FakeTorrents()),
+          downloadServiceProvider.overrideWith(
+            (ref) => GatedDownloads(ref)..gate.complete(),
+          ),
+          extensionManagerProvider.overrideWith(
+            () => _FakeExtensions(
+              _FakePlugin(<String, List<StreamResult>>{
+                nextEpisode.url: const <StreamResult>[
+                  StreamResult(
+                    url: '/sources/other-1080.mkv',
+                    source: 'Other 1080p',
+                    quality: 1080,
+                    bingeGroup: 'other-1080',
+                  ),
+                  StreamResult(
+                    url: '/sources/pack-720.mkv',
+                    source: 'Pack 720p',
+                    quality: 720,
+                    bingeGroup: 'pack-720',
+                  ),
+                ],
+              }),
+            ),
+          ),
+        ],
+      );
+      await sendFirstFrame(tester);
+      final l10n = await english();
+      await openFromBar(tester, l10n.subtitles);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await pressPanelTab(tester, PlayerPanelTab.files);
+      await settle(tester);
+      await tester.tap(panelText(nameInParts('Behind the scenes.mkv')));
+      await settle(tester);
+
+      final picked = playerHooks(tester).debugPanelData.value.sources.single;
+      expect(picked.url, 'http://127.0.0.1:9/pack/2');
+      expect(picked.source, 'Torrent (Behind the scenes.mkv)');
+      expect(
+        picked.subtitles ?? const <SubtitleFile>[],
+        isEmpty,
+        reason: 'those were for the file before',
+      );
+
+      // Its end isn't the episode's, so nothing goes on by itself: the viewer
+      // asks for the next one.
+      await sendFirstFrame(tester);
+      playerHooks(tester).debugNext!();
+      await settle(tester);
+
+      expect(engineOpens().last.url, endsWith('/pack-720.mkv'));
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -711,17 +825,15 @@ void main() {
       final l10n = await english();
       await openFromBar(tester, l10n.sources);
 
-      Finder chipIn(String row, String text) => find.descendant(
-        of: find.ancestor(of: find.text(row), matching: find.byType(PanelRow)),
-        matching: find.text(text),
-      );
-      expect(chipIn('Alpha', l10n.playerSourceReachable), findsOneWidget);
-      expect(chipIn('Alpha', l10n.playerSourceNotChecked), findsNothing);
+      expect(panelRows(tester), <String>['Alpha', 'Beta']);
       expect(
-        chipIn('Beta', l10n.playerSourceNotChecked),
-        findsOneWidget,
-        reason: 'a local file nobody has played is still not checked',
+        sourceReaches(tester),
+        [SourceReach.reachable, SourceReach.notChecked],
+        reason:
+            'a local file nobody has played is still not checked, and the one '
+            'that plays says so in place of "Reachable"',
       );
+      expect(panelRowsOn(tester), <String>['Alpha']);
 
       await tester.pumpWidget(const SizedBox());
     },
@@ -732,10 +844,13 @@ void main() {
     await sendFirstFrame(tester);
     final l10n = await english();
 
-    await openFromBar(tester, l10n.audioTracks);
+    await openFromBar(tester, l10n.audio);
 
     expect(find.text(l10n.noAudioTracksReported), findsOneWidget);
-    expect(find.byType(PlayerSourcesTab), findsNothing);
+    expect(
+      find.byKey(PlayerKeys.panelBody(PlayerPanelTab.sources)),
+      findsNothing,
+    );
 
     await tester.pumpWidget(const SizedBox());
   });
@@ -746,7 +861,7 @@ void main() {
     final episodes = List<Episode>.generate(
       3,
       (i) => Episode(
-        name: 'Ep 0${i + 1}',
+        name: _names[i],
         url: 'https://example.com/e${i + 1}.mp4',
         season: 1,
         episode: i + 1,
@@ -771,12 +886,15 @@ void main() {
 
     await openFromBar(tester, l10n.episodes);
 
-    expect(find.byType(PlayerEpisodesTab), findsOneWidget);
-    expect(find.textContaining('Ep 01'), findsOneWidget);
-    expect(find.textContaining('Ep 03'), findsOneWidget);
     expect(
-      selectedRows(tester).single,
-      contains('Ep 02'),
+      find.byKey(PlayerKeys.panelBody(PlayerPanelTab.episodes)),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Ebb'), findsOneWidget);
+    expect(find.textContaining('Slack water'), findsOneWidget);
+    expect(
+      panelRowsOn(tester).single,
+      contains('Flood'),
       reason: 'the episode playing carries the tick',
     );
 
@@ -784,10 +902,9 @@ void main() {
   });
 
   // The only test that proves the panel's watched marks are wired up.
-  // player_panel_test.dart hands `episodeProgress` straight to the widget, so
-  // it passes whether or not anything in the app ever supplies one. The screen
-  // is the only possible supplier: the panel has no ProviderScope of its own
-  // to read the two stores from.
+  // The panel's own tests hand `episodeProgress` straight to it, so they pass
+  // whether or not anything in the app ever supplies one. The screen is the
+  // only possible supplier: the panel reads neither of the two stores itself.
   testWidgets(
     'the Episodes tab reads the real stores through the screen',
     variant: texturePlatform,
@@ -795,7 +912,7 @@ void main() {
       final episodes = List<Episode>.generate(
         3,
         (i) => Episode(
-          name: 'Ep 0${i + 1}',
+          name: _names[i],
           url: 'https://example.com/e${i + 1}.mp4',
           season: 1,
           episode: i + 1,
@@ -834,21 +951,19 @@ void main() {
       await openFromBar(tester, l10n.episodes);
 
       expect(
-        _rowBar(tester, 'Ep 02'),
+        _rowBar(tester, 'Flood'),
         moreOrLessEquals(0.3, epsilon: 0.001),
         reason: 'three tenths of a stored episode, read through the screen',
       );
-      expect(_rowBar(tester, 'Ep 01'), isNull, reason: 'nothing stored');
+      expect(_rowBar(tester, 'Ebb'), isNull, reason: 'nothing stored');
       expect(
-        _rowBar(tester, 'Ep 03'),
-        isNull,
+        _rowBar(tester, 'Slack water'),
+        1,
         reason: 'marked watched by hand outranks any position',
       );
+      // The bar shows it, and a screen reader is told.
       expect(
-        find.descendant(
-          of: _episodeRow('Ep 03'),
-          matching: find.text(l10n.watched),
-        ),
+        find.bySemanticsLabel(RegExp('Slack water.*${l10n.watched}')),
         findsOneWidget,
       );
 
@@ -865,37 +980,26 @@ void main() {
       final l10n = await english();
 
       await openFromBar(tester, l10n.sources);
-      expect(selectedRows(tester), <String>['Alpha']);
+      expect(panelRowsOn(tester), <String>['Alpha']);
 
       // The source keeps failing: reopened after each back-off, then given
       // up on for the next. The panel is a route above the screen and never
       // re-opened; the tick has to come to it.
-      await failUntil(tester, () => !selectedRows(tester).contains('Alpha'));
+      await failUntil(tester, () => !panelRowsOn(tester).contains('Alpha'));
 
-      expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
-      expect(selectedRows(tester), <String>['Beta']);
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
+      expect(panelRowsOn(tester), <String>['Beta']);
 
       await tester.pumpWidget(const SizedBox());
     },
   );
 
-  /// Whether whatever holds focus is one of the player's controls - a bar
-  /// button or the key sink, not the route scope behind them.
-  bool focusOnControls() =>
-      FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<VlcPlayerControls>() !=
-      null;
-
   /// Whether whatever holds focus is one of the opening card's rows or
   /// buttons.
-  bool focusOnStartup() =>
-      FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<PlayerStartupView>() !=
-      null;
+  bool focusOnStartup() => focusedWithin(PlayerKeys.startupView) != null;
 
-  /// The source the panel was opened over dies after it had played, so the
-  /// screen opens it again where it was - as it does after a rendition
-  /// step-down or a network drop. The opening card is back under the panel.
+  /// The source the panel was opened over can't be played any further, so the
+  /// next one opens. The opening card is back under the panel.
   Future<void> reopenUnderPanel(WidgetTester tester) async {
     await pumpPlayer(tester, preloadedStreams: streams);
     await sendFirstFrame(tester);
@@ -903,10 +1007,12 @@ void main() {
     await openFromBar(tester, l10n.sources);
     expect(focusInPanel(), isTrue);
 
-    await sendEvent(tester, snapshot(state: 'error', position: 1600));
-    await settle(tester);
-    expect(find.byType(PlayerStartupView), findsOneWidget);
-    expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
+    await failUntil(
+      tester,
+      () => find.byKey(PlayerKeys.startupView).evaluate().isNotEmpty,
+    );
+    expect(find.byKey(PlayerKeys.startupView), findsOneWidget);
+    expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
   }
 
   testWidgets(
@@ -927,7 +1033,7 @@ void main() {
       // television lands on.
       await sendEvent(tester, snapshot(position: 9000));
       await settle(tester);
-      expect(find.byType(VlcPlayerControls), findsOneWidget);
+      expect(find.byKey(PlayerKeys.controls), findsOneWidget);
       expect(
         focusInPanel(),
         isTrue,
@@ -949,7 +1055,7 @@ void main() {
 
       await sendBack(tester);
       await settle(tester);
-      expect(find.byType(PlayerPanel), findsNothing);
+      expect(find.byKey(PlayerKeys.panel), findsNothing);
       expect(
         focusOnControls(),
         isTrue,
@@ -972,7 +1078,7 @@ void main() {
 
       await sendBack(tester);
       await settle(tester);
-      expect(find.byType(PlayerPanel), findsNothing);
+      expect(find.byKey(PlayerKeys.panel), findsNothing);
       expect(focusOnStartup(), isTrue);
 
       await tester.pumpWidget(const SizedBox());
@@ -992,18 +1098,17 @@ void main() {
       // Every candidate dies; the screen fails with the panel still up.
       await failUntil(
         tester,
-        () => find.text(l10n.retry).evaluate().isNotEmpty,
+        () => find.text(l10n.playerStartupTryAgain).evaluate().isNotEmpty,
       );
-      expect(find.text(l10n.retry), findsWidgets);
-      expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
+      expect(find.text(l10n.playerStartupTryAgain), findsWidgets);
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget, reason: 'still up');
       expect(focusInPanel(), isTrue, reason: 'Retry waits for the panel');
 
       await sendBack(tester);
       await settle(tester);
-      expect(find.byType(PlayerPanel), findsNothing);
-      final focused = FocusManager.instance.primaryFocus?.context;
+      expect(find.byKey(PlayerKeys.panel), findsNothing);
       expect(
-        focused?.findAncestorWidgetOfExactType<PlayerStartupView>(),
+        focusedWithin(PlayerKeys.startupView),
         isNotNull,
         reason: 'Retry is the one thing left to press',
       );
@@ -1021,18 +1126,19 @@ void main() {
       final l10n = await english();
 
       await openFromBar(tester, l10n.sources);
-      final opened = engine.callsTo('setSource').length;
+      final opened = engineOpens().length;
 
-      await tester.tap(find.widgetWithText(PanelRow, 'Gamma'));
+      await tester.tap(panelText('Gamma'));
       await settle(tester);
 
-      expect(find.byType(PlayerPanel), findsNothing, reason: 'closed first');
-      final sources = engine.callsTo('setSource');
-      expect(sources.length, opened + 1, reason: 'one open for the pick');
       expect(
-        (sources.last.arguments as Map)['uri'].toString(),
-        contains('gamma'),
+        find.byKey(PlayerKeys.panel),
+        findsNothing,
+        reason: 'closed first',
       );
+      final sources = engineOpens();
+      expect(sources.length, opened + 1, reason: 'one open for the pick');
+      expect(sources.last.url, contains('gamma'));
 
       await tester.pumpWidget(const SizedBox());
     },
@@ -1048,22 +1154,18 @@ void main() {
       final l10n = await english();
 
       // Opened while the first source is playing, and left up: the panel is a
-      // route above the screen, so the failure has to reach it. Opening it
-      // from the failure frame instead cannot be exercised here - that frame
-      // has no VlcPlayer, so PlayerPanel.initState asks a detached controller
-      // for its track lists and the rejection fails the test.
+      // route above the screen, so the failure has to reach it.
       await openFromBar(tester, l10n.sources);
-      expect(selectedRows(tester), <String>['Alpha']);
+      expect(panelRowsOn(tester), <String>['Alpha']);
 
       // Every candidate dies: Alpha, which had played, after its back-off
       // reopens; the others at once. Then the screen fails.
       await failUntil(
         tester,
-        () =>
-            find.widgetWithText(FilledButton, l10n.retry).evaluate().isNotEmpty,
+        () => find.text(l10n.playerStartupTryAgain).evaluate().isNotEmpty,
       );
       expect(
-        find.widgetWithText(FilledButton, l10n.retry),
+        find.text(l10n.playerStartupTryAgain),
         findsOneWidget,
         reason: 'the ladder ran out and the failure frame is behind the panel',
       );
@@ -1071,9 +1173,14 @@ void main() {
       // Nothing is playing, so nothing may wear the tick: the candidate that
       // just died is still in _attemptIndex, and publishing it would badge a
       // dead source 'Now playing' and anchor the remote on it.
-      expect(find.byType(PlayerSourcesTab), findsOneWidget, reason: 'still up');
       expect(
-        selectedRows(tester),
+        find.byKey(PlayerKeys.panelBody(PlayerPanelTab.sources)),
+        findsOneWidget,
+        reason: 'still up',
+      );
+      expect(sourceRows(tester), <String>['Alpha', 'Beta', 'Gamma']);
+      expect(
+        panelRowsOn(tester),
         isEmpty,
         reason: 'no source is playing in the failed stage',
       );
@@ -1081,12 +1188,16 @@ void main() {
 
       // Picking the candidate the ladder died on is a deliberate 'try that one
       // again', not a press that closes the panel and does nothing at all.
-      await tester.tap(find.widgetWithText(PanelRow, 'Gamma'));
+      await tester.tap(panelText('Gamma'));
       await settle(tester);
 
-      expect(find.byType(PlayerPanel), findsNothing, reason: 'closed first');
       expect(
-        find.widgetWithText(FilledButton, l10n.retry),
+        find.byKey(PlayerKeys.panel),
+        findsNothing,
+        reason: 'closed first',
+      );
+      expect(
+        find.text(l10n.playerStartupTryAgain),
         findsNothing,
         reason: 'the pick left the failed stage and opened the source again',
       );
@@ -1119,10 +1230,15 @@ void main() {
         overrides: [torrentServiceProvider.overrideWithValue(torrents)],
       );
       final l10n = await english();
+      expect(
+        find.text(l10n.playerPreparingTorrent),
+        findsOneWidget,
+        reason: 'until there are numbers',
+      );
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(seconds: 1));
       }
-      expect(find.text(l10n.playerPreparingTorrent), findsOneWidget);
+      expect(find.text(l10n.playerPreparingTorrent), findsNothing);
       expect(
         find.text('12/80 peers · 1.4 MB/s · 24 MB loaded'),
         findsOneWidget,
@@ -1155,29 +1271,12 @@ class _FakePlugin extends SkyStreamProvider {
   String get packageName => 'fake.plugin';
   @override
   String get name => pluginName;
-  @override
-  String get mainUrl => 'https://example.com';
-  @override
-  String get version => '1.0.0';
-  @override
-  List<String> get languages => const <String>['en'];
-  @override
-  Set<ProviderType> get supportedTypes => <ProviderType>{ProviderType.series};
 
   @override
-  Future<List<MultimediaItem>> search(
-    String query, {
-    CancelToken? cancelToken,
-  }) => throw UnimplementedError();
-  @override
-  Future<Map<String, List<MultimediaItem>>> getHome() =>
-      throw UnimplementedError();
-  @override
-  Future<MultimediaItem> getDetails(String url) => throw UnimplementedError();
-
-  @override
-  Future<List<StreamResult>> loadStreams(String url) async =>
-      streamsByUrl[url] ?? const <StreamResult>[];
+  Future<List<StreamResult>> loadStreams(
+    String url, {
+    required CallScope scope,
+  }) async => streamsByUrl[url] ?? const <StreamResult>[];
 }
 
 /// The extension manager with one plugin in it and no JS engine behind it.
@@ -1190,7 +1289,7 @@ class _FakeExtensions extends ExtensionManager {
   List<SkyStreamProvider> build() => <SkyStreamProvider>[plugin];
 }
 
-/// A torrent server with one two-episode pack in it.
+/// A torrent server with one pack in it: two episodes, and a file that is none.
 ///
 /// Implemented rather than extended: the real service is a singleton with a
 /// private constructor, and standing one up would start a real server.
@@ -1213,6 +1312,11 @@ class _FakeTorrents implements TorrentService {
     'file_stats': <dynamic>[
       <dynamic, dynamic>{'id': 0, 'path': 'Pack/S01E01.mkv', 'length': 10},
       <dynamic, dynamic>{'id': 1, 'path': 'Pack/S01E02.mkv', 'length': 20},
+      <dynamic, dynamic>{
+        'id': 2,
+        'path': 'Pack/Behind the scenes.mkv',
+        'length': 20,
+      },
     ],
   };
 
@@ -1230,11 +1334,17 @@ class _FakeTorrents implements TorrentService {
   TorrentSettings? takeStartSettings() => null;
 
   @override
+  String? get serverUrl => null;
+
+  @override
   Future<TorrentStatus?> getCurrentStatus() async =>
       TorrentStatus.fromMap(status);
 
   @override
-  Future<String?> getStreamUrl(String magnetLink) async {
+  Future<String?> getStreamUrl(
+    String magnetLink, {
+    ChooseTorrentVideo? choose,
+  }) async {
     calls.add('url');
     await holdUrl?.future;
     return 'http://127.0.0.1:9/pack/0';
@@ -1249,4 +1359,28 @@ class _FakeTorrents implements TorrentService {
 
   @override
   Future<void> stop() async {}
+
+  /// The holds taken and let go, in order: `hold` and `release`.
+  final List<String> holds = <String>[];
+
+  @override
+  Future<TorrentHold> hold(String holder) async {
+    holds.add('hold');
+    return TorrentHold.forTesting(holder);
+  }
+
+  @override
+  Future<void> release(TorrentHold claim) async => holds.add('release');
+
+  @override
+  ExternalPlayerWords Function()? externalWords;
+
+  @override
+  Future<bool> holdExternal() async => true;
+
+  @override
+  bool get holdsExternal => false;
+
+  @override
+  Future<void> releaseExternal() async {}
 }

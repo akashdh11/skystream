@@ -14,18 +14,34 @@
 /// deletes a series from history on a mid-series lookup failure.
 library;
 
-import '../../../core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
 
 /// The outcome of asking for the next episode.
 class NextEpisodeLookup {
-  const NextEpisodeLookup._({required this.next, required this.currentFound});
+  const NextEpisodeLookup._({
+    required this.next,
+    required this.currentFound,
+    this.passed = 0,
+  }) : isUnknown = !currentFound;
 
-  const NextEpisodeLookup.notApplicable() : next = null, currentFound = false;
+  /// For a title that is no series.
+  const NextEpisodeLookup.notApplicable()
+    : next = null,
+      passed = 0,
+      currentFound = false,
+      isUnknown = false;
+
+  /// For a series whose list doesn't have the current episode.
+  const NextEpisodeLookup.unknown() : this._(next: null, currentFound: false);
 
   /// The episode to play next, or null when there is none to play.
   final Episode? next;
 
-  /// Whether the current episode was located in the list at all.
+  /// How many episodes lie between the current one and [next], which passes them.
+  final int passed;
+
+  /// Whether the current episode was located in the list at all, and what
+  /// follows it is known.
   ///
   /// False means the answer is "don't know", not "nothing follows". Callers
   /// must not treat it as the end of the series.
@@ -35,6 +51,9 @@ class NextEpisodeLookup {
   ///
   /// The only condition under which treating the series as finished is safe.
   bool get isFinalEpisode => currentFound && next == null;
+
+  /// It is a series, and nobody can say whether an episode follows this one.
+  final bool isUnknown;
 }
 
 /// The episode list to navigate, filtered to one dub track when the series
@@ -63,26 +82,43 @@ List<Episode> effectiveEpisodes(MultimediaItem item, Episode? current) {
 ///
 /// [videoUrl] is the route's token, used as a last resort to locate the current
 /// episode when [current] is null or absent from the list.
+///
+/// With [moreEpisodes] the series goes on after the last one listed, so there
+/// the answer is "don't know" as well.
+///
+/// The next one is the next that [passes] doesn't pass ("Skip filler episodes").
+/// Where that passes all there is to the end, it is the one that follows: nobody
+/// says that a series is over which has episodes left.
 NextEpisodeLookup nextEpisodeFor({
   required MultimediaItem item,
   required Episode? current,
   required String videoUrl,
+  bool moreEpisodes = false,
+  bool Function(Episode episode)? passes,
 }) {
   if (!_isSeries(item)) return const NextEpisodeLookup.notApplicable();
 
   final episodes = effectiveEpisodes(item, current);
-  if (episodes.isEmpty) return const NextEpisodeLookup.notApplicable();
+  if (episodes.isEmpty) return const NextEpisodeLookup.unknown();
 
   final index = _indexOf(episodes, current, videoUrl);
 
   if (index == -1) {
     // Current episode not located: the honest answer is "unknown".
-    return const NextEpisodeLookup.notApplicable();
+    return const NextEpisodeLookup.unknown();
   }
   if (index >= episodes.length - 1) {
-    return const NextEpisodeLookup._(next: null, currentFound: true);
+    return NextEpisodeLookup._(next: null, currentFound: !moreEpisodes);
   }
-  return NextEpisodeLookup._(next: episodes[index + 1], currentFound: true);
+  final wanted = passes == null
+      ? -1
+      : episodes.indexWhere((episode) => !passes(episode), index + 1);
+  final next = wanted < 0 ? index + 1 : wanted;
+  return NextEpisodeLookup._(
+    next: episodes[next],
+    currentFound: true,
+    passed: next - index - 1,
+  );
 }
 
 /// The episode before [current], or null when there is none to play.

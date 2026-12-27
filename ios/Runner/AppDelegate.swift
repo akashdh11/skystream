@@ -15,11 +15,9 @@ import UserNotifications
     // requested at launch: the app posts no notification until a download
     // exists, so a cold-start prompt has no context, and it is the single most
     // common reason a user denies notifications permanently. The request is
-    // raised in-context by DownloadService.ensureNotificationPermission when
-    // the first download actually starts.
-    if #available(iOS 10.0, *) {
-      UNUserNotificationCenter.current().delegate = self
-    }
+    // raised in-context by the first download
+    // (lib/common/downloads/ios_downloads.dart).
+    UNUserNotificationCenter.current().delegate = self
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -28,15 +26,19 @@ import UserNotifications
   override func userNotificationCenter(_ center: UNUserNotificationCenter,
                                        willPresent notification: UNNotification,
                                        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-    if #available(iOS 14.0, *) {
-      completionHandler([.banner, .list, .sound, .badge])
-    } else {
-      completionHandler([.alert, .sound, .badge])
+    // That a download has stopped (background_downloader's NotificationType
+    // .error) is news only for somebody who isn't here: the app tries it again
+    // by itself, or shows what is the matter.
+    if notification.request.content.userInfo["notificationType"] as? Int == 2 {
+      completionHandler([])
+      return
     }
+    completionHandler([.banner, .list, .sound, .badge])
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    Nearby.register(with: engineBridge.applicationRegistrar.messenger())
 
     let channel = FlutterMethodChannel(
       name: "dev.akash.skystream/download_continued_processing",
@@ -45,6 +47,15 @@ import UserNotifications
 
     channel.setMethodCallHandler { call, result in
 #if os(iOS)
+      if call.method == "keepAwake" {
+        let isOn = (call.arguments as? [String: Any])?["isOn"] as? Bool ?? false
+        Task { @MainActor in
+          TimeOutOfSight.shared.isWanted = isOn
+          result(true)
+        }
+        return
+      }
+
       guard #available(iOS 26.0, *) else {
         result(false)
         return
@@ -67,59 +78,38 @@ import UserNotifications
           let manager = DownloadContinuedProcessingManager.shared
 
           switch call.method {
-          case "start":
-            guard let displayName = arguments["displayName"] as? String else {
+          case "start", "update":
+            guard let title = arguments["title"] as? String else {
               result(
                 FlutterError(
                   code: "INVALID_ARGUMENTS",
-                  message: "displayName is required",
+                  message: "title is required",
                   details: nil
                 )
               )
               return
             }
 
-            let progress =
-              (arguments["progress"] as? NSNumber)?.doubleValue ?? 0.0
-            let totalBytes =
-              (arguments["totalBytes"] as? NSNumber)?.int64Value ?? -1
-
-            let identifier = try manager.start(
-              taskId: taskId,
-              displayName: displayName,
-              progress: progress,
-              totalBytes: totalBytes
+            let snapshot = DownloadContinuedProcessingManager.Snapshot(
+              title: title,
+              subtitle: arguments["subtitle"] as? String ?? "",
+              bytes: (arguments["bytes"] as? NSNumber)?.int64Value ?? 0,
+              totalBytes: (arguments["totalBytes"] as? NSNumber)?.int64Value ?? 0
             )
-            if let identifier {
-              result(identifier)
+            if call.method == "start" {
+              result(try manager.start(taskId: taskId, snapshot: snapshot))
             } else {
-              result(false)
+              manager.update(taskId: taskId, snapshot: snapshot)
+              result(true)
             }
 
-          case "update":
-            let progress =
-              (arguments["progress"] as? NSNumber)?.doubleValue ?? 0.0
-            let totalBytes =
-              (arguments["totalBytes"] as? NSNumber)?.int64Value ?? -1
-            manager.update(
+          case "end":
+            manager.end(
               taskId: taskId,
-              progress: progress,
-              totalBytes: totalBytes
+              isDone: arguments["isDone"] as? Bool ?? false,
+              title: arguments["title"] as? String,
+              subtitle: arguments["subtitle"] as? String
             )
-            result(true)
-
-          case "finish":
-            let success = arguments["success"] as? Bool ?? false
-            let status = arguments["status"] as? String ?? "failed"
-            manager.finish(
-              taskId: taskId,
-              success: success,
-              status: status
-            )
-            result(true)
-
-          case "stop":
-            manager.stop(taskId: taskId)
             result(true)
 
           default:
@@ -143,10 +133,12 @@ import UserNotifications
 #if os(iOS)
     if #available(iOS 26.0, *) {
       DownloadContinuedProcessingManager.shared.cancellationHandler = {
-        [weak channel] taskId in
+        [weak channel] taskId, isPaused in
+        // Its answer comes on the main thread, once Dart has paused the film.
         channel?.invokeMethod(
           "cancel",
-          arguments: ["taskId": taskId]
+          arguments: ["taskId": taskId],
+          result: { _ in isPaused() }
         )
       }
     }
@@ -197,18 +189,114 @@ import UserNotifications
       if available > 0 {
         reading["freeMb"] = Int(available / 1_048_576)
       }
+      // The app's own footprint, as that limit counts it: what the QoE
+      // suite's memory rows record (P2 Part 2).
+      var vmInfo = task_vm_info_data_t()
+      var count = mach_msg_type_number_t(
+        MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
+      )
+      let status = withUnsafeMutablePointer(to: &vmInfo) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+          task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+      }
+      if status == KERN_SUCCESS {
+        reading["physFootprintMb"] = Int(vmInfo.phys_footprint / 1_048_576)
+      }
       result(reading)
     }
+
+    // What the system has kept of a download, with another request in it
+    // (lib/common/downloads/package_downloader.dart).
+    let keptDownloadChannel = FlutterMethodChannel(
+      name: "dev.akash.skystream/kept_download",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    keptDownloadChannel.setMethodCallHandler { call, result in
+      guard call.method == "ask", let it = call.arguments as? [String: Any],
+        let kept = it["kept"] as? FlutterStandardTypedData,
+        let url = (it["address"] as? String).flatMap(URL.init(string:)),
+        let headers = it["headers"] as? [String: String]
+      else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(
+        KeptDownload.asking(url, headers: headers, in: kept.data)
+          .map(FlutterStandardTypedData.init(bytes:))
+      )
+    }
+
+    // How much room the drive of a folder has, and how large one file may be
+    // there (lib/common/downloads/free_space.dart).
+    let storageChannel = FlutterMethodChannel(
+      name: "skystream/storage",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    storageChannel.setMethodCallHandler { call, result in
+      guard let folder = call.arguments as? String,
+        ["room", "keepFromBackup"].contains(call.method)
+      else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      if call.method == "keepFromBackup" {
+        // It counts for all that is in the folder
+        // (lib/common/downloads/ios_downloads.dart).
+        var url = URL(fileURLWithPath: folder, isDirectory: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do {
+          try url.setResourceValues(values)
+          result(true)
+        } catch {
+          result(FlutterError(code: "BACKUP", message: nil, details: nil))
+        }
+        return
+      }
+      // Off the main queue: a drive that has gone can hold the answer up.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let room = AppDelegate.room(of: folder)
+        DispatchQueue.main.async { result(room) }
+      }
+    }
+  }
+
+  /// What may still be written on the drive of `folder`, and how large one file
+  /// may be there. The room that the system makes for something important counts
+  /// what it can clear away. A drive that isn't its own has no such number and
+  /// says 0, so the larger of the two is the answer. One that doesn't even tell
+  /// how large it is, as some folders of other computers, isn't full: nothing is
+  /// known of it.
+  private static func room(of folder: String) -> [String: Any] {
+    let keys: Set<URLResourceKey> = [
+      .volumeAvailableCapacityKey,
+      .volumeAvailableCapacityForImportantUsageKey,
+      .volumeMaximumFileSizeKey,
+      .volumeTotalCapacityKey,
+    ]
+    guard
+      let values = try? URL(fileURLWithPath: folder, isDirectory: true)
+        .resourceValues(forKeys: keys)
+    else { return [:] }
+    var room: [String: Any] = [:]
+    let plain = values.volumeAvailableCapacity.map { Int64($0) }
+    let important = values.volumeAvailableCapacityForImportantUsage
+    if values.volumeTotalCapacity != 0,
+      let free = [plain, important].compactMap({ $0 }).max()
+    {
+      room["free"] = free
+    }
+    if let largest = values.volumeMaximumFileSize, largest > 0 {
+      room["largestFile"] = Int64(largest)
+    }
+    return room
   }
 
   /// Turns the app to the device's orientation. Face up, face down, or no
   /// reading at all (a simulator has no accelerometer) turns it to `fallback`
   /// instead, the way it was before the player turned it.
   private static func followDeviceOrientation(fallback: String?) {
-    guard #available(iOS 16.0, *) else {
-      UIViewController.attemptRotationToDeviceOrientation()
-      return
-    }
     let mask: UIInterfaceOrientationMask
     switch UIDevice.current.orientation {
     case .portrait: mask = .portrait

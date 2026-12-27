@@ -1,18 +1,23 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/core/services/download_service.dart';
-import 'package:skystream/features/player/presentation/vlc/next_episode_countdown.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show PlayerPanel;
-import 'package:skystream/features/player/presentation/vlc/source_check_provider.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart'
-    show PlayerActionButton, PlayerBottomBar;
+import 'package:skystream/features/player/application/player_small_window.dart';
+import 'package:skystream/features/player/application/source_check_provider.dart';
+import 'package:skystream/features/player/presentation/input/player_input.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_fade.dart';
+import 'package:skystream/features/player/presentation/screen/player_lock.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
 /// What Back means on a television.
@@ -31,7 +36,26 @@ import 'vlc_screen_harness.dart';
 /// Some televisions deliver one press twice, as a key event and as a
 /// `popRoute` in the same frame. The second delivery must not be the second
 /// press.
-void main() {
+void main() => onEveryEngine(_cases);
+
+final _show = MultimediaItem(
+  title: 'Show',
+  url: 'https://example.com/show',
+  posterUrl: '',
+  contentType: MultimediaContentType.series,
+  episodes: [
+    for (final n in [1, 2])
+      Episode(
+        name: 'Ep 0$n',
+        url: 'https://example.com/e$n.mp4',
+        season: 1,
+        episode: n,
+      ),
+  ],
+  provider: 'Remote',
+);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
@@ -48,24 +72,25 @@ void main() {
   }
 
   /// Read off the fades' targets, so it does not wait on the animation.
-  Iterable<AnimatedOpacity> fades(WidgetTester tester) =>
-      tester.widgetList<AnimatedOpacity>(
+  Iterable<bool> fades(WidgetTester tester) => tester
+      .widgetList<PlayerFade>(
         find.descendant(
-          of: find.byType(VlcPlayerControls),
-          matching: find.byType(AnimatedOpacity),
+          of: find.byKey(PlayerKeys.controls),
+          matching: find.byType(PlayerFade),
         ),
-      );
+      )
+      .map((fade) => fade.shown);
 
   void expectBarsShown(WidgetTester tester) {
     final targets = fades(tester);
     expect(targets, isNotEmpty);
-    expect(targets.map((f) => f.opacity), everyElement(1.0));
+    expect(targets, everyElement(isTrue));
   }
 
   void expectBarsHidden(WidgetTester tester, {required String reason}) {
     final targets = fades(tester);
     expect(targets, isNotEmpty);
-    expect(targets.map((f) => f.opacity), everyElement(0.0), reason: reason);
+    expect(targets, everyElement(isFalse), reason: reason);
   }
 
   group('Back on a television', () {
@@ -129,7 +154,7 @@ void main() {
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason: 'bars were down, so Back means leave',
         );
@@ -147,7 +172,7 @@ void main() {
         await sendBack(tester);
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the viewer meant to clear the bars, not lose playback',
         );
@@ -171,7 +196,7 @@ void main() {
         // The pop transition.
         await tester.pump(const Duration(seconds: 1));
 
-        expect(find.byType(VlcPlayerScreen), findsNothing);
+        expect(find.byType(PlayerScreen), findsNothing);
       },
     );
 
@@ -187,7 +212,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'a key event and a popRoute for one press must not pop',
         );
@@ -209,10 +234,7 @@ void main() {
         await pumpPlayer(tester, pushed: true);
         await sendFirstFrame(tester);
         // The viewer's pause: a pause nobody asked for is a failure.
-        await tester
-            .widget<VlcPlayerControls>(find.byType(VlcPlayerControls))
-            .controller
-            .pause();
+        await pausePlayback(tester);
         await sendEvent(tester, snapshot(state: 'paused'));
         expectBarsShown(tester);
 
@@ -220,7 +242,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason:
               'a paused viewer is still watching; the bars go, not the '
@@ -235,7 +257,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason: 'the bars are down now, so the next press means leave',
         );
@@ -252,10 +274,7 @@ void main() {
         await pumpPlayer(tester, pushed: true);
         await sendFirstFrame(tester);
         // The viewer's pause: a pause nobody asked for is a failure.
-        await tester
-            .widget<VlcPlayerControls>(find.byType(VlcPlayerControls))
-            .controller
-            .pause();
+        await pausePlayback(tester);
         await sendEvent(tester, snapshot(state: 'paused'));
         expectBarsShown(tester);
 
@@ -264,7 +283,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'a key event and a popRoute for one press must not pop',
         );
@@ -279,10 +298,9 @@ void main() {
     /// Opens the panel from the bottom bar's Options button, the way a
     /// remote does, and waits out the slide-in.
     Future<void> openPanel(WidgetTester tester) async {
-      final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-      await tester.tap(find.byTooltip(l10n.options));
+      await tester.tap(playerButton(PlayerStop.options));
       await settle(tester);
-      expect(find.byType(PlayerPanel), findsOneWidget);
+      expect(find.byKey(PlayerKeys.panel), findsOneWidget);
     }
 
     testWidgets(
@@ -298,9 +316,9 @@ void main() {
         await sendBack(tester);
         await settle(tester);
 
-        expect(find.byType(PlayerPanel), findsNothing);
+        expect(find.byKey(PlayerKeys.panel), findsNothing);
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the press was spent on the panel',
         );
@@ -327,9 +345,9 @@ void main() {
         await sendBack(tester);
         await settle(tester);
 
-        expect(find.byType(PlayerPanel), findsNothing);
+        expect(find.byKey(PlayerKeys.panel), findsNothing);
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the second press must not leave playback',
         );
@@ -354,21 +372,26 @@ void main() {
   group('Back on a locked phone', () {
     /// Locks through the padlock, the way a viewer does.
     Future<void> lock(WidgetTester tester) async {
-      final l10n = await AppLocalizations.delegate.load(const Locale('en'));
       expect(
-        find.byTooltip(l10n.lock),
+        playerButton(PlayerStop.lock),
         findsOneWidget,
         reason: 'the padlock is phone and tablet only, and this is a phone',
       );
-      await tester.tap(find.byTooltip(l10n.lock));
+      await tester.tap(playerButton(PlayerStop.lock));
       await settle(tester);
-      expect(find.byType(PlayerBottomBar), findsNothing);
+      expect(find.byKey(PlayerKeys.bottomBar), findsNothing);
     }
 
-    Future<Finder> chip() async {
-      final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-      return find.widgetWithText(PlayerActionButton, l10n.unlock);
-    }
+    Finder chip() => find.byKey(PlayerKeys.unlockChip);
+
+    bool chipShown(WidgetTester tester) => tester
+        .widget<PlayerFade>(
+          find.descendant(
+            of: find.byType(PlayerLock),
+            matching: find.byType(PlayerFade),
+          ),
+        )
+        .shown;
 
     testWidgets(
       'the first Back reveals the chip and does not pop; the second leaves',
@@ -383,13 +406,8 @@ void main() {
         // looking at a chip that never left.
         await tester.pump(const Duration(seconds: 4));
         expect(
-          tester.widget<AnimatedOpacity>(
-            find.ancestor(
-              of: await chip(),
-              matching: find.byType(AnimatedOpacity),
-            ),
-          ).opacity,
-          0.0,
+          chipShown(tester),
+          isFalse,
           reason: 'the chip rides the same clock the bars do',
         );
 
@@ -397,18 +415,13 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'a locked player does not leave on one press',
         );
         expect(
-          tester.widget<AnimatedOpacity>(
-            find.ancestor(
-              of: await chip(),
-              matching: find.byType(AnimatedOpacity),
-            ),
-          ).opacity,
-          1.0,
+          chipShown(tester),
+          isTrue,
           reason:
               'poke(), not keepAlive(): the press has to summon the chip, not '
               'merely keep an already-visible one alive',
@@ -419,7 +432,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason: 'a deliberate second press unlocks and leaves',
         );
@@ -444,11 +457,11 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the echo is the same press, not a confirmation',
         );
-        expect(await chip(), findsOneWidget);
+        expect(chip(), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -478,7 +491,7 @@ void main() {
         // Spent on revealing the chip, and it arms the escape.
         await sendBack(tester);
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the first press never leaves',
         );
@@ -486,10 +499,10 @@ void main() {
         // Off with the chip rather than with a second Back. Same destination,
         // different writer, and it is the writer that used to leave the timer
         // behind.
-        await tester.tap(await chip());
+        await tester.tap(chip());
         await settle(tester);
         expect(
-          await chip(),
+          chip(),
           findsNothing,
           reason:
               'the chip really did unlock, so the rest of this is about '
@@ -505,14 +518,14 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason:
               'the chip unlock closed the window, so this is a first '
               'press again and a first press never leaves',
         );
         expect(
-          await chip(),
+          chip(),
           findsOneWidget,
           reason: 'and what a first press does instead is show the chip',
         );
@@ -538,15 +551,15 @@ void main() {
         await tester.pump(const Duration(seconds: 4));
 
         await sendBack(tester);
-        await tester.tap(await chip());
+        await tester.tap(chip());
         await tester.pump();
-        expect(await chip(), findsNothing, reason: 'unlocked');
+        expect(chip(), findsNothing, reason: 'unlocked');
 
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason:
               'an unlocked phone leaves on one press, and the echo of a '
@@ -571,53 +584,30 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the window had closed, so this was a first press again',
         );
-        expect(await chip(), findsOneWidget);
+        expect(chip(), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
     );
 
     testWidgets(
-      'the lock clears on an episode advance',
+      'the lock goes on over an episode advance',
       variant: texturePlatform,
       (tester) async {
-        // The lock belongs to the picture that was on screen when it was set.
-        // Every path that takes that picture away goes through
-        // `_setSawFrames(false)` - a failover, a live reconnect, Start Over
-        // and, as here, an advance - so that is the one place that clears it.
-        // Left standing, a lock set on the last episode would greet the next
-        // one with a chip over media nobody locked, set by a padlock inside
-        // controls that have just been unmounted.
+        // Whoever has locked the screen has locked it for the evening, not for
+        // one episode: a child's hand is on it all the same as the next one
+        // begins. Every other path that takes the picture away takes the lock
+        // with it.
         //
         // Driven by the up-next countdown running out rather than by pressing
         // anything, so the assertion is about the advance itself and not about
         // which controls happen to be reachable while locked.
-        final first = Episode(
-          name: 'Ep 01',
-          url: 'https://example.com/e1.mp4',
-          season: 1,
-          episode: 1,
-        );
-        final show = MultimediaItem(
-          title: 'Show',
-          url: 'https://example.com/show',
-          posterUrl: '',
-          contentType: MultimediaContentType.series,
-          episodes: [
-            first,
-            Episode(
-              name: 'Ep 02',
-              url: 'https://example.com/e2.mp4',
-              season: 1,
-              episode: 2,
-            ),
-          ],
-          provider: 'Remote',
-        );
+        final show = _show;
+        final first = show.episodes!.first;
         await pumpPlayer(
           tester,
           item: show,
@@ -642,7 +632,7 @@ void main() {
         // longer drive the advance from the countdown.
         await sendEvent(tester, snapshot(position: 100000, duration: 120000));
         await sendEvent(tester, snapshot(position: 110000, duration: 120000));
-        expect(find.byType(NextEpisodeCountdown), findsNothing);
+        expect(find.byKey(PlayerKeys.upNextCard), findsNothing);
 
         // So the episode is played out instead and the advance happens on end
         // of media, still with nothing pressed. The near-end position is what
@@ -651,7 +641,7 @@ void main() {
         await sendEvent(tester, snapshot(state: 'ended'));
         await settle(tester);
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsNothing,
           reason: 'the outgoing picture is down while the next one opens',
         );
@@ -659,22 +649,138 @@ void main() {
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
+          findsOneWidget,
+          reason: 'the first press is the lock\'s',
+        );
+        await sendBack(tester);
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          find.byType(PlayerScreen),
           findsNothing,
-          reason:
-              'one press leaves: the lock went with the episode that set it',
+          reason: 'and the second one leaves, as ever',
         );
       },
     );
 
     testWidgets(
-      'the lock clears when the media ends',
+      'while the next episode opens, only the chip takes a tap',
       variant: texturePlatform,
       (tester) async {
-        // The ended card unmounts the entire controls subtree, and the unlock
-        // chip goes with it. A lock left standing there is a lock with nothing
-        // on screen to undo it - the trap the two-press escape would then be
-        // the only way out of.
+        final show = _show;
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: show.episodes!.first,
+          videoUrl: show.episodes!.first.url,
+          pushed: true,
+          isTv: false,
+          overrides: [downloadServiceProvider.overrideWith(GatedDownloads.new)],
+        );
+        await sendFirstFrame(tester);
+        await lock(tester);
+        await sendEvent(tester, snapshot(position: 119000, duration: 120000));
+        await sendEvent(tester, snapshot(state: 'ended'));
+        await settle(tester);
+        expect(find.byKey(openingOverlayKey), findsOneWidget);
+
+        final back = find.byKey(PlayerKeys.startupBack);
+        await tester.tapAt(tester.getCenter(back));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(PlayerScreen), findsOneWidget);
+        expect(chipShown(tester), isTrue);
+
+        await tester.tap(chip());
+        await settle(tester);
+        expect(find.byType(PlayerLock), findsNothing);
+
+        await tester.tapAt(tester.getCenter(back));
+        await settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(PlayerScreen), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'while the next episode opens, a key brings the chip and OK unlocks',
+      variant: texturePlatform,
+      (tester) async {
+        final show = _show;
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: show.episodes!.first,
+          videoUrl: show.episodes!.first.url,
+          pushed: true,
+          isTv: false,
+          overrides: [downloadServiceProvider.overrideWith(GatedDownloads.new)],
+        );
+        await sendFirstFrame(tester);
+        await lock(tester);
+        // The chip goes while the film plays, and doesn't once it has ended.
+        await tester.pump(const Duration(seconds: 4));
+        await sendEvent(tester, snapshot(position: 119000, duration: 120000));
+        await sendEvent(tester, snapshot(state: 'ended'));
+        await settle(tester);
+        expect(find.byKey(openingOverlayKey), findsOneWidget);
+        expect(chipShown(tester), isFalse);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await settle(tester);
+        expect(chipShown(tester), isTrue);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'player-${PlayerStop.unlock.name}',
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await settle(tester);
+        expect(find.byType(PlayerLock), findsNothing);
+        expect(find.byType(PlayerScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'the next episode takes the lock along, and a source that dies in it '
+      'takes the lock off',
+      variant: texturePlatform,
+      (tester) async {
+        final show = _show;
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: show.episodes!.first,
+          videoUrl: show.episodes!.first.url,
+          pushed: true,
+          isTv: false,
+          overrides: [
+            downloadServiceProvider.overrideWith(
+              (ref) => GatedDownloads(ref)..gate.complete(),
+            ),
+            sourceCheckProvider.overrideWithValue(goneCheck),
+          ],
+        );
+        await sendFirstFrame(tester);
+        await lock(tester);
+        await sendEvent(tester, snapshot(position: 119000, duration: 120000));
+        await sendEvent(tester, snapshot(state: 'ended'));
+        await settle(tester);
+        await sendFirstFrame(tester);
+        expect(find.byType(PlayerLock), findsOneWidget);
+        expect(find.byKey(openingOverlayKey), findsNothing);
+
+        await sendEvent(tester, snapshot(state: 'error'));
+        await settle(tester);
+        await waitGone(tester);
+        expect(find.byType(PlayerLock), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'the lock stays when the media ends',
+      variant: texturePlatform,
+      (tester) async {
+        // The end of the film is no reason to give the screen back to whatever
+        // touches it: the card waits for the lock to come off.
         await pumpPlayer(tester, pushed: true, isTv: false);
         await sendFirstFrame(tester);
         await lock(tester);
@@ -686,7 +792,7 @@ void main() {
         await sendEvent(tester, snapshot(state: 'ended'));
         await settle(tester);
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsNothing,
           reason: 'the card replaces the controls rather than covering them',
         );
@@ -694,9 +800,16 @@ void main() {
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
+          findsOneWidget,
+          reason: 'the first press is the lock\'s',
+        );
+        await sendBack(tester);
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          find.byType(PlayerScreen),
           findsNothing,
-          reason: 'one press leaves; nothing is left to swallow it',
+          reason: 'and the second one leaves, as ever',
         );
       },
     );
@@ -711,7 +824,6 @@ void main() {
         // one screen a viewer most wants to leave. Worse than the card, in
         // fact - _lockedBack's only feedback is _chrome.poke(), and with no
         // bars mounted that paints nothing at all, so Back reads as broken.
-        // The link is gone: the one source dies for good at its first failure.
         await pumpPlayer(
           tester,
           pushed: true,
@@ -720,19 +832,21 @@ void main() {
         );
         final l10n = await AppLocalizations.delegate.load(const Locale('en'));
 
-        // One source, and its link is gone: its first failure is the last.
+        // One source, and its link is gone: its first failure is the last, as
+        // soon as its server has said so twice.
         await sendFirstFrame(tester);
         await lock(tester);
         await sendEvent(tester, snapshot(state: 'error'));
         await settle(tester);
+        await waitGone(tester);
 
         expect(
-          find.text(l10n.retry),
+          find.text(l10n.playerStartupTryAgain),
           findsOneWidget,
           reason: 'the failover ladder ran out and this is the failed frame',
         );
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsNothing,
           reason: 'so the chip that undoes the lock is not on screen',
         );
@@ -740,7 +854,7 @@ void main() {
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason:
               'one press leaves: the media the lock was protecting is gone, '
@@ -750,14 +864,14 @@ void main() {
     );
 
     testWidgets(
-      'the lock clears on picture-in-picture',
+      'the lock outlives picture-in-picture',
       variant: texturePlatform,
       (tester) async {
-        // A locked PiP window is unrecoverable: the controls are not built in
-        // PiP at all, so there is no chip in it and no gesture that would
-        // reach one. Proved through Back rather than through a flag, because
-        // Back is the only thing that can tell the two states apart from
-        // outside.
+        // Leaving the app takes the film there by itself, and that is no wish
+        // to unlock. The window has no chip in it, and needs none: it only
+        // ever opens into the page, which has. Proved through Back rather than
+        // through a flag, because Back is the only thing that can tell the two
+        // states apart from outside.
         await pumpPlayer(tester, pushed: true, isTv: false);
         await sendFirstFrame(tester);
         await lock(tester);
@@ -766,20 +880,44 @@ void main() {
         await setPipMode(tester, false);
         await settle(tester);
 
-        expect(await chip(), findsNothing);
-        expect(
-          find.byType(PlayerBottomBar),
-          findsOneWidget,
-          reason: 'the bars are back, so the player is not locked',
-        );
+        expect(find.byKey(PlayerKeys.bottomBar), findsNothing);
 
         await sendBack(tester);
         await tester.pump(const Duration(seconds: 1));
         expect(
-          find.byType(VlcPlayerScreen),
-          findsNothing,
-          reason: 'one press leaves, because nothing swallowed it',
+          find.byType(PlayerScreen),
+          findsOneWidget,
+          reason: 'the press is spent on the chip that unlocks',
         );
+        expect(chip(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'the app hears that it is the small window, until the picture is back or '
+      'the player has gone',
+      variant: texturePlatform,
+      (tester) async {
+        await pumpPlayer(tester, pushed: true, isTv: false);
+        await sendFirstFrame(tester);
+        final small = ProviderScope.containerOf(
+          tester.element(find.byType(PlayerScreen)),
+        ).read(playerSmallWindowProvider);
+        expect(small.value, isFalse);
+        await setPipMode(tester, true);
+        expect(small.value, isTrue);
+        await setPipMode(tester, false);
+        expect(small.value, isFalse);
+
+        // An engine's own small window, as Apple's, leaves the app as it is.
+        await setEnginesPip(tester, on: true);
+        expect(small.value, isFalse);
+        await setEnginesPip(tester, on: false);
+
+        await setPipMode(tester, true);
+        expect(small.value, isTrue);
+        await tester.pumpWidget(const SizedBox());
+        expect(small.value, isFalse);
       },
     );
   });
@@ -798,7 +936,164 @@ void main() {
       await sendBack(tester);
       await tester.pump(const Duration(seconds: 1));
 
-      expect(find.byType(VlcPlayerScreen), findsNothing);
+      expect(find.byType(PlayerScreen), findsNothing);
     },
   );
+
+  group('Escape while there is no picture', () {
+    Future<void> escape(WidgetTester tester) async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    testWidgets(
+      'leaves the player alone, however long it is held',
+      variant: texturePlatform,
+      (tester) async {
+        await pumpPlayer(
+          tester,
+          pushed: true,
+          isTv: false,
+          below: const Text('The title'),
+        );
+        expect(find.byKey(PlayerKeys.startupView), findsOneWidget);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.escape);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(find.byType(PlayerScreen), findsNothing);
+        expect(find.text('The title'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'leaves what stands over the page to that',
+      variant: texturePlatform,
+      (tester) async {
+        await pumpPlayer(tester, pushed: true, isTv: false);
+        unawaited(
+          showDialog<void>(
+            context: tester.element(find.byKey(PlayerKeys.startupView)),
+            builder: (_) => const Text('Are you a person?'),
+          ),
+        );
+        await tester.pump(const Duration(seconds: 1));
+
+        await escape(tester);
+        expect(find.text('Are you a person?'), findsNothing);
+        expect(find.byType(PlayerScreen), findsOneWidget);
+
+        await escape(tester);
+        expect(find.byType(PlayerScreen), findsNothing);
+      },
+    );
+  });
+
+  /// With the remote on the up-next card a press of Back,
+  /// which arrives as a key and as a `popRoute`, closes that and nothing else.
+  group('a Back the remote gave to an overlay', () {
+    final show = _show;
+
+    Future<void> raiseCard(WidgetTester tester) async {
+      await pumpPlayer(
+        tester,
+        pushed: true,
+        item: show,
+        episode: show.episodes!.first,
+        videoUrl: show.episodes!.first.url,
+        overrides: [downloadServiceProvider.overrideWith(GatedDownloads.new)],
+      );
+      await sendFirstFrame(tester);
+      await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
+      await tester.pump();
+      // Before that the press would still be meant for the film.
+      await tester.pump(PlayerInput.chipSettles);
+    }
+
+    for (final barsUp in [true, false]) {
+      testWidgets(
+        'closes the up-next card and nothing else, with the bars '
+        '${barsUp ? 'up' : 'down'}',
+        variant: texturePlatform,
+        (tester) async {
+          await raiseCard(tester);
+          final bars = playerHooks(tester).debugChrome;
+          if (bars.value != barsUp) bars.toggle();
+          await tester.pump();
+          FocusManager.instance.rootScope.descendants
+              .firstWhere((node) => node.debugLabel == 'player-playNext')
+              .requestFocus();
+          await tester.pump();
+          expect(find.byKey(PlayerKeys.upNextCard), findsOneWidget);
+          expect(bars.value, barsUp);
+
+          // One press, as a remote delivers it.
+          await tester.sendKeyEvent(
+            LogicalKeyboardKey.goBack,
+            platform: 'android',
+            physicalKey: PhysicalKeyboardKey.escape,
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+          await sendBack(tester);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.byKey(PlayerKeys.upNextCard), findsNothing);
+          expect(
+            find.byKey(PlayerKeys.screen),
+            findsOneWidget,
+            reason: 'the press was spent on the overlay',
+          );
+          expect(bars.value, barsUp, reason: 'and on nothing else');
+
+          // The next one does what Back does.
+          await sendBack(tester);
+          await tester.pump(const Duration(seconds: 1));
+          if (barsUp) {
+            expectBarsHidden(tester, reason: 'the bars were up');
+            await tester.pumpWidget(const SizedBox());
+          } else {
+            expect(find.byType(PlayerScreen), findsNothing);
+          }
+        },
+      );
+    }
+  });
+
+  /// The speed and the volume are routes of their own over the player, so
+  /// Back reaches them first. On a phone a Back that got past one would leave
+  /// the film, and on a television it would put the bars away.
+  group("Back over the player's own dialogs", () {
+    for (final (dialog, button) in [
+      ('speed', PlayerStop.speed),
+      ('volume', PlayerStop.volume),
+    ]) {
+      for (final isTv in [true, false]) {
+        testWidgets(
+          'Back with the $dialog dialog open closes only the dialog, on a '
+          '${isTv ? 'television' : 'phone'}',
+          variant: texturePlatform,
+          (tester) async {
+            await pumpPlayer(tester, pushed: true, isTv: isTv);
+            await sendFirstFrame(tester);
+
+            await tester.tap(playerButton(button));
+            await tester.pump(const Duration(milliseconds: 400));
+            expect(find.byKey(PlayerKeys.sliderDialog), findsOneWidget);
+
+            await sendBack(tester);
+            await tester.pump(const Duration(seconds: 1));
+            expect(find.byKey(PlayerKeys.sliderDialog), findsNothing);
+            expect(find.byKey(PlayerKeys.screen), findsOneWidget);
+            expectBarsShown(tester);
+
+            await tester.pumpWidget(const SizedBox());
+          },
+        );
+      }
+    }
+  });
 }

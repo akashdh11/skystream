@@ -7,8 +7,11 @@
 # ARCH is the bundle's, x64 or arm64. The AppImage runs where the bundle does:
 # on that architecture, with a glibc at least as new as the build machine's
 # (release.yml builds on Ubuntu 22.04, glibc 2.35). Like the .deb and the
-# tarball it takes GTK 3, WebKitGTK 4.1, libsecret and VLC from the system,
-# and its AppRun names whichever is missing.
+# tarball it takes GTK 3, WebKitGTK 4.1, libsecret, ALSA, PulseAudio's client
+# library and VA-API from the system, and its AppRun names whichever is missing.
+# Two small X11 libraries that the player needs and many systems lack come from
+# the machine that packs it, so that has to be one of ARCH with libxpresent1 and
+# libxss1 installed.
 #
 # appimagetool and the AppImage runtime are pinned releases, checked against
 # their SHA-256 before use and kept in ~/.cache/skystream-appimage. To build
@@ -30,8 +33,10 @@ declare -A RUNTIME_SHA256=(
 # The application ID: the binary's GApplication ID (linux/CMakeLists.txt),
 # which Wayland compositors report as the window's app ID. The desktop file,
 # the icon and the AppStream entry are named after it, so the window gets the
-# launcher's name and icon.
-APP_ID=dev.akash.skystream
+# launcher's name and icon. A preview bundle, built with
+# --dart-define=SKYSTREAM_CHANNEL=preview, is packed with
+# APP_ID=dev.akash.skystream.preview.
+APP_ID="${APP_ID:-dev.akash.skystream}"
 
 die() {
   echo "error: $*" >&2
@@ -46,11 +51,11 @@ case "$1" in
 esac
 bundle="$2"
 output="$(realpath -m "$3")"
-[[ -x "$bundle/skystream" ]] || die "no skystream binary in '$bundle'; run 'flutter build linux --release' first"
+[[ -x "$bundle/skystream" ]] || die "no skystream binary in '$bundle'; run 'flutter build linux --release --dart-define=SKYSTREAM_CHANNEL=production' (or =preview) first"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 packaging="$root/linux/packaging/appimage"
-icons="$root/macos/Runner/Assets.xcassets/AppIcon.appiconset"
+icons="$root/linux/packaging/icons"
 version="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' "$root/pubspec.yaml")"
 [[ -n "$version" ]] || die "no version in pubspec.yaml"
 # The release date AppStream shows: the commit's, so a rebuild matches.
@@ -105,14 +110,24 @@ appdir="$work/SkyStream.AppDir"
 echo "==> Packing $bundle ($arch, SkyStream $version)"
 mkdir -p "$appdir/opt/skystream"
 cp -a "$bundle/." "$appdir/opt/skystream/"
+# The player's libmpv looks beside itself first.
+player="$appdir/opt/skystream/lib/libmpv.so.2"
+[[ -f "$player" ]] || die "no libmpv.so.2 in '$bundle/lib': tool/fetch_libmpv.sh in packages/sky_player_mpv gets it"
+for library in libXpresent.so.1:libxpresent1 libXss.so.1:libxss1; do
+  file="$(ldd "$player" | awk -v name="${library%%:*}" '$1 == name && $3 ~ "^/" { print $3 }')"
+  package="${library#*:}"
+  copyright="/usr/share/doc/$package/copyright"
+  [[ -n "$file" && -f "$copyright" ]] || die "no ${library%%:*} here: install $package"
+  install -m 644 "$file" "$appdir/opt/skystream/lib/${library%%:*}"
+  install -Dm 644 "$copyright" "$appdir/usr/share/doc/$package/copyright"
+done
 install -m 755 "$packaging/AppRun" "$appdir/AppRun"
 install -Dm 644 "$packaging/$APP_ID.desktop" "$appdir/usr/share/applications/$APP_ID.desktop"
 ln -s "usr/share/applications/$APP_ID.desktop" "$appdir/$APP_ID.desktop"
-for size in 32 64 128 256 512; do
-  install -Dm 644 "$icons/app_icon_$size.png" "$appdir/usr/share/icons/hicolor/${size}x$size/apps/$APP_ID.png"
+# The icon theme spec asks for 48x48 at least.
+for size in 32 48 64 128 256 512; do
+  install -Dm 644 "$icons/$size.png" "$appdir/usr/share/icons/hicolor/${size}x$size/apps/$APP_ID.png"
 done
-# The icon theme spec asks for 48x48 at least, a size the macOS set lacks.
-install -Dm 644 "$packaging/$APP_ID-48.png" "$appdir/usr/share/icons/hicolor/48x48/apps/$APP_ID.png"
 ln -s "usr/share/icons/hicolor/256x256/apps/$APP_ID.png" "$appdir/$APP_ID.png"
 ln -s "$APP_ID.png" "$appdir/.DirIcon"
 # appimagetool looks for the AppStream entry under its older .appdata.xml name.

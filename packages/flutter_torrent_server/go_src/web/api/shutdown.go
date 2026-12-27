@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"server/safego"
 	sets "server/settings"
 	"server/torr"
 
@@ -24,8 +25,9 @@ func shutdown(c *gin.Context) {
 		return
 	}
 	c.Status(200)
-	go func() {
-		time.Sleep(1000)
+	safego.Go("api: shutdown", func() {
+		// A second for the 200 above to reach the caller (it read 1000 ns).
+		time.Sleep(1 * time.Second)
 		torr.Shutdown()
-	}()
+	})
 }

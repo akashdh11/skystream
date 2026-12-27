@@ -54,16 +54,19 @@ func play(c *gin.Context) {
 		return
 	}
 
-	if tor.Stat == state.TorrentInDB {
-		tor, err = torr.AddTorrent(spec, tor.Title, tor.Poster, tor.Data)
+	if tor.State() == state.TorrentInDB {
+		meta := tor.Meta()
+		tor, err = torr.AddTorrent(spec, meta.Title, meta.Poster, meta.Data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
 			return
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if ok, gone := gotInfo(c, tor); !ok {
+		if !gone {
+			c.AbortWithError(http.StatusGatewayTimeout, errors.New("timeout connection torrent"))
+		}
 		return
 	}
 

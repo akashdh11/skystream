@@ -1,0 +1,27 @@
+libskyold.so, made by build.sh in this folder: FFmpeg's decoders for old formats of pictures and sound.
+
+FFmpeg 9.1, commit 74e4393595cf2b5857f0da925c4e0dd74ea306e5, LGPL-2.1-or-later as built here
+https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+sha256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+decoders: mpeg4 msmpeg4v1 msmpeg4v2 msmpeg4v3 wmv1 wmv2 wmv3 vc1 mpeg1video mpeg2video h263 adpcm_ms adpcm_ima_wav wmav1 wmav2
+and the lines that calculate in its deinterlacer: bwdif
+NDK 28.2.13676358, Android API 24
+
+configure: --disable-everything --enable-decoder=mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1,mpeg1video,mpeg2video,h263,adpcm_ms,adpcm_ima_wav,wmav1,wmav2 --disable-autodetect --disable-network --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-avfilter --disable-avformat --disable-swresample --disable-swscale --disable-hwaccels --disable-iamf --disable-symver --enable-pthreads --enable-pic
+compiler: -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -ftrivial-auto-var-init=zero, and on arm64-v8a -mbranch-protection=standard
+linker: -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,-z,text -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic -Wl,--gc-sections -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--build-id=none
+
+made from:
+5f2db362cbf5b9b4234227052239d1f6c6cc49cfe257b02e5f13bba959cef925  build.sh
+a631b1c32d43fdf825f4964b08aa5d42d08bb59708604914116f9014d3cad2ab  exports.map
+7c2ce25dc769013375a2d978190a9adb120fb940520c5cd81198b87b40b8f834  old_formats.h
+c2b89517d7b7075ede0b40bf49f8bffd2ad194b8c9540c1157d021faa7c89e3d  decoder.c
+a464e49af01981f151ed8a101db7907f87dc759b3b927839c54533c20ff8f20b  sound.c
+b58c4183d2e5e2d8d91fa09f1517c8b272170d8c41a018e03f5938071dc869df  deinterlace.c
+30c5d2133f8a5aa78bc8f93b9f82e63b9ea4445ee8ce867392e3b7358a1b6b7a  paint.c
+bd124b690be5a63ba4a945051a90bf892367577dc1d2721b0df7d9e6562daa1e  jni.c
+
+bytes, sha256 and name:
+1565328 b7a8f2f05ed3fe9eaab223f2fc463e7246ce08a4dcc60b2dc9b72bc648669c92 arm64-v8a/libskyold.so
+1357388 50bd32b771920e99c1b6bad9579d4fb52c958a1b1a3b9a4beb3f7bd731f500a7 armeabi-v7a/libskyold.so
+1679800 9324d0fff8e86c9793b29d882e83d4e31ca19993349b1c397aa2c27eb2b90089 x86_64/libskyold.so

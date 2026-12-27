@@ -54,6 +54,8 @@ android {
         implementation "com.local:torrentserver:1.0"
         testImplementation("org.jetbrains.kotlin:kotlin-test")
         testImplementation("org.mockito:mockito-core:5.23.0")
+        // Android's own org.json is only a stub in a unit test.
+        testImplementation("org.json:json:20251224")
     }
 
     testOptions {

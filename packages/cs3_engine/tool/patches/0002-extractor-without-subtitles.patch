@@ -1,0 +1,41 @@
+SkyStream: the extractor of this site read a video's links and its subtitles in one go, and a video
+without subtitles has an empty list where a map is expected: it threw, and the links were lost. What
+can't be read whole is read without the subtitles.
+
+diff --git a/library/src/commonMain/kotlin/com/lagradost/cloudstream3/extractors/Dailymotion.kt b/library/src/commonMain/kotlin/com/lagradost/cloudstream3/extractors/Dailymotion.kt
+index 88b407f..32b98e7 100644
+--- a/library/src/commonMain/kotlin/com/lagradost/cloudstream3/extractors/Dailymotion.kt
++++ b/library/src/commonMain/kotlin/com/lagradost/cloudstream3/extractors/Dailymotion.kt
+@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.SubtitleFile
+ import com.lagradost.cloudstream3.app
+ import com.lagradost.cloudstream3.newSubtitleFile
+ import com.lagradost.cloudstream3.utils.AppUtils.parseJson
++import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
+ import com.lagradost.cloudstream3.utils.ExtractorApi
+ import com.lagradost.cloudstream3.utils.ExtractorLink
+ import com.lagradost.cloudstream3.utils.newExtractorLink
+@@ -38,7 +39,10 @@ open class Dailymotion : ExtractorApi() {
+         val metadataUrl = "$baseUrl/player/metadata/video/$id"
+ 
+         val response = app.get(metadataUrl, referer = embedUrl).text
+-        val meta = parseJson<Metadata>(response)
++        // SkyStream: a video without subtitles has an empty list where the others have a map. Its links
++        // are read all the same.
++        val meta = tryParseJson<Metadata>(response)
++            ?: Metadata(parseJson<Links>(response).qualities, null)
+         meta.qualities?.get("auto")?.forEach { quality ->
+             val videoUrl = quality.url
+             if (!videoUrl.isNullOrEmpty() && videoUrl.contains(".m3u8")) {
+@@ -87,6 +91,12 @@ open class Dailymotion : ExtractorApi() {
+         @JsonProperty("subtitles") @SerialName("subtitles") val subtitles: SubtitlesWrapper?,
+     )
+ 
++    /** [Metadata] without its subtitles. */
++    @Serializable
++    private data class Links(
++        @JsonProperty("qualities") @SerialName("qualities") val qualities: Map<String, List<Quality>>?,
++    )
++
+     @Serializable
+     data class Quality(
+         @JsonProperty("type") @SerialName("type") val type: String?,

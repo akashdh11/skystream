@@ -1,0 +1,44 @@
+/// Domain entities (`MultimediaItem`, `Episode`, `StreamResult`, …), value
+/// types, errors, pure utilities, diagnostics API.
+library;
+
+export 'src/background/idle.dart';
+export 'src/background/memory_pressure.dart';
+export 'src/background/pausable.dart';
+export 'src/config/tmdb_config.dart';
+export 'src/device/device_facts.dart';
+export 'src/device/ram_class.dart';
+export 'src/device/runtime_limits.dart';
+export 'src/diagnostics/atomic_write.dart';
+export 'src/diagnostics/crash_store.dart';
+export 'src/diagnostics/exit_reason.dart';
+export 'src/diagnostics/log_cleaning.dart';
+export 'src/diagnostics/log_file_sink.dart';
+export 'src/diagnostics/log_ring.dart';
+export 'src/diagnostics/public_host.dart' show publicHostOf;
+export 'src/diagnostics/redaction.dart' hide credentialNames, withMarks;
+export 'src/diagnostics/safe_start_decision.dart';
+export 'src/diagnostics/worker_errors.dart';
+export 'src/entity/closest_links.dart';
+export 'src/entity/download_key.dart';
+export 'src/entity/download_phase.dart';
+export 'src/entity/multimedia_item.dart';
+export 'src/entity/resume_rule.dart';
+export 'src/entity/stream_quality.dart';
+export 'src/entity/stream_size.dart';
+export 'src/entity/tmdb_kind.dart';
+export 'src/extensions/ascii_address.dart';
+export 'src/extensions/extension_id.dart';
+export 'src/extensions/repository_address.dart';
+export 'src/extensions/reserved_names.dart';
+export 'src/navigation/app_destination.dart';
+export 'src/navigation/app_navigator.dart';
+export 'src/navigation/grid_target.dart';
+export 'src/navigation/library_tab.dart';
+export 'src/navigation/player_launch.dart';
+export 'src/navigation/settings_page.dart';
+export 'src/navigation/title_keys.dart';
+export 'src/navigation/title_target.dart';
+export 'src/package_info.dart';
+export 'src/platform/app_channel.dart';
+export 'src/platform/disk_trouble.dart' show isDiskFull;

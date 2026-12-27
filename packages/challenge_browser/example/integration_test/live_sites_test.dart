@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:challenge_browser/challenge_browser.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -12,14 +12,18 @@ import 'package:integration_test/integration_test.dart';
 /// Prints one `SITE {json}` line per site.
 ///
 /// It reaches real sites, so it runs only when asked: `--dart-define=LIVE=true`.
-/// `--dart-define=SITES=https://a/,https://b/` replaces the list below; `--dart-define=SHOW=true` shows
-/// each page in the window instead of keeping it hidden.
+/// The sites come from `--dart-define=SITES=https://a.example/,https://b.example/` alone, and without it
+/// the test skips. `--dart-define=SHOW=true` shows each page in the window instead of keeping it hidden.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('live sites', skip: !const bool.fromEnvironment('LIVE'), (tester) async {
-    const fromDefine = String.fromEnvironment('SITES');
-    final sites = fromDefine.isEmpty ? _sites : fromDefine.split(',');
+    const given = String.fromEnvironment('SITES');
+    if (given.isEmpty) {
+      markTestSkipped('no sites given: --dart-define=SITES=URL,URL');
+      return;
+    }
+    final sites = given.split(',');
     debugPrint('SITES-START ${sites.length} overrides=${HttpOverrides.current}');
     (String, String)? previous;
     for (final url in sites) {
@@ -30,37 +34,6 @@ void main() {
     debugPrint('SITES-END');
   }, timeout: const Timeout(Duration(minutes: 45)));
 }
-
-const _sites = [
-  // CloudStream extensions whose sites challenged a plain client.
-  'https://gat.animerco.org/',
-  'https://1jour1film0426c.site/',
-  'https://french-anime.com/',
-  'https://movielinkbd.shop/',
-  'https://movielinkbd.tv/',
-  'https://web31018x.faselhdx.bid/',
-  'https://moflix-stream.xyz/',
-  'https://w1.anime4up.rest/',
-  'https://animesdrive.online/',
-  // Public sites behind Cloudflare's challenge.
-  'https://www.scrapingcourse.com/cloudflare-challenge',
-  'https://nopecha.com/demo/cloudflare',
-  'https://gitlab.com/users/sign_in',
-  'https://www.indeed.com/',
-  'https://chatgpt.com/',
-  'https://www.crunchyroll.com/',
-  'https://www.patreon.com/login',
-  // Turnstile widgets in a page.
-  'https://demo.turnstile.workers.dev/',
-  'https://seleniumbase.io/apps/turnstile',
-  'https://2captcha.com/demo/cloudflare-turnstile',
-  'https://nowsecure.nl/',
-  // Other vendors.
-  'https://www.google.com/recaptcha/api2/demo',
-  'https://accounts.hcaptcha.com/demo',
-  'https://antoinevastel.com/bots/datadome',
-  'https://www.g2.com/',
-];
 
 /// While a check runs, only what can't disturb it. Cloudflare's challenge watches its page: a script
 /// that looks up its elements or its token field makes it issue a clearance it won't honour, then

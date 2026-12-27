@@ -12,14 +12,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// The runners' memory channel. Its one method, `read`, answers a map of
-/// `totalMb`, `freeMb` and `lowRam`.
+/// `totalMb`, `freeMb` and `lowRam`, and on iOS `physFootprintMb`.
 const deviceMemoryChannel = MethodChannel('dev.akash.skystream/device_memory');
 
 /// One reading. A number nobody could read is null, never zero: a failed read
 /// must not shrink a buffer to nothing.
 @immutable
 class DeviceMemory {
-  const DeviceMemory({this.totalMb, this.freeMb, this.lowRam = false});
+  const DeviceMemory({
+    this.totalMb,
+    this.freeMb,
+    this.lowRam = false,
+    this.physFootprintMb,
+  });
 
   /// A channel reading. Missing, zero and negative numbers are unknown.
   factory DeviceMemory.fromChannel(Object? reading) {
@@ -29,6 +34,7 @@ class DeviceMemory {
       totalMb: mb(reading['totalMb']),
       freeMb: mb(reading['freeMb']),
       lowRam: reading['lowRam'] == true,
+      physFootprintMb: mb(reading['physFootprintMb']),
     );
   }
 
@@ -62,30 +68,34 @@ class DeviceMemory {
   /// `MemoryInfo.lowMemory`, which only says memory is short at this moment.
   /// False elsewhere.
   final bool lowRam;
+
+  /// This app's footprint in MB as iOS's memory limit counts it
+  /// (`task_info`'s `phys_footprint`), which the QoE suite's memory rows
+  /// record; null elsewhere.
+  final int? physFootprintMb;
 }
 
 /// What `/proc/meminfo` reads as in widget tests, so a test's Linux device
-/// doesn't take the memory of the machine the tests run on. Null reads the
-/// file.
+/// doesn't take the memory of the machine the tests run on, and waits for no
+/// file. Null reads the file.
 @visibleForTesting
 String Function()? debugMeminfo;
 
 /// Reads the device's memory now. Never throws: what can't be read is
 /// unknown. [platform] and [readMeminfo] are for tests.
 ///
-/// `/proc/meminfo` is a small file the kernel writes as it is read, so it is
-/// read at once, not awaited.
+/// Nothing here holds the app up, not even the small file that Linux says it in:
+/// it is read as the player opens.
 Future<DeviceMemory> readDeviceMemory({
   TargetPlatform? platform,
   String Function()? readMeminfo,
 }) async {
   try {
     if ((platform ?? defaultTargetPlatform) == TargetPlatform.linux) {
-      final read =
-          readMeminfo ??
-          debugMeminfo ??
-          () => File('/proc/meminfo').readAsStringSync();
-      return DeviceMemory.fromMeminfo(read());
+      final read = readMeminfo ?? debugMeminfo;
+      return DeviceMemory.fromMeminfo(
+        read == null ? await File('/proc/meminfo').readAsString() : read(),
+      );
     }
     return DeviceMemory.fromChannel(
       await deviceMemoryChannel.invokeMethod<Object?>('read'),

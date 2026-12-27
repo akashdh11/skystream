@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_curl: ask for the last address and the type on curl's
+ thread
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0.
+
+When the reply's header was there, curl_open() asked libcurl for the address that
+the redirects led to and for the type. The transfer goes on by then, on curl's
+own thread, and libcurl doesn't allow a second one on the same handle: two of a
+thousand opens on a busy computer got nothing. A playlist that was redirected
+then looked for its parts on the first server, and the film didn't play.
+
+They are read where the header is, on curl's thread, and handed over as the file
+name from the header is.
+
+Its test: test/engine/real_lists_test.dart, on a real mpv.
+---
+ stream/stream_curl.c | 20 ++++++++++++--------
+ 1 file changed, 12 insertions(+), 8 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index f3ed750..8288de2 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -196,6 +196,8 @@ struct priv {
+     int64_t content_size; // -1 if unknown
+     int64_t start_offset; // requested initial byte offset, immutable after open
+     char *server_filename; // from Content-Disposition, NULL if absent
++    char *content_type;    // of the final reply, NULL if absent
++    char *effective_url;   // where the redirects led
+ 
+     // Producer state. Only touched by the curl thread.
+     uint64_t request_start;    // absolute byte position of next request
+@@ -681,11 +683,17 @@ static void parse_content_range(CURL *c, int64_t *out_start, int64_t *out_end,
+ 
+ static void finalize_probe(struct priv *p)
+ {
++    // Changed for SkyStream, 2026-12-26: curl_open() asked for these itself, from
++    // another thread, while the transfer went on here, and at times got nothing.
++    char *ctype = NULL, *url = NULL;
++    curl_easy_getinfo(p->curl, CURLINFO_CONTENT_TYPE, &ctype);
++    curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &url);
++    p->content_type = talloc_strdup(p, ctype);
++    p->effective_url = talloc_strdup(p, url);
++
+     if (mp_msg_test(p->log, MSGL_DEBUG)) {
+         long resp = 0;
+-        char *ctype = NULL;
+         curl_easy_getinfo(p->curl, CURLINFO_RESPONSE_CODE, &resp);
+-        curl_easy_getinfo(p->curl, CURLINFO_CONTENT_TYPE, &ctype);
+         MP_DBG(p, "proto=%.*s ok=%d code=%ld size=%" PRId64 " seekable=%d type=%s\n",
+                BSTR_P(p->scheme->scheme), p->stream_ok, resp,
+                p->content_size, p->seekable, ctype ? ctype : "-");
+@@ -1598,16 +1606,12 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+     if (!p->stream_ok || atomic_load(&p->aborted))
+         return STREAM_ERROR;
+ 
+-    char *content_type = NULL;
+-    curl_easy_getinfo(p->curl, CURLINFO_CONTENT_TYPE, &content_type);
+-    bstr mime = bstr_strip(bstr_split(bstr0(content_type), ";", NULL));
++    bstr mime = bstr_strip(bstr_split(bstr0(p->content_type), ";", NULL));
+     if (mime.len)
+         s->mime_type = bstrto0(s, mime);
+     s->server_filename = talloc_strdup(s, p->server_filename);
+ 
+-    const char *effective_url = NULL;
+-    curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &effective_url);
+-    s->effective_url = talloc_strdup(s, effective_url);
++    s->effective_url = talloc_strdup(s, p->effective_url);
+ 
+     s->seekable = p->seekable;
+     s->is_network = true;

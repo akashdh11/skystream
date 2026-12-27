@@ -23,4 +23,14 @@ abstract class Plugin : BasePlugin() {
 
     /** Settings screen entry point; the host decides whether it can show it. */
     var openSettings: ((context: Context) -> Unit)? = null
+
+    companion object {
+        /**
+         * CloudStream's app is built with Compose, whose compiler writes this number into every class of it. An extension
+         * built the same way reads its base class's as it loads. 8 is what the compiler writes for a class whose values
+         * can change, as this one's.
+         */
+        @Suppress("ConstPropertyName")
+        const val `$stable`: Int = 8
+    }
 }

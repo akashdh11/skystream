@@ -703,6 +703,29 @@ ChallengeBrowserPageHostApiSetFrameResponse* challenge_browser_page_host_api_set
  */
 ChallengeBrowserPageHostApiSetFrameResponse* challenge_browser_page_host_api_set_frame_response_new_error(const gchar* code, const gchar* message, FlValue* details);
 
+G_DECLARE_FINAL_TYPE(ChallengeBrowserPageHostApiSetGroundResponse, challenge_browser_page_host_api_set_ground_response, CHALLENGE_BROWSER, PAGE_HOST_API_SET_GROUND_RESPONSE, GObject)
+
+/**
+ * challenge_browser_page_host_api_set_ground_response_new:
+ *
+ * Creates a new response to PageHostApi.setGround.
+ *
+ * Returns: a new #ChallengeBrowserPageHostApiSetGroundResponse
+ */
+ChallengeBrowserPageHostApiSetGroundResponse* challenge_browser_page_host_api_set_ground_response_new();
+
+/**
+ * challenge_browser_page_host_api_set_ground_response_new_error:
+ * @code: error code.
+ * @message: error message.
+ * @details: (allow-none): error details or %NULL.
+ *
+ * Creates a new error response to PageHostApi.setGround.
+ *
+ * Returns: a new #ChallengeBrowserPageHostApiSetGroundResponse
+ */
+ChallengeBrowserPageHostApiSetGroundResponse* challenge_browser_page_host_api_set_ground_response_new_error(const gchar* code, const gchar* message, FlValue* details);
+
 G_DECLARE_FINAL_TYPE(ChallengeBrowserPageHostApiFocusResponse, challenge_browser_page_host_api_focus_response, CHALLENGE_BROWSER, PAGE_HOST_API_FOCUS_RESPONSE, GObject)
 
 /**
@@ -725,6 +748,29 @@ ChallengeBrowserPageHostApiFocusResponse* challenge_browser_page_host_api_focus_
  * Returns: a new #ChallengeBrowserPageHostApiFocusResponse
  */
 ChallengeBrowserPageHostApiFocusResponse* challenge_browser_page_host_api_focus_response_new_error(const gchar* code, const gchar* message, FlValue* details);
+
+G_DECLARE_FINAL_TYPE(ChallengeBrowserPageHostApiRefocusResponse, challenge_browser_page_host_api_refocus_response, CHALLENGE_BROWSER, PAGE_HOST_API_REFOCUS_RESPONSE, GObject)
+
+/**
+ * challenge_browser_page_host_api_refocus_response_new:
+ *
+ * Creates a new response to PageHostApi.refocus.
+ *
+ * Returns: a new #ChallengeBrowserPageHostApiRefocusResponse
+ */
+ChallengeBrowserPageHostApiRefocusResponse* challenge_browser_page_host_api_refocus_response_new();
+
+/**
+ * challenge_browser_page_host_api_refocus_response_new_error:
+ * @code: error code.
+ * @message: error message.
+ * @details: (allow-none): error details or %NULL.
+ *
+ * Creates a new error response to PageHostApi.refocus.
+ *
+ * Returns: a new #ChallengeBrowserPageHostApiRefocusResponse
+ */
+ChallengeBrowserPageHostApiRefocusResponse* challenge_browser_page_host_api_refocus_response_new_error(const gchar* code, const gchar* message, FlValue* details);
 
 G_DECLARE_FINAL_TYPE(ChallengeBrowserPageHostApiBlurResponse, challenge_browser_page_host_api_blur_response, CHALLENGE_BROWSER, PAGE_HOST_API_BLUR_RESPONSE, GObject)
 
@@ -926,7 +972,9 @@ typedef struct {
   ChallengeBrowserPageHostApiSetUserAgentResponse* (*set_user_agent)(int64_t page_id, const gchar* user_agent, gpointer user_data);
   ChallengeBrowserPageHostApiSetCaptureResponse* (*set_capture)(int64_t page_id, gboolean enabled, gpointer user_data);
   ChallengeBrowserPageHostApiSetFrameResponse* (*set_frame)(int64_t page_id, ChallengeBrowserPageFrame* frame, gpointer user_data);
+  ChallengeBrowserPageHostApiSetGroundResponse* (*set_ground)(int64_t page_id, int64_t* color, gpointer user_data);
   ChallengeBrowserPageHostApiFocusResponse* (*focus)(int64_t page_id, gboolean forward, gpointer user_data);
+  ChallengeBrowserPageHostApiRefocusResponse* (*refocus)(int64_t page_id, gpointer user_data);
   ChallengeBrowserPageHostApiBlurResponse* (*blur)(int64_t page_id, gpointer user_data);
   ChallengeBrowserPageHostApiSetNavigationStopsResponse* (*set_navigation_stops)(int64_t page_id, FlValue* prefixes, gpointer user_data);
   void (*dispose)(int64_t page_id, ChallengeBrowserPageHostApiResponseHandle* response_handle, gpointer user_data);

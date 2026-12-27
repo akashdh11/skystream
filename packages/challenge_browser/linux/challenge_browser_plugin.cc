@@ -268,6 +268,26 @@ ChallengeBrowserPageHostApiFocusResponse* Focus(int64_t page_id, gboolean forwar
   return challenge_browser_page_host_api_focus_response_new();
 }
 
+ChallengeBrowserPageHostApiSetGroundResponse* SetGround(int64_t page_id, int64_t* color, gpointer data) {
+  Page* page = Find(static_cast<Plugin*>(data), page_id);
+  if (!page) {
+    g_autofree gchar* message = NoPage(page_id);
+    return challenge_browser_page_host_api_set_ground_response_new_error("no-page", message, nullptr);
+  }
+  page->SetGround(color);
+  return challenge_browser_page_host_api_set_ground_response_new();
+}
+
+ChallengeBrowserPageHostApiRefocusResponse* Refocus(int64_t page_id, gpointer data) {
+  Page* page = Find(static_cast<Plugin*>(data), page_id);
+  if (!page) {
+    g_autofree gchar* message = NoPage(page_id);
+    return challenge_browser_page_host_api_refocus_response_new_error("no-page", message, nullptr);
+  }
+  page->Refocus();
+  return challenge_browser_page_host_api_refocus_response_new();
+}
+
 ChallengeBrowserPageHostApiBlurResponse* Blur(int64_t page_id, gpointer data) {
   Page* page = Find(static_cast<Plugin*>(data), page_id);
   if (!page) {
@@ -378,7 +398,9 @@ const ChallengeBrowserPageHostApiVTable kHostApi = {
     .set_user_agent = SetUserAgent,
     .set_capture = SetCapture,
     .set_frame = SetFrame,
+    .set_ground = SetGround,
     .focus = Focus,
+    .refocus = Refocus,
     .blur = Blur,
     .set_navigation_stops = SetNavigationStops,
     .dispose = Dispose,

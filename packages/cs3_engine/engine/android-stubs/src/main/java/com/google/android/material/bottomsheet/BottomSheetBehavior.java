@@ -3,10 +3,7 @@ package com.google.android.material.bottomsheet;
 import android.content.Context;
 import android.util.AttributeSet;
 import android.view.View;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** A bottom sheet's behaviour: its state and callbacks. A sheet's view has one; any other view doesn't, as in Material. */
@@ -25,7 +22,11 @@ public class BottomSheetBehavior<V extends View> {
         public abstract void onSlide(View bottomSheet, float slideOffset);
     }
 
-    private static final Map<View, BottomSheetBehavior<?>> BEHAVIORS = Collections.synchronizedMap(new WeakHashMap<>());
+    /**
+     * Under which its view keeps it: Android takes no such key from an extension. Kept anywhere else, it would hold the view
+     * and, by its callbacks, all of the extension.
+     */
+    private static final int KEY = 1;
 
     private final List<BottomSheetCallback> callbacks = new CopyOnWriteArrayList<>();
     private View sheet;
@@ -44,14 +45,14 @@ public class BottomSheetBehavior<V extends View> {
     /** [view]'s behaviour; a view that isn't a bottom sheet throws, as Material's does. */
     @SuppressWarnings("unchecked")
     public static <V extends View> BottomSheetBehavior<V> from(V view) {
-        BottomSheetBehavior<?> behavior = BEHAVIORS.get(view);
+        Object behavior = view.getTag(KEY);
         if (behavior == null) throw new IllegalArgumentException("The view is not associated with BottomSheetBehavior");
         return (BottomSheetBehavior<V>) behavior;
     }
 
     static void attach(View view, BottomSheetBehavior<?> behavior) {
         behavior.sheet = view;
-        BEHAVIORS.put(view, behavior);
+        view.setTag(KEY, behavior);
     }
 
     public int getState() { return state; }

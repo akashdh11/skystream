@@ -1,0 +1,50 @@
+name: sky_data
+description: "Drift database, repositories, preferences, secure storage, TMDB/tracker/subtitle/skip API clients, the importer from v2 storage."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_core: ^0.1.0
+  sky_net: ^0.1.0
+  # The metadata clients' requests, on sky_net's client: the constraint sky_net
+  # and sky_test list, so nothing new resolves.
+  dio: ^5.11.1
+  # sqlite3 3.x (drift's own dependency) bundles SQLite through a build hook,
+  # which downloads a prebuilt, hash-checked library at build time. So there is
+  # no sqlite3_flutter_libs here, and the first build needs network.
+  drift: ^2.35.2
+  # v2's boxes: only the importer reads them.
+  hive: ^2.2.3
+  shared_preferences: ^2.5.6
+  # Named for the option classes of the platform backends.
+  shared_preferences_android: ^2.4.28
+  shared_preferences_foundation: ^2.5.7
+  shared_preferences_linux: ^2.4.1
+  shared_preferences_windows: ^2.4.1
+  # The interface of the store that takes the plugins' place on Windows and Linux.
+  shared_preferences_platform_interface: ^2.4.2
+  flutter_secure_storage: ^11.2.0
+  path: ^1.9.1
+  crypto: ^3.0.7
+  # The cipher of what is sealed, and the slow hash of a PIN; the constraint
+  # sky_extensions lists.
+  pointycastle: ^4.0.0
+  clock: ^1.1.2
+  meta: ^1.19.0
+  collection: ^1.19.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  drift_dev: ^2.35.1
+  build_runner: ^2.4.9
+  fake_async: ^1.3.3
+  flutter_secure_storage_platform_interface: ^2.1.1
+  sky_test: ^0.1.0

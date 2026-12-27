@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skystream/features/player/data/player_platform_service.dart';
 import 'package:skystream/features/player/domain/volume_routing.dart';
-import 'package:skystream/features/player/presentation/player_platform_service.dart';
 
 /// Where a volume request lands, per form factor.
 ///
@@ -67,8 +67,8 @@ void main() {
 
   group('splitting a level', () {
     test('a handset carries the bottom of the scale in the system stream', () {
-      // libVLC stays at unity under 100: attenuating in both places would make
-      // the bottom of the scale useless, since 40 % of 40 % is 16 %.
+      // The engine stays at unity under 100: attenuating in both places would
+      // make the bottom of the scale useless, since 40 % of 40 % is 16 %.
       expect(
         splitVolume(40, routing: VolumeRouting.systemThenBoost),
         const VolumeSplit(engine: 100, system: 0.4),
@@ -83,7 +83,7 @@ void main() {
       );
     });
 
-    test('and the top of it in libVLC, over a system already at full', () {
+    test('and the top of it in the engine, over a system already at full', () {
       expect(
         splitVolume(160, routing: VolumeRouting.systemThenBoost),
         const VolumeSplit(engine: 160, system: 1),
@@ -146,14 +146,17 @@ void main() {
     });
 
     test('a television never reports below its floor', () {
-      // libVLC's own starting volume is whatever the engine says, and on this
-      // routing the app has never written anything under 100.
+      // The engine starts at whatever it says, and on this routing the app has
+      // never written anything under 100.
       expect(joinVolume(routing: VolumeRouting.boostOnly, engine: 80), 100);
     });
 
     test('split and join are inverses across the handset range', () {
       for (final level in <int>[0, 5, 40, 95, 100, 105, 150, 200]) {
-        final split = splitVolume(level, routing: VolumeRouting.systemThenBoost);
+        final split = splitVolume(
+          level,
+          routing: VolumeRouting.systemThenBoost,
+        );
         expect(
           joinVolume(
             routing: VolumeRouting.systemThenBoost,

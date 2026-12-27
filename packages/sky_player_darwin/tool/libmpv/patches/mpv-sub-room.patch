@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] sub: a room beside what covers a side of the window
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.41.0 with the changes of mpv-build, whose
+sd_ass.c has two renderers. The player on Windows and Linux has the same for 0.42.0.
+
+The player's side panel stands over a part of the film, and so image subtitles
+and the lines of an ASS file went on below it. With --sub-room-left and
+--sub-room-right they are laid into what is left of the window, as if the video
+ended there: smaller, each at the edge that it is at. What an ASS file puts at a
+place of its own stays on the video. So do long lines keep to the window where
+the video is cropped beside something. Nothing changes without the two options.
+
+Its test: 'subtitles keep clear of what covers a side' in
+example/integration_test/mpv_choices_test.dart, on a real mpv.
+---
+ DOCS/man/options.rst |  8 ++++++++
+ options/options.c    |  2 ++
+ options/options.h    |  2 ++
+ sub/osd.c            | 12 ++++++++++++
+ sub/osd.h            |  7 +++++++
+ sub/sd_ass.c         | 50 ++++++++++++++++++++++++++++++++++++++++++++++----
+ sub/sd_lavc.c        | 40 +++++++++++++++++++++++++++++++++++++++-
+ 7 files changed, 116 insertions(+), 5 deletions(-)
+
+diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
+index 14d3b5c..675e7d4 100644
+--- a/DOCS/man/options.rst
++++ b/DOCS/man/options.rst
+@@ -2743,6 +2743,14 @@ Subtitles
+ 
+     Default: yes.
+ 
++``--sub-room-left=<0-0.9>``, ``--sub-room-right=<0-0.9>``
++    How much of the window's width something covers at that side (default: 0).
++    Where that reaches over the video, image subtitles are laid into the rest of
++    the window, as if the video ended there: smaller, each at the edge that it is
++    at. So are the lines of an ASS file, but for those that it puts at a place of
++    their own: these stay on the video. Subtitles in a plain text format have
++    ``--sub-margin-x`` and ``--sub-margin-right``. (Added for SkyStream.)
++
+ ``--sub-ass-use-video-data=<none|aspect-ratio|all>``
+     Controls which information about the video stream is passed to libass.
+     Any option but ``all`` is incompatible with standard ASS as defined by VSFilter,
+diff --git a/options/options.c b/options/options.c
+index dfc2133..bba1eea 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -316,6 +316,8 @@ const struct m_sub_options mp_subtitle_sub_opts = {
+         {"sub-line-spacing", OPT_FLOAT(sub_line_spacing), M_RANGE(-1000, 1000)},
+         {"sub-ass-line-spacing", OPT_REPLACED("sub-line-spacing")},
+         {"sub-use-margins", OPT_BOOL(sub_use_margins)},
++        {"sub-room-left", OPT_FLOAT(sub_room_left), M_RANGE(0, 0.9)},
++        {"sub-room-right", OPT_FLOAT(sub_room_right), M_RANGE(0, 0.9)},
+         {"sub-ass-force-margins", OPT_BOOL(ass_use_margins)},
+         {"sub-ass-vsfilter-color-compat", OPT_CHOICE(ass_vsfilter_color_compat,
+             {"no", 0}, {"basic", 1}, {"full", 2}, {"force-601", 3})},
+diff --git a/options/options.h b/options/options.h
+index ce2f00d..b6dba63 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -118,6 +118,8 @@ struct mp_subtitle_opts {
+     float sub_line_spacing;
+     bool ass_use_margins;
+     bool sub_use_margins;
++    float sub_room_left;  // added for SkyStream
++    float sub_room_right;
+     int ass_vsfilter_color_compat;
+     bool sub_vsfilter_bidi_compat;
+     int ass_use_video_data;
+diff --git a/sub/osd.c b/sub/osd.c
+index c6b7ce3..aa19c5c 100644
+--- a/sub/osd.c
++++ b/sub/osd.c
+@@ -621,6 +621,18 @@ struct mp_osd_res osd_get_vo_res(struct osd_state *osd)
+     return res;
+ }
+ 
++bool osd_sub_room(const struct mp_subtitle_opts *opts, struct mp_osd_res res,
++                  int x0, int x1, int *left, int *right)
++{
++    if (opts->sub_room_left <= 0 && opts->sub_room_right <= 0)
++        return false;
++    // Cut off as the video's own margins are, see calc_margin(): a video that ends
++    // where the room does isn't beside it by a pixel.
++    *left = (int)(opts->sub_room_left * res.w);
++    *right = res.w - (int)(opts->sub_room_right * res.w);
++    return *right > *left && (x0 < *left || x1 > *right);
++}
++
+ // Position the subbitmaps in imgs on the screen. Basically, this fits the
+ // subtitle canvas (of size frame_w x frame_h) onto the screen, such that it
+ // fills the whole video area (especially if the video is magnified, e.g. on
+diff --git a/sub/osd.h b/sub/osd.h
+index df69c10..a35ef80 100644
+--- a/sub/osd.h
++++ b/sub/osd.h
+@@ -249,6 +249,13 @@ struct mp_osd_res osd_res_from_image_params(const struct mp_image_params *p);
+ 
+ struct mp_osd_res osd_get_vo_res(struct osd_state *osd);
+ 
++// Whether something that covers a side of the window (--sub-room-left,
++// --sub-room-right) reaches over what lies there from x0 to x1. Then the rest of
++// the window goes from *left to *right. (Added for SkyStream.)
++struct mp_subtitle_opts;
++bool osd_sub_room(const struct mp_subtitle_opts *opts, struct mp_osd_res res,
++                  int x0, int x1, int *left, int *right);
++
+ void osd_rescale_bitmaps(struct sub_bitmaps *imgs, int frame_w, int frame_h,
+                          struct mp_osd_res res, double compensate_par);
+ 
+diff --git a/sub/sd_ass.c b/sub/sd_ass.c
+index a86e576..80f409d 100644
+--- a/sub/sd_ass.c
++++ b/sub/sd_ass.c
+@@ -55,6 +55,7 @@ struct ass_render_state {
+     ASS_Renderer *renderer;
+     struct mp_ass_packer *packer;
+     struct mp_osd_res osd;
++    struct mp_osd_res frame; // what libass was configured with, see get_bitmaps()
+     bool configured;
+ };
+ 
+@@ -67,6 +68,7 @@ struct sd_ass_priv {
+     double prefetch_pts;
+     struct ass_track *ass_track;
+     struct ass_track *shadow_track; // for --sub-ass=no rendering
++    int room_x, room_y; // where in the window the last images' frame began
+     bool is_converted;
+     struct lavc_conv *converter;
+     struct sd_filter **filters;
+@@ -631,7 +633,8 @@ static float get_libass_scale_height(struct mp_osd_res *dim, bool use_margins)
+ }
+ 
+ static void configure_ass(struct sd *sd, ASS_Renderer *priv,
+-                          struct mp_osd_res *dim, bool converted, ASS_Track *track)
++                          struct mp_osd_res *dim, bool converted, bool in_room,
++                          ASS_Track *track)
+ {
+     struct mp_subtitle_opts *opts = sd->opts;
+     struct mp_subtitle_shared_opts *shared_opts = sd->shared_opts;
+@@ -673,7 +676,7 @@ static void configure_ass(struct sd *sd, ASS_Renderer *priv,
+         if (factor != 0.0)
+             set_font_scale /= factor;
+     }
+-    ass_set_use_margins(priv, set_use_margins);
++    ass_set_use_margins(priv, set_use_margins || in_room);
+     ass_set_line_position(priv, set_sub_pos);
+     ass_set_shaper(priv, opts->sub_shaper);
+     int set_force_flags = 0;
+@@ -858,6 +861,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+         return NULL;
+     ASS_Renderer *renderer = r->renderer;
+     struct sub_bitmaps *res = &(struct sub_bitmaps){0};
++    int x = 0, y = 0; // where the frame that libass draws in begins
+ 
+     // Always update the osd_res
+     struct mp_osd_res old_osd = r->osd;
+@@ -872,6 +876,28 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+     if (opts->sub_forced_events_only)
+         goto done;
+ 
++    // Added for SkyStream, 2026-12-28: where something covers a side of the video,
++    // the frame is what is left of the window beside it, and as high as the video.
++    // The video goes beyond that frame, so its margins are below zero. With
++    // use_margins libass lays the lines out in the frame, as large as if the video
++    // were fitted into it, and what the file puts at a place stays on the video.
++    struct mp_osd_res frame = dim;
++    int left, right;
++    bool in_room = !converted && dim.h > 0 &&
++                   osd_sub_room(opts, dim, dim.ml, dim.w - dim.mr, &left, &right);
++    if (in_room) {
++        int below = MPCLAMP(dim.mb, 0, dim.h - 1);
++        x = left;
++        // A video that was moved out of the window still leaves a line of it.
++        y = MPCLAMP(dim.mt, 0, dim.h - 1 - below);
++        frame.w = right - x;
++        frame.h = dim.h - y - below;
++        frame.ml -= x;
++        frame.mr -= dim.w - right;
++        frame.mt -= y;
++        frame.mb -= below;
++    }
++
+     double scale = dim.display_par;
+     if (!converted && (!shared_opts->ass_style_override[sd->order] ||
+                        opts->ass_use_video_data >= 1))
+@@ -883,8 +909,10 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
+         if (isnormal(par))
+             scale *= par;
+     }
+-    if (!r->configured || !osd_res_equals(old_osd, r->osd)) {
+-        configure_ass(sd, renderer, &dim, converted, track);
++    if (!r->configured || !osd_res_equals(old_osd, r->osd) ||
++        !osd_res_equals(r->frame, frame)) {
++        configure_ass(sd, renderer, &frame, converted, in_room, track);
++        r->frame = frame;
+         r->configured = true;
+     }
+     ass_set_pixel_aspect(renderer, scale);
+@@ -916,6 +944,20 @@ done:
+ 
+     if (!converted && res)
+         mangle_colors(sd, res);
++
++    // The place of the frame in the window. libass doesn't know of it, and so it
++    // doesn't say when that alone is new.
++    if (res) {
++        for (int n = 0; n < res->num_parts; n++) {
++            res->parts[n].x += x;
++            res->parts[n].y += y;
++        }
++        if (x != ctx->room_x || y != ctx->room_y)
++            res->change_id++;
++        ctx->room_x = x;
++        ctx->room_y = y;
++    }
++
+     // The OSD change counter spans both contexts, not just the images last
+     // produced by this libass renderer.
+     if (res && ctx->last_renderer != index)
+diff --git a/sub/sd_lavc.c b/sub/sd_lavc.c
+index fc2506b..858b18f 100644
+--- a/sub/sd_lavc.c
++++ b/sub/sd_lavc.c
+@@ -437,6 +437,33 @@ static struct sub *get_current(struct sd_lavc_priv *priv, double pts)
+     return current;
+ }
+ 
++// Added for SkyStream, 2026-12-28: something covers a side of the window. Lays the
++// plane that the parts of res are on into the rest of it, from left to right. If
++// it has to be smaller, each part keeps to the edge that it is at. Subtitles then
++// go up by lift, which --sub-pos asks for.
++static void lay_into_room(struct sub_bitmaps *res, struct sub_bitmap plane,
++                          int left, int right, double lift)
++{
++    double s = MPMIN(1.0, (right - left) / (double)MPMAX(plane.dw, 1));
++    double x = (left + right - plane.dw * s) / 2;
++    for (int n = 0; n < res->num_parts; n++) {
++        struct sub_bitmap *sub = &res->parts[n];
++        double above = sub->y - plane.y;
++        double below = plane.dh - above - sub->dh;
++        double middle = above + sub->dh / 2.0;
++        double h = sub->dh * s;
++        double y = middle * 3 > plane.dh * 2 ? plane.dh - below * s - h
++                 : middle * 3 < plane.dh ? above * s : middle - h / 2;
++        // As without a room: only a subtitle, and only until it clips.
++        if (above >= plane.dh / 2.0)
++            y = MPMAX(y - lift, 0);
++        sub->x = lrint(x + (sub->x - plane.x) * s);
++        sub->y = lrint(plane.y + y);
++        sub->dw = MPMAX(lrint(sub->dw * s), 1);
++        sub->dh = MPMAX(lrint(h), 1);
++    }
++}
++
+ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+                                        int format, double pts, bool prefetch)
+ {
+@@ -507,10 +534,19 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+         h = MPMAX(priv->video_params.h, current->src_h);
+     }
+ 
++    struct sub_bitmap plane = {.w = w, .h = h};
++    osd_rescale_bitmaps(&(struct sub_bitmaps){.parts = &plane, .num_parts = 1},
++                        w, h, d, video_par);
++    int left = 0, right = 0;
++    bool in_room = osd_sub_room(opts, d, plane.x, plane.x + plane.dw, &left, &right);
++    double lift = 0;
++
+     if (shared_opts->sub_pos[sd->order] != 100.0f && shared_opts->ass_style_override[sd->order]) {
+         float offset = (100.0f - shared_opts->sub_pos[sd->order]) / 100.0f * h;
++        if (in_room)
++            lift = offset / h * plane.dh;
+ 
+-        for (int n = 0; n < res->num_parts; n++) {
++        for (int n = 0; n < res->num_parts && !in_room; n++) {
+             struct sub_bitmap *sub = &res->parts[n];
+ 
+             // Decide by heuristic whether this is a sub-title or something
+@@ -525,6 +561,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+     }
+ 
+     osd_rescale_bitmaps(res, w, h, d, video_par);
++    if (in_room)
++        lay_into_room(res, plane, left, right, lift);
+ 
+     if (opts->sub_scale != 1.0 && shared_opts->ass_style_override[sd->order]) {
+         for (int n = 0; n < res->num_parts; n++) {

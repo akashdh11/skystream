@@ -1,19 +1,20 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/core/services/download_service.dart';
 import 'package:skystream/core/storage/history_repository.dart';
-import 'package:skystream/features/player/presentation/vlc/ended_card.dart';
-import 'package:skystream/features/player/presentation/vlc/next_episode_countdown.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show PlayerPanel;
-import 'package:skystream/features/player/presentation/vlc/resume_hint.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart'
-    show PlayerActionButton;
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
+import 'package:skystream/features/library/presentation/history_provider.dart';
+import 'package:skystream/features/player/application/player_session.dart';
+import 'package:skystream/features/player/application/player_view_state.dart';
+import 'package:skystream/features/player/application/plays_next_provider.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/view_models/player_prompts.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
 /// What the screen does when the media simply runs out.
@@ -30,19 +31,34 @@ import 'vlc_screen_harness.dart';
 /// two of the cases below say so: a dropped live feed and a truncated download
 /// both land on the black opening overlay with a named reason, because telling
 /// a viewer "you've finished" over a stream that broke is worse than silence.
-void main() {
+void main() => onEveryEngine(_cases);
+
+final film = MultimediaItem(
+  title: 'The Matrix',
+  url: 'https://example.com/matrix',
+  posterUrl: '',
+  provider: 'Remote',
+);
+
+/// The engine reports a real length and a position at the very end of it.
+///
+/// Both halves matter. `_handleEnded` tells a finished film from a truncated
+/// download by the last good sample alone, and the sample is only written
+/// while the position is advancing - so a bare `ended` after `sendFirstFrame`
+/// would take the "ended before its duration" branch on the 1500 ms the
+/// first frame left behind.
+Future<void> playToTheEnd(WidgetTester tester) async {
+  await sendEvent(tester, snapshot(position: 1199000, duration: 1200000));
+  await sendEvent(tester, snapshot(state: 'ended'));
+  await settle(tester);
+}
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
   Future<AppLocalizations> english() =>
       AppLocalizations.delegate.load(const Locale('en'));
-
-  final film = MultimediaItem(
-    title: 'The Matrix',
-    url: 'https://example.com/matrix',
-    posterUrl: '',
-    provider: 'Remote',
-  );
 
   final firstEpisode = Episode(
     name: 'Ep 01',
@@ -88,25 +104,9 @@ void main() {
     provider: 'Remote',
   );
 
-  /// The engine reports a real length and a position at the very end of it.
-  ///
-  /// Both halves matter. `_handleEnded` tells a finished film from a truncated
-  /// download by the last good sample alone, and the sample is only written
-  /// while the position is advancing - so a bare `ended` after `sendFirstFrame`
-  /// would take the "ended before its duration" branch on the 1500 ms the
-  /// first frame left behind.
-  Future<void> playToTheEnd(WidgetTester tester) async {
-    await sendEvent(tester, snapshot(position: 1199000, duration: 1200000));
-    await sendEvent(tester, snapshot(state: 'ended'));
-    await settle(tester);
-  }
-
   /// Whether whatever holds focus is inside the panel, as
   /// screen_panel_test.dart and tv_overlay_focus_test.dart both ask it.
-  bool focusInPanel() =>
-      FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<PlayerPanel>() !=
-      null;
+  bool focusInPanel() => focusedWithin(PlayerKeys.panel) != null;
 
   group('a film that runs out', () {
     testWidgets(
@@ -116,16 +116,16 @@ void main() {
         await pumpPlayer(tester, item: film, videoUrl: film.url);
         await sendFirstFrame(tester);
         final l10n = await english();
-        expect(find.byKey(endedCardKey), findsNothing);
+        expect(find.byKey(PlayerKeys.endedCard), findsNothing);
 
         await playToTheEnd(tester);
 
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
         expect(find.text(l10n.playerFinished(film.title)), findsOneWidget);
         expect(find.text(l10n.startOver), findsOneWidget);
         expect(find.text(l10n.close), findsOneWidget);
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsNothing,
           reason:
               'the controls are unmounted, not faded: their play button calls '
@@ -138,7 +138,7 @@ void main() {
           reason: 'nothing is opening; this is the end of the film',
         );
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsOneWidget,
           reason: 'the route is never popped on a timer',
         );
@@ -155,13 +155,13 @@ void main() {
         await sendFirstFrame(tester);
         final l10n = await english();
         await playToTheEnd(tester);
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
 
         await tester.tap(find.text(l10n.startOver));
         await tester.pump();
 
         expect(
-          find.byKey(endedCardKey),
+          find.byKey(PlayerKeys.endedCard),
           findsNothing,
           reason: 'the card comes down in the same frame it is pressed in',
         );
@@ -175,7 +175,7 @@ void main() {
 
         await settle(tester);
         expect(
-          find.textContaining(l10n.sourceAttempt(1, 1)),
+          openingRow(l10n),
           findsOneWidget,
           reason: 'a fresh source attempt, not a play() on a player at Ended',
         );
@@ -195,7 +195,7 @@ void main() {
       await tester.tap(find.text(l10n.close));
       await tester.pumpAndSettle();
 
-      expect(find.byType(VlcPlayerScreen), findsNothing);
+      expect(find.byType(PlayerScreen), findsNothing);
     });
 
     testWidgets(
@@ -206,13 +206,13 @@ void main() {
         await pumpPlayer(tester, item: film, videoUrl: film.url, pushed: true);
         await sendFirstFrame(tester);
         await playToTheEnd(tester);
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
 
         await sendBack(tester);
         await tester.pumpAndSettle();
 
         expect(
-          find.byType(VlcPlayerScreen),
+          find.byType(PlayerScreen),
           findsNothing,
           reason:
               'the hide-chrome-first rule claims a paused press since the '
@@ -230,11 +230,10 @@ void main() {
       (tester) async {
         await pumpPlayer(tester, item: film, videoUrl: film.url);
         await sendFirstFrame(tester);
-        final l10n = await english();
 
-        await tester.tap(find.byTooltip(l10n.options));
+        await tester.tap(playerButton(PlayerStop.options));
         await settle(tester);
-        expect(find.byType(PlayerPanel), findsOneWidget);
+        expect(find.byKey(PlayerKeys.panel), findsOneWidget);
         expect(focusInPanel(), isTrue);
         final inPanel = FocusManager.instance.primaryFocus;
 
@@ -244,16 +243,24 @@ void main() {
         // picture.
         await playToTheEnd(tester);
 
-        expect(find.byKey(endedCardKey), findsOneWidget);
-        expect(find.byType(PlayerPanel), findsOneWidget, reason: 'still up');
+        expect(
+          find.byKey(PlayerKeys.endedCard),
+          findsNothing,
+          reason: 'nobody is asked what they can not see',
+        );
+        expect(
+          find.byKey(PlayerKeys.panel),
+          findsOneWidget,
+          reason: 'still up',
+        );
         expect(
           focusInPanel(),
           isTrue,
           reason:
-              'the card mounts in the player route, underneath a PopupRoute '
-              'that is still the current one. Taking the remote there puts it '
-              'on a button the panel covers, and the next OK - aimed at a '
-              'panel row - reopens the film from zero or leaves the player',
+              'the player lies underneath a PopupRoute that is still the '
+              'current one. Taking the remote there puts it on something the '
+              'panel covers, and the next OK - aimed at a panel row - reopens '
+              'the film from zero or leaves the player',
         );
         expect(FocusManager.instance.primaryFocus, same(inPanel));
 
@@ -261,11 +268,11 @@ void main() {
         await sendBack(tester);
         await settle(tester);
 
-        expect(find.byType(PlayerPanel), findsNothing);
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.panel), findsNothing);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
         expect(
           FocusManager.instance.primaryFocus?.debugLabel,
-          kEndedStartOverFocusLabel,
+          'player-close',
           reason:
               'the card was waiting behind the panel with nothing else on '
               'screen to focus, and must take the remote the moment the panel '
@@ -276,39 +283,6 @@ void main() {
       },
     );
   });
-
-  testWidgets(
-    'a source that dies after the card is up does not bring it back',
-    variant: texturePlatform,
-    (tester) async {
-      await pumpPlayer(tester, item: film, videoUrl: film.url);
-      await sendFirstFrame(tester);
-      await playToTheEnd(tester);
-      expect(find.byKey(endedCardKey), findsOneWidget);
-
-      // A straggler from the finished session - the engine reporting an error
-      // after end of media - reaches the failover ladder, which reopens the
-      // source that did produce frames. The card belongs to media that is no
-      // longer the current attempt.
-      await sendEvent(tester, snapshot(state: 'error'));
-      await settle(tester);
-      expect(find.byKey(endedCardKey), findsNothing);
-
-      await sendFirstFrame(tester);
-
-      expect(
-        find.byKey(endedCardKey),
-        findsNothing,
-        reason:
-            'every way back into playback goes through _openAttempt, and the '
-            'card cleared there is why a reopened source does not come up '
-            'under a card saying it has finished',
-      );
-      expect(find.byType(VlcPlayerControls), findsOneWidget);
-
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
 
   group('a series', () {
     /// The show playing [episode], with the disk lookup that opens every
@@ -344,17 +318,53 @@ void main() {
 
       await playToTheEnd(tester);
 
-      expect(find.byKey(endedCardKey), findsOneWidget);
+      expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
       expect(
         find.text(l10n.playerFinished(show.title)),
         findsOneWidget,
         reason: 'a finale is the series finishing, so the series is named',
       );
-      expect(find.byType(VlcPlayerControls), findsNothing);
+      expect(find.byKey(PlayerKeys.controls), findsNothing);
       expect(downloads(), isNull, reason: 'there was nothing to advance to');
 
       await tester.pumpWidget(const SizedBox());
     });
+
+    // A page that has read only some of the seasons says so. Taking the title
+    // out of the history would take the place of every episode with it.
+    for (final (what, more) in [
+      ('takes its title out of the history', false),
+      ('keeps it there while more episodes are to come', true),
+    ]) {
+      testWidgets('at the end of its list $what', variant: texturePlatform, (
+        tester,
+      ) async {
+        final history = RecordingWatchHistory(engineCalls());
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: lastEpisode,
+          videoUrl: lastEpisode.url,
+          moreEpisodes: more,
+          overrides: [watchHistoryProvider.overrideWith(() => history)],
+        );
+        await sendFirstFrame(tester);
+        // Past 85 %, by a length that has settled: the trackers' moment.
+        await sendEvent(tester, snapshot(position: 1100000, duration: 1200000));
+        await playToTheEnd(tester);
+
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
+        expect(history.removed.toSet(), more ? isEmpty : {show.url});
+        // Nor is the series finished then.
+        final said = (await english()).playerFinished;
+        expect(
+          find.text(said(more ? lastEpisode.name : show.title)),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
 
     testWidgets(
       'does not card a mid-series episode; it advances',
@@ -366,7 +376,7 @@ void main() {
         await playToTheEnd(tester);
 
         expect(
-          find.byKey(endedCardKey),
+          find.byKey(PlayerKeys.endedCard),
           findsNothing,
           reason:
               'the advance is running - a card here would sit over an episode '
@@ -381,8 +391,8 @@ void main() {
 
         downloads()!.gate.complete();
         await settle(tester);
-        expect(find.textContaining(l10n.sourceAttempt(1, 1)), findsOneWidget);
-        expect(find.byKey(endedCardKey), findsNothing);
+        expect(openingRow(l10n), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsNothing);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -413,10 +423,10 @@ void main() {
       await tester.pump();
 
       final l10n = await english();
-      expect(find.byType(NextEpisodeCountdown), findsOneWidget);
+      expect(find.byKey(PlayerKeys.upNextCard), findsOneWidget);
       await tester.tap(find.text(l10n.cancel));
       await tester.pump();
-      expect(find.byType(NextEpisodeCountdown), findsNothing);
+      expect(find.byKey(PlayerKeys.upNextCard), findsNothing);
       return () => downloads;
     }
 
@@ -427,17 +437,18 @@ void main() {
         final downloads = await declineTheAdvance(tester);
         final l10n = await english();
 
+        final lookups = downloads()?.lookups;
         await playToTheEnd(tester);
 
         expect(
-          downloads(),
-          isNull,
+          downloads()?.lookups,
+          lookups,
           reason:
               'owner decision 2. Cancel used to buy fifteen seconds and '
               'nothing else: the episode ended and the advance took it '
               'anyway, which is the one outcome the button exists to prevent',
         );
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
         expect(
           find.text(l10n.playEpisode(l10n.next, 1, 2)),
           findsOneWidget,
@@ -450,7 +461,74 @@ void main() {
               'the episode finished, not the series - "you have finished '
               'Show" after episode one would be a lie',
         );
-        expect(find.byType(VlcPlayerControls), findsNothing);
+        expect(find.byKey(PlayerKeys.controls), findsNothing);
+
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'is the same through the session: nothing starts, and the episode is '
+      'offered back',
+      variant: texturePlatform,
+      (tester) async {
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: firstEpisode,
+          videoUrl: firstEpisode.url,
+        );
+        await sendFirstFrame(tester);
+        await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
+        await tester.pump();
+        final session = playerHooks(tester).debugSession;
+        expect(session.upNext, lastEpisode);
+        session.declineUpNext();
+        expect(session.upNext, isNull);
+
+        await playToTheEnd(tester);
+        expect(session.ended, EndedKind.declinedNext);
+        expect(session.currentEpisode, firstEpisode);
+        expect((session.hasNext, session.nextEpisode), (true, lastEpisode));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'with "Play next episode" off, waits for an answer',
+      variant: texturePlatform,
+      (tester) async {
+        GatedDownloads? downloads;
+        await pumpPlayer(
+          tester,
+          item: show,
+          episode: firstEpisode,
+          videoUrl: firstEpisode.url,
+          overrides: [
+            playsNextProvider.overrideWithValue(false),
+            downloadServiceProvider.overrideWith(
+              (ref) => downloads = GatedDownloads(ref),
+            ),
+          ],
+        );
+        await sendFirstFrame(tester);
+        final session = playerHooks(tester).debugSession;
+        await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
+        await tester.pump();
+        expect(session.upNext, lastEpisode, reason: 'it is offered as ever');
+
+        // Nobody answers.
+        await playToTheEnd(tester);
+        expect(session.ended, EndedKind.declinedNext);
+        expect(session.currentEpisode, firstEpisode);
+        expect(downloads, isNull);
+
+        session.nextFromEnded();
+        await tester.pump();
+        expect(downloads, isNotNull);
+        downloads!.gate.complete();
+        await settle(tester);
+        expect(session.currentEpisode, lastEpisode);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -464,22 +542,23 @@ void main() {
         final l10n = await english();
         await playToTheEnd(tester);
 
+        final lookups = downloads()?.lookups ?? 0;
         await tester.tap(find.text(l10n.playEpisode(l10n.next, 1, 2)));
         await tester.pump();
 
         expect(
-          downloads(),
-          isNotNull,
+          downloads()?.lookups,
+          lookups + 1,
           reason:
               'pressing Next is the viewer changing their mind; the stale '
               'refusal must not veto it',
         );
-        expect(find.byKey(endedCardKey), findsNothing);
+        expect(find.byKey(PlayerKeys.endedCard), findsNothing);
         expect(find.byKey(openingOverlayKey), findsOneWidget);
 
         downloads()!.gate.complete();
         await settle(tester);
-        expect(find.textContaining(l10n.sourceAttempt(1, 1)), findsOneWidget);
+        expect(openingRow(l10n), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -510,13 +589,29 @@ void main() {
 
         await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
         await tester.pump();
+        expect(
+          find.descendant(
+            of: find.byKey(PlayerKeys.upNextCard),
+            matching: find.textContaining(
+              l10n.playerSeasonEpisode(2, 8),
+              findRichText: true,
+            ),
+          ),
+          findsOneWidget,
+          reason: 'as the title, where the name would be, and only there',
+        );
+        expect(
+          (filmControls(tester).prompts.prompt! as UpNextPrompt).title,
+          l10n.playerSeasonEpisode(2, 8),
+        );
         await tester.tap(find.text(l10n.cancel));
         await tester.pump();
 
+        final lookups = downloads?.lookups;
         await playToTheEnd(tester);
 
-        expect(find.byKey(endedCardKey), findsOneWidget);
-        expect(downloads, isNull, reason: 'the refusal held');
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
+        expect(downloads?.lookups, lookups, reason: 'the refusal held');
         expect(
           find.text(l10n.playerFinished(l10n.playerSeasonEpisode(2, 7))),
           findsOneWidget,
@@ -547,11 +642,11 @@ void main() {
         await declineTheAdvance(tester);
         final l10n = await english();
         await playToTheEnd(tester);
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
 
         await tester.tap(find.text(l10n.startOver));
         await settle(tester);
-        expect(find.textContaining(l10n.sourceAttempt(1, 1)), findsOneWidget);
+        expect(openingRow(l10n), findsOneWidget);
 
         // The re-watch reaches its own last fifteen seconds.
         await sendFirstFrame(tester);
@@ -559,7 +654,7 @@ void main() {
         await tester.pump();
 
         expect(
-          find.byType(NextEpisodeCountdown),
+          find.byKey(PlayerKeys.upNextCard),
           findsOneWidget,
           reason:
               'a fresh session, so the auto-advance is on: the refusal '
@@ -577,9 +672,9 @@ void main() {
         await declineTheAdvance(tester);
         await playToTheEnd(tester);
 
-        expect(find.byKey(endedCardKey), findsOneWidget);
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
         expect(
-          find.byType(NextEpisodeCountdown),
+          find.byKey(PlayerKeys.upNextCard),
           findsNothing,
           reason:
               'the two are structurally exclusive - the up-next card lives '
@@ -600,19 +695,17 @@ void main() {
     /// Locks through the padlock, the way a viewer does - the same helper
     /// screen_back_test.dart uses.
     Future<void> lock(WidgetTester tester) async {
-      final l10n = await english();
       expect(
-        find.byTooltip(l10n.lock),
+        playerButton(PlayerStop.lock),
         findsOneWidget,
         reason: 'the padlock is phone and tablet only, and this is a phone',
       );
-      await tester.tap(find.byTooltip(l10n.lock));
+      await tester.tap(playerButton(PlayerStop.lock));
       await settle(tester);
     }
 
     Future<void> unlock(WidgetTester tester) async {
-      final l10n = await english();
-      await tester.tap(find.widgetWithText(PlayerActionButton, l10n.unlock));
+      await tester.tap(find.byKey(PlayerKeys.unlockChip));
       await settle(tester);
     }
 
@@ -642,12 +735,17 @@ void main() {
         final l10n = await english();
         await lock(tester);
 
+        // Late enough for the links to be asked for ahead, not for the offer.
+        await sendEvent(tester, snapshot(position: 1180000, duration: 1200000));
+        await tester.pump();
+        final lookups = downloads?.lookups;
+
         // Inside the fifteen-second lead-in, so the offer is made.
         await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
         await tester.pump();
 
         expect(
-          find.byType(NextEpisodeCountdown),
+          find.byKey(PlayerKeys.upNextCard),
           findsNothing,
           reason:
               'withheld, not merely ignored - the rule the controls follow '
@@ -657,15 +755,15 @@ void main() {
         expect(find.text(l10n.playNow), findsNothing);
         expect(find.text(l10n.cancel), findsNothing);
         expect(
-          downloads,
-          isNull,
+          downloads?.lookups,
+          lookups,
           reason: 'and nothing behind it decided an advance either',
         );
 
         await unlock(tester);
 
         expect(
-          find.byType(NextEpisodeCountdown),
+          find.byKey(PlayerKeys.upNextCard),
           findsOneWidget,
           reason:
               'the offer stands; it is the surface that was withheld, and it '
@@ -691,16 +789,16 @@ void main() {
         );
         await sendFirstFrame(tester);
         expect(
-          find.byType(ResumeHint),
+          find.byKey(PlayerKeys.resumeHint),
           findsOneWidget,
           reason: 'ten minutes into a twenty-minute film were on disk',
         );
 
         await lock(tester);
-        expect(find.byType(ResumeHint), findsNothing);
+        expect(find.byKey(PlayerKeys.resumeHint), findsNothing);
 
         await unlock(tester);
-        expect(find.byType(ResumeHint), findsOneWidget);
+        expect(find.byKey(PlayerKeys.resumeHint), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -723,17 +821,13 @@ void main() {
         await settle(tester);
 
         expect(
-          find.byKey(endedCardKey),
+          find.byKey(PlayerKeys.endedCard),
           findsNothing,
           reason:
               '"You have finished" over a download that stopped halfway is a '
               'lie the viewer would act on',
         );
-        expect(find.byKey(openingOverlayKey), findsOneWidget);
-        expect(
-          find.textContaining(l10n.playerReasonStreamEndedEarly),
-          findsOneWidget,
-        );
+        expect(find.text(l10n.playerReconnecting), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -747,10 +841,10 @@ void main() {
         await sendFirstFrame(tester);
         final l10n = await english();
 
-        // Ten minutes of a container libVLC never learned the length of - an
-        // HLS manifest with no EXT-X-ENDLIST on a non-live item, an unindexed
-        // MKV over HTTP, a torrent whose header never completed - and then
-        // the socket drops. Every snapshot carries `duration: 0`, so no
+        // Ten minutes of a container the engine never learned the length of -
+        // an HLS manifest with no EXT-X-ENDLIST on a non-live item, an
+        // unindexed MKV over HTTP, a torrent whose header never completed - and
+        // then the socket drops. Every snapshot carries `duration: 0`, so no
         // progress sample is ever written: this is the case where the screen
         // cannot tell an ending from a truncation, and "cannot tell" is a
         // failure.
@@ -760,7 +854,7 @@ void main() {
         await settle(tester);
 
         expect(
-          find.byKey(endedCardKey),
+          find.byKey(PlayerKeys.endedCard),
           findsNothing,
           reason:
               'a missing sample is not evidence of an ending. Carded, this '
@@ -769,13 +863,9 @@ void main() {
         );
         expect(find.text(l10n.playerFinished(film.title)), findsNothing);
         expect(
-          find.byKey(openingOverlayKey),
+          find.text(l10n.playerReconnecting),
           findsOneWidget,
-          reason: 'the failover ladder is trying the source again instead',
-        );
-        expect(
-          find.textContaining(l10n.playerReasonStreamEndedEarly),
-          findsOneWidget,
+          reason: 'the source is tried again instead',
         );
 
         await tester.pumpWidget(const SizedBox());
@@ -794,7 +884,7 @@ void main() {
         await sendEvent(tester, snapshot(state: 'ended'));
         await settle(tester);
 
-        expect(find.byKey(endedCardKey), findsNothing);
+        expect(find.byKey(PlayerKeys.endedCard), findsNothing);
         expect(
           find.text(
             l10n.playerNoSourcesPlayableWithReason(
@@ -807,7 +897,7 @@ void main() {
               'it is the one direct source there is, so the failover ladder '
               'runs out and the screen says why, under Retry',
         );
-        expect(find.text(l10n.retry), findsOneWidget);
+        expect(find.text(l10n.playerStartupTryAgain), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -820,8 +910,10 @@ void main() {
 /// zero to both, which is why no other screen test has ever seen the hint.
 class _ResumeAtHalfway extends NoHistory {
   @override
-  int getPosition(String url) => 600000;
-
-  @override
-  int getDuration(String url) => 1200000;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => episode == null
+      ? (positionMs: 600000, durationMs: 1200000, updatedAtMs: 0)
+      : null;
 }

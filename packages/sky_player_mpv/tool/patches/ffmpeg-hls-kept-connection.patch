@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Sun, 11 Oct 2026 01:24:08 +0200
+Subject: [PATCH] avformat/hls: close a kept connection that cannot serve the
+ next URL
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Close the connection kept for the next request when that request is not
+an http one, such as a file segment after an http segment, instead of
+failing the assertion that no connection is kept.
+
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 as it is: FFmpeg's commit
+208ed9d0d, made after n9.1.
+---
+ libavformat/hls.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 1ed7f9f..3488c78 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -877,7 +877,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+     av_dict_copy(&tmp, *opts, 0);
+     av_dict_copy(&tmp, opts2, 0);
+ 
+-    if (is_http && c->http_persistent && is_native_http(*pb)) {
++    if (av_strstart(url, "http", NULL) && is_http && c->http_persistent && is_native_http(*pb)) {
+         ret = open_url_keepalive(c->ctx, pb, url, &tmp);
+         if (ret == AVERROR_EXIT) {
+             av_dict_free(&tmp);
+@@ -892,7 +892,7 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+             ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+         }
+     } else {
+-        av_assert0(!*pb);
++        ff_format_io_close(s, pb);
+         ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+     }
+     if (ret >= 0) {

@@ -1,0 +1,23 @@
+name: sky_player_platform_interface
+description: "The player's engine-neutral API: the engine contract, its value types, the delivery rules and the native bridge."
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  collection: ^1.19.1
+  meta: ^1.19.0
+  # Reads DASH manifests.
+  xml: ^7.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  # Pinned: another version may write other code.
+  pigeon: 31.1.0

@@ -95,6 +95,13 @@ Triage triageBody(String body) {
   return Triage.none;
 }
 
+/// Whether an answer that says nothing of a check is one of Cloudflare's
+/// refusals all the same, where the site is known to let only the browser
+/// through. Its 503 and 429 are the site's own: too much to do.
+bool isPlainRefusal(int status, String? Function(String name) header) =>
+    status == 403 &&
+    (header('server')?.toLowerCase() ?? '').contains('cloudflare');
+
 /// A 200 page that is a check all the same: Anubis' (its assets live under
 /// `/.within.website/`) or HostAdmin's ("Verification..." with its own
 /// `ha-waf-` cookie). [header] returns a header's value, or null.

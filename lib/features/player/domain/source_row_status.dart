@@ -11,7 +11,9 @@
 /// these, so the same source can never read two ways in two places.
 library;
 
-import '../../../core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
+
+import 'source_facts.dart' show sourceFactsOf;
 import 'stream_resolver.dart';
 
 enum SourceReachability {
@@ -27,6 +29,9 @@ enum SourceReachability {
 
   /// The check got no answer from it.
   unreachable,
+
+  /// Its server told the check that there is nothing at this address.
+  gone,
 
   /// The check got an answer, and it was a web page rather than anything to
   /// play.
@@ -64,11 +69,45 @@ String? sourceProvider(StreamResult stream) {
   return provider;
 }
 
-/// The name a source row gives [stream]: the plugin's own label for it, led
-/// by the provider when one was named.
+/// The longest name that a line with two of them has room for.
+const int _shortName = 32;
+
+/// Two sources in one sentence, each by a short name that the other hasn't: who
+/// found it, or else its label, or else its site.
+(String, String) namesThatDiffer(StreamResult one, StreamResult other) {
+  final labels = (sourceFactsOf(one).title, sourceFactsOf(other).title);
+  final sites = (Uri.tryParse(one.url), Uri.tryParse(other.url));
+  return switch ((sourceProvider(one), sourceProvider(other))) {
+    (final a?, final b?) when a != b => (a, b),
+    _
+        when labels.$1 != labels.$2 &&
+            labels.$1.length <= _shortName &&
+            labels.$2.length <= _shortName =>
+      labels,
+    _ => switch (sites) {
+      (Uri(host: final a), Uri(host: final b))
+          when a != b && a.isNotEmpty && b.isNotEmpty =>
+        (a, b),
+      _ => labels,
+    },
+  };
+}
+
+/// The plugin's own label for [stream], and the provider's name where it gave
+/// none.
+String _labelOf(StreamResult stream) => stream.source.trim().isEmpty
+    ? sourceProvider(stream) ?? stream.source
+    : stream.source;
+
+/// [stream] in one line: its label, and its provider where that doesn't say it.
+/// The label comes first, since it tells two files of one provider apart, and a
+/// line is cut at its end.
 String sourceRowLabel(StreamResult stream) {
+  final name = _labelOf(stream);
   final provider = sourceProvider(stream);
-  return provider == null ? stream.source : '$provider · ${stream.source}';
+  return provider == null || name.contains(provider)
+      ? name
+      : '$name · $provider';
 }
 
 /// What is known about reaching [stream]: the [probe] outcome the check
@@ -97,6 +136,7 @@ SourceReachability sourceReachabilityOf(
     ProbeOutcome.healthy => SourceReachability.reachable,
     ProbeOutcome.unseekable => SourceReachability.unseekable,
     ProbeOutcome.unhealthy => SourceReachability.unreachable,
+    ProbeOutcome.gone => SourceReachability.gone,
     ProbeOutcome.notVideo => SourceReachability.notVideo,
   };
 }

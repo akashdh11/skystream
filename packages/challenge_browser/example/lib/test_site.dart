@@ -10,8 +10,11 @@ import 'dart:io';
 /// | `/language` | A page titled with the language it was asked for (`Accept-Language`) |
 /// | `/media` | Fetches `/video/master.m3u8` from script and sets a video's source |
 /// | `/check` | A stand-in for a challenge: a checkbox in a frame from the other origin. Ticking it sets `clearance=ok; HttpOnly` and loads `/` |
+/// | `/closed?down=` | A checkbox in a frame from the other origin, in a closed shadow root as Cloudflare has it, `down` pixels further down the page, with a link and a line of text after it. The title says what became of it last: `focused`, `ticked` |
+/// | `/endless` | A page whose script never ends |
 /// | `/forbidden` | A page served with 403, as Cloudflare serves its check |
-/// | `/turnstile?dir=ltr\|rtl` | Cloudflare's widget, where its interstitial puts it in a 1024×768 viewport: a 912×68 box at 56, 304 holding a `cf-turnstile-response` field and a frame from the other origin. The frame's 24×24 checkbox is 13 px in from its start edge, so a tap at 81, 338 (or 943, 338 right-to-left) ticks it. It counts only trusted clicks; then the field reads `tok` and the title `Ticked`. `window.boxReady` turns true once the frame has loaded |
+/// | `/slow` | A page titled `Slow` whose answer takes a second to come: until then the page before it stands |
+/// | `/turnstile?dir=ltr\|rtl` | Cloudflare's widget, where its interstitial puts it in a 1024×768 viewport: a 912×68 box at 56, 304 holding a `cf-turnstile-response` field and a frame from the other origin. The frame's 24×24 checkbox is 13 px in from its start edge, so a tap at 81, 338 (or 943, 338 right-to-left) ticks it. It counts only trusted clicks; then the field reads `tok` and the title `Ticked`. `window.boxReady` turns true once the frame has been drawn |
 class TestSite {
   TestSite._(this._main, this._other);
 
@@ -63,6 +66,8 @@ class TestSite {
 <p><input id="field" placeholder="Field"></p>
 <p><button id="last" onclick="this.textContent='Pressed'">Button</button></p>''',
         );
+      case '/endless':
+        _html(response, 'Endless', '<script>for (;;) {}</script>');
       case '/echo':
         final body = await utf8.decodeStream(request);
         response.headers.contentType = ContentType.text;
@@ -77,6 +82,9 @@ class TestSite {
           ),
           '',
         );
+      case '/slow':
+        await Future<void>.delayed(const Duration(seconds: 1));
+        _html(response, 'Slow', '');
       case '/media':
         _html(response, 'Media', '''
 <video id="video" muted></video>
@@ -96,6 +104,22 @@ class TestSite {
   window.addEventListener("message", function(e){
     if (e.origin !== "$otherOrigin" || e.data !== "ticked") return;
     fetch("/clear", {method: "POST"}).then(function(){ location.href = "/"; });
+  });
+</script>''');
+      case '/closed':
+        final down = int.parse(request.uri.queryParameters['down'] ?? '0');
+        _html(response, 'Closed', '''
+<p>A quick check before the site loads.</p>
+<div style="height: ${down}px"></div>
+<div id="host"></div>
+<p><a id="help" href="/">Help</a></p>
+<p id="end">That is all.</p>
+<script>
+  const box = document.createElement("iframe");
+  box.src = "$otherOrigin/box?parent=${Uri.encodeComponent(origin)}";
+  document.getElementById("host").attachShadow({mode: "closed"}).append(box);
+  window.addEventListener("message", function(e){
+    if (e.origin === "$otherOrigin") document.title = e.data;
   });
 </script>''');
       case '/redirect':
@@ -180,14 +204,21 @@ class TestSite {
     if (e.isTrusted) parent.postMessage("ticked", ${jsonEncode(parent)});
   });
   window.addEventListener("message", function(e){ if (e.data === "synthetic") tick.click(); });
-  parent.postMessage("ready", ${jsonEncode(parent)});
+  // Once the box has been drawn: a tap finds nothing where nothing stands yet. A page that gets no
+  // frames, as a hidden one may, says so after a second.
+  var said = false;
+  function ready(){ if (!said) { said = true; parent.postMessage("ready", ${jsonEncode(parent)}); } }
+  requestAnimationFrame(function(){ requestAnimationFrame(ready); });
+  setTimeout(ready, 1000);
 </script>''', dir: dir);
     } else if (request.uri.path == '/box') {
       final parent = request.uri.queryParameters['parent'] ?? '*';
       _html(response, 'Box', '''
 <label><input id="tick" type="checkbox"> I am a person</label>
 <script>
-  document.getElementById("tick").addEventListener("change", function(){
+  const tick = document.getElementById("tick");
+  tick.addEventListener("focus", function(){ parent.postMessage("focused", ${jsonEncode(parent)}); });
+  tick.addEventListener("change", function(){
     if (this.checked) parent.postMessage("ticked", ${jsonEncode(parent)});
   });
 </script>''');

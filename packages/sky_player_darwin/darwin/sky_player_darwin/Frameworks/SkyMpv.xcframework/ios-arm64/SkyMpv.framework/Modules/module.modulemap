@@ -1,0 +1,4 @@
+framework module SkyMpv {
+  umbrella header "SkyMpv.h"
+  export *
+}

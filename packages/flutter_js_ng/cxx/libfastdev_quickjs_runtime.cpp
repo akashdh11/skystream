@@ -10,6 +10,11 @@
 #include <functional>
 #include <future>
 #include <ctime>
+#include <atomic>
+#include <stdint.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #ifdef _MSC_VER
 #define DLLEXPORT __declspec(dllexport)
 #else
@@ -348,8 +353,61 @@ extern "C"
       JSChannel * channel;
       int64_t timeout;
       int64_t start;
-      volatile int32_t interrupted;
+      // The kill switch. Atomic because another isolate stores to it by
+      // address while this runtime's thread is inside the interpreter. The
+      // opaque is never freed, so that address is valid for the process.
+      std::atomic<int32_t> interrupted;
+      // Monotonic nanoseconds after which the handler interrupts; 0 is none.
+      std::atomic<int64_t> deadline;
+      // How many entries that run JS are open on this runtime now: 0 outside
+      // JS. Only the runtime's own thread touches it.
+      int32_t depth;
     };
+
+    // An entry into a runtime that runs JS: an eval, a compile, a call or the
+    // job pump (Ruling 2D-8, as amended by plan 2D's final review). QuickJS
+    // limits the stack below the top it was last given, and the top is taken
+    // here, at the outermost entry only. A Dart isolate may run each event on
+    // another thread, so each outermost entry takes it again. An entry made
+    // from inside JS, by a bridge channel's callback, never does: that would
+    // move the limit deeper with every channel call, and a recursion that
+    // crosses a channel would run off the thread's stack. The helpers that
+    // read a value (jsToCString, jsGetProperty and the like) take no top
+    // either: they run in the event of the entry that made their value, under
+    // that entry's top. A runtime with no opaque, the legacy bridge's, has no
+    // count and takes the top each time, as before.
+    struct EntryScope
+    {
+        RuntimeOpaque *op;
+        explicit EntryScope(JSRuntime *rt)
+            : op((RuntimeOpaque *)JS_GetRuntimeOpaque(rt))
+        {
+            if (op == nullptr || op->depth++ == 0)
+                JS_UpdateStackTop(rt);
+        }
+        ~EntryScope()
+        {
+            if (op != nullptr)
+                op->depth--;
+        }
+        EntryScope(const EntryScope &) = delete;
+        EntryScope &operator=(const EntryScope &) = delete;
+    };
+
+    DLLEXPORT int64_t jsMonotonicNowNs()
+    {
+#ifdef _WIN32
+        LARGE_INTEGER freq, now;
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&now);
+        return (int64_t)(now.QuadPart / freq.QuadPart) * 1000000000LL +
+               (int64_t)(now.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart;
+#else
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#endif
+    }
 
     JSModuleDef *js_module_loader(
       JSContext *ctx,
@@ -390,11 +448,9 @@ extern "C"
 
     int js_interrupt_handler(JSRuntime * rt, void * opaque) {
         RuntimeOpaque *op = (RuntimeOpaque *)opaque;
-        if (op->interrupted) return 1;
-        if(op->timeout && op->start && (clock() - op->start) > op->timeout * CLOCKS_PER_SEC / 1000) {
-        op->start = 0;
-        return 1;
-        }
+        if (op->interrupted.load(std::memory_order_relaxed)) return 1;
+        int64_t deadline = op->deadline.load(std::memory_order_relaxed);
+        if (deadline != 0 && jsMonotonicNowNs() >= deadline) return 1;
         return 0;
     }
 
@@ -402,7 +458,13 @@ extern "C"
     DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout)
     {
         JSRuntime *rt = JS_NewRuntime();
-        RuntimeOpaque *opaque = new RuntimeOpaque({channel, timeout, 0, 0});
+        RuntimeOpaque *opaque = new RuntimeOpaque();
+        opaque->channel = channel;
+        opaque->timeout = timeout;
+        opaque->start = 0;
+        opaque->interrupted.store(0);
+        opaque->deadline.store(0);
+        opaque->depth = 0;
         JS_SetRuntimeOpaque(rt, opaque);
         JS_SetHostPromiseRejectionTracker(rt, js_promise_rejection_tracker, opaque);
         JS_SetModuleLoaderFunc(rt, nullptr, js_module_loader, opaque);
@@ -412,12 +474,35 @@ extern "C"
 
     DLLEXPORT void jsSetInterrupted(JSRuntime *rt, int32_t flag) {
         RuntimeOpaque *op = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-        if (op) op->interrupted = flag;
+        if (op) op->interrupted.store(flag, std::memory_order_relaxed);
+    }
+
+    DLLEXPORT void jsSetDeadline(JSRuntime *rt, int64_t deadlineNs) {
+        RuntimeOpaque *op = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+        if (op) op->deadline.store(deadlineNs, std::memory_order_relaxed);
+    }
+
+    DLLEXPORT intptr_t jsKillFlagAddress(JSRuntime *rt) {
+        RuntimeOpaque *op = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+        return op ? (intptr_t)&op->interrupted : 0;
+    }
+
+    // Safe from any thread, for the life of the process: the opaque that holds
+    // the flag is never freed.
+    DLLEXPORT void jsKillAt(intptr_t flagAddress) {
+        if (flagAddress == 0) return;
+        ((std::atomic<int32_t> *)flagAddress)->store(1, std::memory_order_relaxed);
+    }
+
+    DLLEXPORT int64_t jsMemoryUsedBytes(JSRuntime *rt) {
+        JSMemoryUsage usage;
+        JS_ComputeMemoryUsage(rt, &usage);
+        return usage.malloc_size;
     }
 
     DLLEXPORT int32_t jsGetInterrupted(JSRuntime *rt) {
         RuntimeOpaque *op = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-        return op ? op->interrupted : 0;
+        return op ? op->interrupted.load(std::memory_order_relaxed) : 0;
     }
 
     DLLEXPORT void jsRunGC(JSRuntime *rt) {
@@ -510,8 +595,7 @@ extern "C"
 
     DLLEXPORT JSValue *jsEval(JSContext *ctx, const char *input, size_t input_len, const char *filename, int32_t eval_flags)
     {
-        JSRuntime *rt = JS_GetRuntime(ctx);
-        JS_UpdateStackTop(rt);
+        EntryScope entry(JS_GetRuntime(ctx));
         JSValue *ret = new JSValue(JS_Eval(ctx, input, input_len, filename, eval_flags));
         return ret;
     }
@@ -521,7 +605,7 @@ extern "C"
     // writes the byte count to *out_len. Returns NULL on compile error.
     DLLEXPORT uint8_t *jsCompileToBytes(JSContext *ctx, const char *input, size_t input_len, const char *filename, size_t *out_len)
     {
-        JS_UpdateStackTop(JS_GetRuntime(ctx));
+        EntryScope entry(JS_GetRuntime(ctx));
         JSValue func_val = JS_Eval(ctx, input, input_len, filename, JS_EVAL_FLAG_COMPILE_ONLY);
         if (JS_IsException(func_val)) {
             JS_FreeValue(ctx, func_val);
@@ -530,6 +614,15 @@ extern "C"
         uint8_t *buf = JS_WriteObject(ctx, out_len, func_val, JS_WRITE_OBJ_BYTECODE);
         JS_FreeValue(ctx, func_val);
         return buf;
+    }
+
+    // QuickJS-ng's own version string, e.g. "0.17.0" (JS_GetVersion). The
+    // bytecode cache keys on it beside BC_VERSION: an upgrade that keeps
+    // BC_VERSION but changes opcodes must never run old bytecode. The string
+    // is static; the caller does not free it.
+    DLLEXPORT const char *jsEngineVersion()
+    {
+        return JS_GetVersion();
     }
 
     // Free a bytecode buffer returned by jsCompileToBytes.
@@ -541,7 +634,7 @@ extern "C"
     // Deserialize and execute bytecode previously produced by jsCompileToBytes.
     DLLEXPORT JSValue *jsEvalBytes(JSContext *ctx, const uint8_t *buf, size_t buf_len)
     {
-        JS_UpdateStackTop(JS_GetRuntime(ctx));
+        EntryScope entry(JS_GetRuntime(ctx));
         JSValue obj = JS_ReadObject(ctx, buf, buf_len, JS_READ_OBJ_BYTECODE);
         if (JS_IsException(obj)) {
             return new JSValue(obj);
@@ -644,10 +737,10 @@ extern "C"
         return p;
     }
 
+    // Takes no stack top (Ruling 2D-8, amended): a bridge channel's callback
+    // runs it inside JS for each string it is given. See EntryScope.
     DLLEXPORT const char *jsToCString(JSContext *ctx, JSValueConst *val)
     {
-        JSRuntime *rt = JS_GetRuntime(ctx);
-        JS_UpdateStackTop(rt);
         const char *ret = JS_ToCString(ctx, *val);
         return ret;
     }
@@ -737,8 +830,7 @@ extern "C"
     DLLEXPORT JSValue *jsCall(JSContext *ctx, JSValueConst *func_obj, JSValueConst *this_obj,
                               int32_t argc, JSValueConst *argv)
     {
-        JSRuntime *rt = JS_GetRuntime(ctx);
-        JS_UpdateStackTop(rt);
+        EntryScope entry(JS_GetRuntime(ctx));
         JSValue *ret = new JSValue(JS_Call(ctx, *func_obj, *this_obj, argc, argv));
         return ret;
     }
@@ -755,7 +847,7 @@ extern "C"
 
     DLLEXPORT int32_t jsExecutePendingJob(JSRuntime *rt)
     {
-        JS_UpdateStackTop(rt);
+        EntryScope entry(rt);
         JSContext *ctx;
         int ret = JS_ExecutePendingJob(rt, &ctx);
         return ret;

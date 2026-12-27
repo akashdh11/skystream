@@ -21,7 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import java.io.File
 
 /**
- * A game, made as Ayu's are (Phase 7c's tests). Play:
+ * A game, made as Aro's are (Phase 7c's tests). Play:
  * - writes its page, and a 1 MB file beside it, into the extension's own files;
  * - opens a full-screen dialog holding a page that loads them, file access on;
  * - turns the activity to landscape, and keeps the screen on;
@@ -65,7 +65,7 @@ object Game {
     suspend fun play(stuck: Boolean, dialogs: Dialogs = Dialogs.NONE) {
         val activity = CommonActivity.activity ?: return
         val prefs = activity.getSharedPreferences(TestPlugin.PREFS, Context.MODE_PRIVATE)
-        // Its page and a 1 MB file beside it, in the extension's own files, as Ayu's games unpack theirs.
+        // Its page and a 1 MB file beside it, in the extension's own files, as Aro's games unpack theirs.
         val folder = File(activity.filesDir, "cs3test-game").apply { mkdirs() }
         File(folder, "index.html").writeText(PAGE)
         File(folder, "data.bin").writeBytes(ByteArray(DATA_SIZE) { (it % 251).toByte() })
@@ -80,7 +80,7 @@ object Game {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = true
-                // Android: a file page's XHR of the file beside it, as Ayu's games ask for.
+                // Android: a file page's XHR of the file beside it, as Aro's games ask for.
                 @Suppress("DEPRECATION")
                 settings.setAllowFileAccessFromFileURLs(true)
                 addJavascriptInterface(Bridge(dialog, prefs), "TestGame")
@@ -89,7 +89,7 @@ object Game {
                     Dialogs.TAKEN -> webChromeClient = Chrome()
                     Dialogs.LEFT -> webChromeClient = WebChromeClient()
                 }
-                // As Ayu's launchers make it: a desktop's path goes in as it is (file://C:\… on Windows).
+                // As Aro's launchers make it: a desktop's path goes in as it is (file://C:\… on Windows).
                 loadUrl("file://" + File(folder, "index.html").absolutePath + "?game=test")
             }
             dialog.setContentView(
@@ -98,7 +98,7 @@ object Game {
             var firstBack = 0L
             dialog.setOnKeyListener { _, code, event ->
                 if (code != KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
-                // It takes Back's down and up, and acts on the up, as Ayu's Pokémon does.
+                // It takes Back's down and up, and acts on the up, as Aro's Pokémon does.
                 if (stuck || event.action != KeyEvent.ACTION_UP) return@setOnKeyListener true
                 val now = System.currentTimeMillis()
                 if (now - firstBack < 2_500) {

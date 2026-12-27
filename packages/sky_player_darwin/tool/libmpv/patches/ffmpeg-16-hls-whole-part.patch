@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: a whole part behind a byte range is read whole
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the HLS reader of FFmpeg n9.1.
+
+A connection that is kept for the next part keeps the options of the last
+request too. Behind a part that was a byte range the next one, a file of its
+own on the same server, was cut off where that range had ended.
+---
+ libavformat/hls.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 831d39b..96c9ef3 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1650,6 +1650,9 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
+         *end = range_end(pls, seg);
+         av_dict_set_int(&opts, "offset", seg->url_offset, 0);
+         av_dict_set_int(&opts, "end_offset", *end, 0);
++    } else {
++        /* A kept connection still has the end of the part before. */
++        av_dict_set_int(&opts, "end_offset", 0, 0);
+     }
+ 
+     av_log(pls->parent, AV_LOG_VERBOSE, "HLS request for url '%s', offset %"PRId64", playlist %d\n",

@@ -1,0 +1,7 @@
+# actionlint's own settings. These are GitHub-hosted runners newer than
+# actionlint 1.7.12's list of known labels.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
+    - xcode-27

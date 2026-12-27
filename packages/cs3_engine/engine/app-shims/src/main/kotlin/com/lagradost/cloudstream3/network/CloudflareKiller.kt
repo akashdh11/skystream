@@ -6,7 +6,6 @@ import dev.akash.cs3engine.host.WebClearanceStore
 import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.Response
-import java.net.URI
 
 /**
  * Plugins add this interceptor to requests that may hit a Cloudflare challenge. It does what the
@@ -27,7 +26,7 @@ class CloudflareKiller : Interceptor {
     val savedCookies: MutableMap<String, Map<String, String>> get() = WebClearanceStore.cookies
 
     /** Headers that pass [url]'s challenge (cookies and User-Agent), for plugins' own requests. */
-    fun getCookieHeaders(url: String): Headers = WebClearanceStore.headers(URI(url).host)
+    fun getCookieHeaders(url: String): Headers = WebClearanceStore.headers(url)
 
     override fun intercept(chain: Interceptor.Chain): Response = ClearanceInterceptor.interceptForKiller(chain)
 }

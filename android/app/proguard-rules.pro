@@ -16,18 +16,6 @@
 -dontwarn io.flutter.embedding.**
 
 # ─────────────────────────────────────────────────────────────────────────
-# libVLC — libvlcjni.so resolves these classes by name through JNI, and the
-# libvlc-all AAR ships no consumer ProGuard rules of its own. With minify and
-# shrink both enabled, R8 is free to rename or remove them and playback dies at
-# runtime in release builds only.
-#
-# Verified: `strings libvlcjni.so | grep org/videolan` lists 31 symbols
-# including MediaPlayer, Media, IMedia$Track and MediaPlayer$Equalizer.
--keep class org.videolan.** { *; }
--keepclassmembers class org.videolan.** { *; }
--dontwarn org.videolan.**
-
-# ─────────────────────────────────────────────────────────────────────────
 # WebView client subclasses: challenge_browser's, and CloudStream's own
 # resolver, which extensions drive in-process. The WebView calls their
 # overrides by name.
@@ -53,19 +41,9 @@
 -dontwarn androidx.work.**
 
 # ─────────────────────────────────────────────────────────────────────────
-# Hive — reflection on TypeAdapter subclasses (only matters if we register
-# custom adapters; SkyStream uses dynamic boxes, but kept defensively).
-# ─────────────────────────────────────────────────────────────────────────
--keep class * extends hive.HiveObject { *; }
--keepclassmembers class * extends hive.TypeAdapter {
-    public <init>(...);
-}
-
-# ─────────────────────────────────────────────────────────────────────────
-# pointycastle / encrypt — uses reflection on cipher class names.
+# Bouncy Castle — uses reflection on cipher class names.
 # ─────────────────────────────────────────────────────────────────────────
 -keep class org.bouncycastle.** { *; }
--keep class com.pointycastle.** { *; }
 -dontwarn org.bouncycastle.**
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -117,9 +95,6 @@
 # "Missing class androidx.window.extensions.WindowExtensions" and ~12 similar.
 # androidx.window reflects on them and degrades gracefully when absent, so
 # these are safe to leave unresolved.
-#
-# Verified pre-existing: a release build with vlc_player removed produces the
-# identical failure, so this is not caused by any recent dependency.
 # ─────────────────────────────────────────────────────────────────────────
 -dontwarn androidx.window.extensions.**
 -dontwarn androidx.window.sidecar.**

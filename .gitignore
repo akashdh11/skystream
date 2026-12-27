@@ -20,6 +20,7 @@
 .vscode/
 
 # Flutter/Dart/Pub
+/symbols/
 .dart_tool/
 .flutter-plugins
 .flutter-plugins-dependencies
@@ -60,6 +61,8 @@ key.properties
 **/ios/Podfile.lock
 **/ios/Pods/
 **/ios/Runner.xcworkspace/xcshareddata/
+# The versions of the Swift packages that the iPhone build takes.
+!/ios/Runner.xcworkspace/xcshareddata/
 **/ios/Runner.xcworkspace/xcuserdata/
 **/macos/Flutter/ephemeral/
 **/macos/Pods/
@@ -78,11 +81,21 @@ lib/generated_plugin_registrant.dart
 
 # Project Specific
 *.g.dart
+*.freezed.dart
+*.drift.dart
 # Except Pigeon's Dart bindings, committed with the platform ones it writes beside them
 !packages/challenge_browser/lib/src/messages.g.dart
+!packages/sky_player_platform_interface/lib/src/pigeon/messages.g.dart
 *.sky
 assets/plugins/
-# Torrent Server Binaries (re-downloadable via scripts/download_torrserver.sh)
+# TorrServer's built artifacts: CI builds them (.github/workflows/go-artifacts.yml), and a local tree gets them from
+# packages/flutter_torrent_server/build_libs.sh or scripts/fetch_go_artifacts.sh. The Android .pom stays tracked.
+packages/flutter_torrent_server/assets/torrserver/TorrServer-*
+packages/flutter_torrent_server/android/repo/com/local/torrentserver/1.0/*.aar
+packages/flutter_torrent_server/android/repo/com/local/torrentserver/1.0/*.jar
+packages/flutter_torrent_server/ios/TorrServer.xcframework/
+packages/flutter_torrent_server/go_src/*.aar
+packages/flutter_torrent_server/go_src/*.jar
 packages/flutter_torrent_server/go_src/.gradle/
 /coverage/
 plugins/
@@ -97,7 +110,7 @@ node_modules
 .widget_preview/
 
 # Secrets. TMDB credentials come from --dart-define or Settings at runtime
-# (lib/core/config/tmdb_config.dart), never from a tracked file.
+# (packages/sky_core/lib/src/config/tmdb_config.dart), never from a tracked file.
 .env
 .env.*
 !.env.example
@@ -110,3 +123,5 @@ docs/superpowers/*
 
 # The QoE suite's generated media (tool/qoe/mkmedia.sh).
 tool/qoe/media/
+# The images a golden test that differs writes beside its file (tool/goldens.sh).
+**/test/**/failures/

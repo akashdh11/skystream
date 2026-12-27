@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] vo: don't take a vsync from before a pause for the last one
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+With --video-sync=display-*, the time a frame is shown at is counted from the
+display time the window system has told last. After a pause, or after playback
+stood for lack of data, the first one told can still be that of the last frame
+before it. The video then seems to be off by the length of the pause, the next
+frames are repeated ten times over, and the audio goes on alone.
+
+On Wayland, after 5 s without data, the picture stood for 0.9 s with the sound
+already running, and then leapt by 0.7 s: in 4 of 10 tries.
+---
+ video/out/vo.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/video/out/vo.c b/video/out/vo.c
+index c90a55c..1221b84 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -154,6 +154,7 @@
+     double estimated_vsync_interval;
+     double estimated_vsync_jitter;
+     bool expecting_vsync;
++    int64_t sync_start;             // when the first of these frames was drawn
+     int64_t num_successive_vsyncs;
+ 
+     int64_t flip_queue_offset; // queue flip events at most this much in advance
+@@ -987,7 +988,7 @@
+ 
+     bool use_vsync = in->current_frame->display_synced && !in->paused;
+     if (use_vsync && !in->expecting_vsync) // first DS frame in a row
+-        in->prev_vsync = now;
++        in->prev_vsync = in->sync_start = now;
+     in->expecting_vsync = use_vsync;
+ 
+     if (in->dropped_frame) {
+@@ -1028,7 +1029,11 @@
+             vo->driver->get_vsync(vo, &vsync);
+ 
+         // Make up some crap if presentation feedback is missing.
+-        if (vsync.last_queue_display_time <= 0)
++        /* Changed for SkyStream, 2026-12-23: or if it is still about a frame
++         * from before a pause. All of the pause would count as the video being
++         * behind the audio, or ahead of it. */
++        if (vsync.last_queue_display_time <= 0 ||
++            vsync.last_queue_display_time < in->sync_start)
+             vsync.last_queue_display_time = mp_time_ns();
+ 
+         stats_time_end(in->stats, "video-flip");

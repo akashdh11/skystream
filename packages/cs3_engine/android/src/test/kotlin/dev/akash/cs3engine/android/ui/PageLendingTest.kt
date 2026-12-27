@@ -1,10 +1,16 @@
 package dev.akash.cs3engine.android.ui
 
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.webkit.ValueCallback
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -18,12 +24,76 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.fakes.RoboWebSettings
+import org.robolectric.shadows.ShadowInputMethodManager
 import java.io.File
 import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+
+/** Hears when the keyboard is asked whom it serves: Android settles it before it answers. */
+@Implements(InputMethodManager::class)
+class AskedKeyboard : ShadowInputMethodManager() {
+    @Implementation
+    override fun isActive(): Boolean {
+        asked++
+        return super.isActive()
+    }
+
+    companion object {
+        var asked = 0
+    }
+}
+
+/**
+ * A page as a remote meets it. Robolectric's own WebView never takes focus and takes no size. This one does, and tells
+ * where its focus went: Android's goes to the page's first control on every request, unless it was told not to.
+ */
+private class RemotePage(context: Context) : WebView(context) {
+    val went = mutableListOf<String>()
+
+    /** Whether something in the page has the focus. */
+    var holds = false
+    private var focused = false
+
+    init {
+        // Android's default, which Robolectric doesn't have.
+        settings.setNeedInitialFocus(true)
+    }
+
+    /** Gives it a size. A WebView's own `layout` goes to its provider, which does nothing here. */
+    fun sized() {
+        right = left + 400
+        bottom = top + 300
+    }
+
+    fun needsInitialFocus() = (settings as RoboWebSettings).needInitialFocus
+
+    override fun isInTouchMode() = false
+
+    override fun hasFocus() = focused
+
+    override fun requestFocus(direction: Int, previouslyFocusedRect: Rect?): Boolean {
+        focused = true
+        went += if (needsInitialFocus()) "first" else "as it was"
+        return true
+    }
+
+    override fun clearFocus() {
+        focused = false
+    }
+
+    override fun evaluateJavascript(script: String, resultCallback: ValueCallback<String>?) {
+        if (resultCallback == null) went += "last" else resultCallback.onReceiveValue("$holds")
+    }
+}
 
 /** The extension's own WebView, lent to the sheet's platform view and given back (the spec's §9, Android). */
 @RunWith(RobolectricTestRunner::class)
@@ -61,13 +131,71 @@ class PageLendingTest {
         listOf(node) + (node["children"] as List<Map<String, Any?>>? ?: emptyList()).flatMap(::nodes)
 
     @Suppress("UNCHECKED_CAST")
-    private fun pageNode(): Int = nodes(published.last().single()["root"] as Map<String, Any?>).single { it["kind"] == "page" }["id"] as Int
+    private fun pageNodes(): List<Int> =
+        nodes(published.last().single()["root"] as Map<String, Any?>).filter { it["kind"] == "page" }.map { it["id"] as Int }
+
+    private fun pageNode(): Int = pageNodes().single()
 
     private fun opened(): Int = runBlocking {
         host.open(session, plugin) {}
         host.adding(column, WindowManager.LayoutParams())
         idle(100)
         pageNode()
+    }
+
+    @Test
+    fun `a page keeps the size of the sheet's place for it, whoever lays it out`() {
+        val container = ExtensionPageContainer(activity) {}
+        val page = View(activity)
+        container.addView(page, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        val exactly = { size: Int -> View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY) }
+        container.measure(exactly(200), exactly(150))
+        container.layout(10, 10, 210, 160)
+        page.layout(0, 0, 320, 5_965)
+        assertEquals(200 to 150, page.width to page.height)
+        container.removeView(page)
+        page.layout(0, 0, 320, 5_965)
+        assertEquals(5_965, page.height, "back in its own window")
+    }
+
+    @Test
+    fun `a screen reader gets into a lent page`() {
+        val node = opened()
+        val container = ExtensionPageContainer(activity) {}
+        activity.addContentView(container, ViewGroup.LayoutParams(600, 900))
+        assertTrue(host.lendPage(1, node, container))
+        // Flutter hides the view until it has drawn it, and marks it "auto" each time a reader asks for its place.
+        container.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        assertFalse(container.isImportantForAccessibility)
+        container.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        assertTrue(container.isImportantForAccessibility, "Android leaves out what isn't, with all that is in it")
+    }
+
+    @Test
+    fun `the app's color lies over a page that has painted nothing, for three seconds at most`() {
+        val node = opened()
+        val container = ExtensionPageContainer(activity, ground = Color.BLACK) {}
+        activity.addContentView(container, ViewGroup.LayoutParams(600, 900))
+        assertTrue(host.lendPage(1, node, container))
+        assertEquals(Color.BLACK, (container.foreground as ColorDrawable).color)
+        idle(2900)
+        assertNotNull(container.foreground)
+        idle(200)
+        assertNull(container.foreground)
+        val plain = ExtensionPageContainer(activity) {}
+        assertTrue(host.lendPage(1, node, plain))
+        assertNull(plain.foreground)
+    }
+
+    @Test
+    @Config(shadows = [AskedKeyboard::class])
+    fun `the keyboard is off the page as soon as Flutter takes the focus, before the page can leave`() {
+        val container = ExtensionPageContainer(activity) {}
+        activity.addContentView(container, ViewGroup.LayoutParams(600, 900))
+        assertTrue(host.lendPage(1, opened(), container))
+        AskedKeyboard.asked = 0
+        container.clearFocus()
+        assertEquals(1, AskedKeyboard.asked)
     }
 
     @Test
@@ -140,11 +268,93 @@ class PageLendingTest {
         val node = opened()
         val container = FrameLayout(activity)
         host.lendPage(1, node, container)
-        // StreamPlay's sign-in swaps its dialog's content in place.
+        // StreamReed's sign-in swaps its dialog's content in place.
         column.removeAllViews()
         host.returnPage(container)
         assertEquals(null, page.parent)
         assertEquals(0, column.childCount)
+    }
+
+    @Test
+    fun `a page its extension takes away while it's lent leaves the tree, and comes back under its number`() {
+        val node = opened()
+        val container = FrameLayout(activity)
+        assertTrue(host.lendPage(1, node, container))
+        page.visibility = View.INVISIBLE
+        idle(600)
+        assertEquals(listOf(node), pageNodes(), "out of sight while it loads: its view stays, and keeps its focus")
+        page.visibility = View.GONE
+        idle(600)
+        assertEquals(emptyList(), pageNodes(), "taken away: no empty box in the sheet")
+        // The sheet lets its view go, as its node went.
+        host.returnPage(container)
+        assertSame(column, page.parent)
+        assertEquals(View.GONE, page.visibility, "as its extension left it")
+        page.visibility = View.VISIBLE
+        idle(600)
+        assertEquals(node, pageNode())
+    }
+
+    @Test
+    fun `a page's view that went hears no more of its window's layouts, and hears them again once it's back`() {
+        var asked = 0
+        val lentPage = object : WebView(activity) {
+            override fun hasFocus(): Boolean {
+                asked++
+                return super.hasFocus()
+            }
+        }
+        val container = ExtensionPageContainer(activity) {}
+        container.addView(lentPage)
+        val content = FrameLayout(activity)
+        activity.setContentView(content)
+        fun heard(): Boolean {
+            container.wantsFocus = true
+            idle(50)
+            val before = asked
+            activity.window.decorView.viewTreeObserver.dispatchOnGlobalLayout()
+            return asked > before
+        }
+        content.addView(container)
+        assertTrue(heard(), "shown: a layout gives the page its focus back")
+        content.removeView(container)
+        assertFalse(heard(), "gone: the window keeps nothing of it")
+        content.addView(container)
+        assertTrue(heard(), "shown again")
+    }
+
+    @Test
+    fun `a page that was out of sight has the remote again as it comes back, unless the app took it meanwhile`() {
+        val container = ExtensionPageContainer(activity) {}
+        // A plain view for the page: Robolectric's WebView never takes focus. The TV run covers the page's own.
+        val page = View(activity).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        container.addView(page, 400, 300)
+        // The app's own view, which Android's focus falls to as the page goes.
+        val app = View(activity).apply { isFocusable = true }
+        activity.setContentView(LinearLayout(activity).apply { addView(app, 10, 10); addView(container) })
+        idle(50)
+        container.wantsFocus = true
+        assertTrue(page.requestFocus(), "the remote is in the page")
+        page.visibility = View.INVISIBLE
+        assertFalse(page.hasFocus(), "Android takes the focus of a view that goes out of sight")
+        page.visibility = View.VISIBLE
+        idle(50)
+        assertTrue(page.hasFocus(), "back, with the remote in it")
+        // An arrow that led nowhere: the app was told, and the focus is still in the page.
+        container.focusLeft(ExtensionPageContainer.RIGHT)
+        idle(10)
+        page.visibility = View.INVISIBLE
+        page.visibility = View.VISIBLE
+        idle(50)
+        assertTrue(page.hasFocus(), "an arrow that led nowhere took nothing from it")
+        page.visibility = View.INVISIBLE
+        container.blurPage()
+        page.visibility = View.VISIBLE
+        idle(50)
+        assertFalse(page.hasFocus(), "the person went on to another control")
     }
 
     @Test
@@ -178,6 +388,53 @@ class PageLendingTest {
         container.focusLeft(ExtensionPageContainer.DOWN)
         idle(10)
         assertEquals(listOf(node to "down"), exits)
+    }
+
+    @Test
+    fun `the remote is where it was as it comes back into a page, and at the first control or the last by an arrow`() = runBlocking {
+        val remote = RemotePage(activity)
+        column.removeView(page)
+        column.addView(remote, 1, params)
+        val node = opened()
+        suspend fun asked(value: Any?): List<String> {
+            // A window over the page's own took it out of the sheet: it is lent to a new view as that one closes.
+            val container = ExtensionPageContainer(activity) {}
+            activity.setContentView(container)
+            assertTrue(host.lendPage(1, node, container))
+            remote.sized()
+            remote.went.clear()
+            host.act(session, node, "focus", value)
+            assertTrue(remote.hasFocus())
+            assertTrue(remote.needsInitialFocus(), "Android's own default again")
+            remote.clearFocus()
+            host.returnPage(container)
+            return remote.went.toList()
+        }
+        assertEquals(listOf("first"), asked(true))
+        assertEquals(listOf("first", "last"), asked(false))
+        remote.holds = true
+        assertEquals(listOf("as it was"), asked(null))
+        remote.holds = false
+        assertEquals(listOf("as it was", "first"), asked(null), "nothing in it had the focus, or it's another page by now")
+    }
+
+    @Test
+    fun `a page that was out of sight has the remote where it was`() {
+        val container = ExtensionPageContainer(activity) {}
+        val remote = RemotePage(activity).apply { holds = true }
+        container.addView(remote)
+        // The app's own view, which has the focus meanwhile: with none Android itself gives it to the page.
+        val app = View(activity).apply { isFocusable = true }
+        activity.setContentView(LinearLayout(activity).apply { addView(app, 10, 10); addView(container) })
+        idle(50)
+        app.requestFocus()
+        remote.sized()
+        container.wantsFocus = true
+        remote.clearFocus()
+        remote.went.clear()
+        container.focusableViewAvailable(remote)
+        idle(50)
+        assertEquals(listOf("as it was"), remote.went)
     }
 
     @Test

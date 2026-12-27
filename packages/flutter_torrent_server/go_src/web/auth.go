@@ -36,7 +36,7 @@ import (
 //     user already added.
 //
 // /stream and /play stay outside tokenGuard on purpose: they are handed to an
-// external media engine (libVLC, mpv, Infuse) as a bare URL, and they are
+// external media engine (VLC, mpv, Infuse) as a bare URL, and they are
 // already capability-protected — the caller must present the 160-bit infohash
 // of a torrent the user added, which cannot be enumerated without a token.
 // That capability argument only holds while those routes cannot *create* the
@@ -50,7 +50,7 @@ const (
 	TokenQuery = "token"
 	// FetchSiteHeader is the Fetch Metadata header a browser attaches to every
 	// request it makes, including the no-cors subresource GETs that carry no
-	// Origin. Non-browser callers (libVLC, mpv, Infuse, the app's own HTTP
+	// Origin. Non-browser callers (VLC, mpv, Infuse, the app's own HTTP
 	// client) never send it, so its mere presence with a foreign value is
 	// proof the request came from a page.
 	FetchSiteHeader = "Sec-Fetch-Site"
@@ -160,7 +160,7 @@ func presentedToken(c *gin.Context) string {
 // hasValidToken fails closed: if no token was configured at launch, no
 // presented token can match.
 func hasValidToken(c *gin.Context) bool {
-	want := settings.AuthToken
+	want := settings.Token()
 	got := presentedToken(c)
 	if want == "" {
 		return false

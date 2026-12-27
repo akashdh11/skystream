@@ -17,7 +17,7 @@ import android.widget.TextView
 import com.lagradost.cloudstream3.plugins.PluginManager
 
 /**
- * A sign-in page against the test site, as FebBox's, Cinemacity's and Kartoons' logins work (the spec's §9 tests): its
+ * A sign-in page against the test site, as FernBox's, Cinemagrove's and Kartlets' logins work (the spec's §9 tests): its
  * cookie is read once the page finishes, the Authorization header its script sends is caught in
  * shouldInterceptRequest, its script calls the extension's JavaScript interface, the extension reads the page's title
  * with evaluateJavascript, and the redirect it ends on is taken over in shouldOverrideUrlLoading. The page's user agent

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: take SAMPLE-AES that begins later in a playlist
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For the HLS reader of FFmpeg n9.1.
+
+What decrypts such parts was only made ready if the first one had a key. A
+playlist that begins in the clear, as with a trailer or an advertisement before
+the film, ended the process at its first encrypted part.
+---
+ libavformat/hls.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index c65a262..3a34e09 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -3453,6 +3453,12 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+                 seg = current_segment(pls);
+                 if (seg && seg->key_type == KEY_SAMPLE_AES && !strstr(pls->ctx->iformat->name, "mov")) {
+                     enum AVCodecID codec_id = pls->ctx->streams[pls->pkt->stream_index]->codecpar->codec_id;
++                    /* Changed for SkyStream, 2026-12-28: the first parts of the
++                     * playlist may have had no key. */
++                    if (!c->crypto_ctx.aes_ctx && !(c->crypto_ctx.aes_ctx = av_aes_alloc())) {
++                        av_packet_unref(pls->pkt);
++                        return AVERROR(ENOMEM);
++                    }
+                     memcpy(c->crypto_ctx.iv, seg->iv, sizeof(seg->iv));
+                     memcpy(c->crypto_ctx.key, pls->key, sizeof(pls->key));
+                     ff_hls_senc_decrypt_frame(codec_id, &c->crypto_ctx, pls->pkt);

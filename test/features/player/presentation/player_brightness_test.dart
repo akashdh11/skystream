@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/player_brightness.dart';
+import 'package:skystream/features/player/data/player_brightness.dart';
 
-/// The player's screen brightness, through the player's own plugin.
+/// The player's screen brightness, through the app's own plugin.
 ///
 /// screen_brightness animated every change for a second on iOS, so a swipe's
 /// brightness trailed the finger and only arrived once it stopped (an iPad,
@@ -15,7 +15,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  const methods = MethodChannel('vlc_player');
+  const methods = MethodChannel('device_levels');
 
   late List<MethodCall> calls;
   late Future<Object?> Function(MethodCall call) answer;

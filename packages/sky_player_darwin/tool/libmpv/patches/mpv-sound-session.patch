@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ao: leave the audio session of an iOS app on
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the files it changes.
+
+Both outputs switched the app's one AVAudioSession off whenever mpv let go of
+its sound: at the end of a file, at a change of the track, at a failed start.
+That stopped every other sound of the app, and told the other apps to go on
+with theirs between two episodes. The app switches its session on before mpv
+plays, and off when nothing of it plays any more.
+---
+ audio/out/ao_audiounit.m    |  5 -----
+ audio/out/ao_avfoundation.m | 14 --------------
+ 2 files changed, 19 deletions(-)
+
+diff --git a/audio/out/ao_audiounit.m b/audio/out/ao_audiounit.m
+--- a/audio/out/ao_audiounit.m
++++ b/audio/out/ao_audiounit.m
+@@ -248,11 +248,6 @@ static void uninit(struct ao *ao)
+     AudioOutputUnitStop(p->audio_unit);
+     AudioUnitUninitialize(p->audio_unit);
+     AudioComponentInstanceDispose(p->audio_unit);
+-
+-    [AVAudioSession.sharedInstance
+-        setActive:NO
+-        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+-        error:nil];
+ }
+ 
+ static int init(struct ao *ao)
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -1493,13 +1493,6 @@ static int init(struct ao *ao)
+     if (p->queue) dispatch_release(p->queue);
+     if (p->format_description) CFRelease(p->format_description);
+ 
+-#if TARGET_OS_IPHONE
+-    [AVAudioSession.sharedInstance setActive:NO
+-        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+-        error:nil
+-    ];
+-#endif
+-
+     return CONTROL_ERROR;
+ }
+ 
+@@ -1542,13 +1535,6 @@ static void uninit(struct ao *ao)
+         dispatch_release(p->queue);
+         CFRelease(p->format_description);
+     }
+-
+-#if TARGET_OS_IPHONE
+-    [AVAudioSession.sharedInstance setActive:NO
+-        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+-        error:nil
+-    ];
+-#endif
+ }
+ 
+ #define OPT_BASE_STRUCT struct priv

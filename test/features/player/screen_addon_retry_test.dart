@@ -4,26 +4,30 @@
 /// again instead of the same links being tried again.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/addons/data/addon_repository.dart';
-import 'package:skystream/core/addons/data/addon_stream_service.dart';
-import 'package:skystream/core/addons/models/addon_meta.dart';
-import 'package:skystream/core/addons/models/addon_stream_source.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_data/sky_data.dart' show ExtensionIds;
+import 'package:skystream/features/player/data/registry/addon_meta.dart';
+import 'package:skystream/features/player/data/registry/addon_repository.dart';
+import 'package:skystream/features/player/data/registry/addon_stream_service.dart';
+import 'package:skystream/features/player/data/registry/addon_stream_source.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
-import '../addons/stremio_page_fakes.dart'
-    show BridgeRepo, FakeStreamService, kBridgeUrl;
+import 'stremio_fakes.dart' show BridgeRepo, FakeStreamService, kBridgeUrl;
+import 'support/engine_driver.dart';
 import 'vlc_screen_harness.dart';
 
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
-  const fresh = AddonStreamSource(
-    addonId: 'com.bridge',
+  final fresh = AddonStreamSource(
+    addon: ExtensionIds.stremio(kBridgeUrl),
     addonName: 'Bridge',
+    manifestId: 'com.bridge',
     url: 'https://cdn.test/fresh.m3u8',
     name: 'Auto',
   );
@@ -42,7 +46,7 @@ void main() {
     'Retry asks the add-on again rather than the links that failed',
     variant: texturePlatform,
     (tester) async {
-      final service = FakeStreamService(const [fresh]);
+      final service = FakeStreamService([fresh]);
       await pumpPlayer(
         tester,
         item: film,
@@ -61,10 +65,10 @@ void main() {
       // is, so the screen runs out and offers Retry.
       await sendEvent(tester, snapshot(state: 'ended'));
       await settle(tester);
-      expect(find.text(l10n.retry), findsOneWidget);
+      expect(find.text(l10n.playerStartupTryAgain), findsOneWidget);
       expect(service.asked, isEmpty);
 
-      await tester.tap(find.text(l10n.retry));
+      await tester.tap(find.text(l10n.playerStartupTryAgain));
       await settle(tester);
 
       expect(service.asked, hasLength(1));

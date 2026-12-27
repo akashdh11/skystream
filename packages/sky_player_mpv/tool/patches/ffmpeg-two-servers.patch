@@ -1,0 +1,674 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat: open a film whose second server is gone
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For FFmpeg n9.1, on top of
+ffmpeg-hls-side-by-side.patch and ffmpeg-dash-time-offset.patch, and for
+patches/mpv-two-servers.patch.
+
+A film can have its qualities on two servers, so that one can go. But one file is
+opened for each quality before anything plays, and the first that failed ended the
+open. A server that was silent held it up until the player gave up.
+
+- The playlists that have answered are read first. Once there is one of a kind, the
+  others have eight seconds more. Those that a server refuses while others of theirs
+  took long are asked for again.
+- The first segment of a quality can be refused, or be none. Then the next one is
+  tried, or the same again after an error of the server. With the third the film is
+  opened without this quality, if one as good is there: another picture, or a sound
+  in the same language. That also holds for a film on one server.
+- What fails in another way, or says nothing for eight seconds, takes the other
+  qualities of the same server along, since each would cost the same time.
+- The last one that is left is never given up. It fails as before.
+- "variant_server" in a track's metadata is a number for its server, so that the
+  player can go to another one in the middle of the film. It is only told if there
+  are two.
+
+It needs the options "answered" (of an AVIOContext, whether its first read returns
+at once) and "most_wait" (the longest that an answer may take, in microseconds).
+Without them it waits as before.
+
+Its test: test/engine/real_two_servers_test.dart, on a real mpv.
+---
+ libavformat/avio_internal.h |   5 +
+ libavformat/aviobuf.c       |   8 ++
+ libavformat/dashdec.c       | 115 +++++++++++++++++--
+ libavformat/hls.c           | 223 +++++++++++++++++++++++++++++++++---
+ libavformat/url.c           |  23 ++++
+ libavformat/url.h           |  11 ++
+ 6 files changed, 363 insertions(+), 22 deletions(-)
+
+diff --git a/libavformat/avio_internal.h b/libavformat/avio_internal.h
+index c7f3407..7f3890b 100644
+--- a/libavformat/avio_internal.h
++++ b/libavformat/avio_internal.h
+@@ -194,6 +194,11 @@ int ffio_ensure_seekback(AVIOContext *s, int64_t buf_size);
+ 
+ int ffio_limit(AVIOContext *s, int size);
+ 
++/**
++ * Whether the server has answered, or whoever opened "s" doesn't tell ("answered").
++ */
++int ffio_has_answered(AVIOContext *s);
++
+ void ffio_init_checksum(AVIOContext *s,
+                         unsigned long (*update_checksum)(unsigned long c, const uint8_t *p, unsigned int len),
+                         unsigned long checksum);
+diff --git a/libavformat/aviobuf.c b/libavformat/aviobuf.c
+index 4343138..3f95f10 100644
+--- a/libavformat/aviobuf.c
++++ b/libavformat/aviobuf.c
+@@ -26,11 +26,13 @@
+ #include "libavutil/log.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/opt.h"
++#include "libavutil/time.h"
+ #include "libavutil/avassert.h"
+ #include "libavcodec/defs.h"
+ #include "avio.h"
+ #include "avio_internal.h"
+ #include "internal.h"
++#include "url.h"
+ #include <stdarg.h>
+ 
+ #define IO_BUFFER_SIZE 32768
+@@ -1450,3 +1452,9 @@ int ffio_close_null_buf(AVIOContext *s)
+ 
+     return size;
+ }
++
++int ffio_has_answered(AVIOContext *s)
++{
++    int64_t it;
++    return !s || av_opt_get_int(s, "answered", AV_OPT_SEARCH_CHILDREN, &it) < 0 || it;
++}
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index cd398fd..fcf7d1b 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -115,6 +115,8 @@ struct representation {
+     int64_t cur_seg_size;
+     struct fragment *cur_seg;
+     int n_open_failures;            /* consecutive open_input failures since last good read */
++    int64_t most_silence;           /* while it is opened: how long its server may be silent, 0 for no limit */
++    int most_failed;                /* and how many of its segments may be refused, 0 for no limit */
+     int64_t lacking_seq_no;         /* the segment that the first of them was about */
+     int64_t lacking_max;            /* the last that was there by the clock when a later one was asked for */
+ 
+@@ -2102,6 +2104,8 @@ static int open_input(DASHContext *c, struct representation *pls, struct fragmen
+      * do then. Whoever opens it must not ask for it again by himself. */
+     if (is_by_clock(c, pls) && seg != pls->init_section)
+         av_dict_set(&opts, "may_be_early", "1", 0);
++    if (pls->most_silence)
++        av_dict_set_int(&opts, "most_wait", pls->most_silence, 0);
+ 
+     ff_make_absolute_url(url, c->max_url_size, c->base_url, seg->url);
+     av_log(pls->parent, AV_LOG_VERBOSE, "DASH request for url '%s', offset %"PRId64"\n",
+@@ -2257,6 +2261,10 @@ restart:
+                 ret = AVERROR_EXIT;
+                 goto end;
+             }
++            if (v->most_silence && ret == AVERROR(ETIMEDOUT))
++                goto end;
++            if (v->most_failed && (v->most_silence || ff_is_refusal(ret)) && !--v->most_failed)
++                goto end;
+             if (is_by_clock(c, v) && v->type != AVMEDIA_TYPE_SUBTITLE) {
+                 if ((ret = find_segment(v)) >= 0)
+                     goto restart;
+@@ -2632,6 +2640,89 @@ static void move_metadata(AVStream *st, const char *key, char **value)
+     }
+ }
+ 
++/* Whether two representations are on the same server. */
++static int is_beside(DASHContext *c, struct representation *a, struct representation *b)
++{
++    char url[2][MAX_URL_SIZE];
++
++    for (int i = 0; i < 2; i++) {
++        struct representation *rep = i ? b : a;
++        ff_make_absolute_url(url[i], sizeof(url[i]), c->base_url,
++                             rep->init_section ? rep->init_section->url :
++                             rep->n_fragments  ? rep->fragments[0]->url :
++                             rep->url_template ? rep->url_template : "");
++    }
++    return ff_url_same_server(url[0], url[1]);
++}
++
++/* A number for the server that a representation is on, so that the caller can take a
++ * quality from another one when it is gone. Nothing is told if all are on one. */
++static void tell_server(DASHContext *c, struct representation **reps, int n_reps, int it)
++{
++    int first = -1, is_only = 1;
++
++    for (int i = 0; i < n_reps; i++) {
++        if (!is_beside(c, reps[it], reps[i]))
++            is_only = 0;
++        else if (first < 0)
++            first = i;
++    }
++    if (!is_only)
++        av_dict_set_int(&reps[it]->assoc_stream[0]->metadata, "variant_server", first, 0);
++}
++
++/* Whether one can take the other's place. Another language can't. */
++static int is_as_good(const struct representation *a, const struct representation *b)
++{
++    return a->type != AVMEDIA_TYPE_AUDIO || !a->lang || !b->lang || !av_strcasecmp(a->lang, b->lang);
++}
++
++/* Opens a quality of picture or sound, and returns how many were opened: 0 if it can't
++ * be had, and a film plays without it because one as good is open or still to come.
++ * One that was refused says nothing about the others. With anything else those on the
++ * same server go along: each would cost the same time. */
++static int open_or_drop(AVFormatContext *s, struct representation **reps, int *n_reps, int it)
++{
++    DASHContext *c = s->priv_data;
++    struct representation *rep = reps[it];
++    int only_this, n = it, is_left = 0, ret;
++
++    for (int i = 0; i < *n_reps && !c->is_live; i++) {
++        if (i == it || !is_as_good(reps[i], rep))
++            continue;
++        rep->most_failed = 3;
++        if (!is_beside(c, reps[i], rep))
++            rep->most_silence = 8 * AV_TIME_BASE;
++    }
++    ret = open_demux_for_component(s, rep);
++    rep->most_silence = 0;
++    rep->most_failed = 0;
++    if (!ret)
++        return 1;
++    if (ret == AVERROR(ENOMEM) || c->is_live || rep->stream_index != s->nb_streams ||
++        ff_check_interrupt(c->interrupt_callback))
++        return ret;
++
++    only_this = ret == AVERROR_INVALIDDATA ||
++                (ff_is_refusal(ret) && ret != AVERROR_HTTP_SERVER_ERROR);
++    for (int i = 0; i < *n_reps; i++)
++        is_left |= i != it && is_as_good(reps[i], rep) &&
++                   (i < it || only_this || !is_beside(c, reps[i], rep));
++    if (!is_left)
++        return ret;
++    av_log(s, AV_LOG_WARNING, "Playing without representation %s: %s\n",
++           rep->id ? rep->id : "", av_err2str(ret));
++    for (int i = it + 1; i < *n_reps; i++) {
++        if (only_this || !is_as_good(reps[i], rep) || !is_beside(c, reps[i], rep))
++            reps[n++] = reps[i];
++        else
++            free_representation(reps[i]);
++    }
++    *n_reps = n;
++    free_representation(rep);
++    return 0;
++}
++
+ static int dash_read_header(AVFormatContext *s)
+ {
+     DASHContext *c = s->priv_data;
+@@ -2665,16 +2756,19 @@ static int dash_read_header(AVFormatContext *s)
+     /* Open the demuxer for video and audio components if available */
+     for (i = 0; i < c->n_videos; i++) {
+         rep = c->videos[i];
+-        if (i > 0 && c->is_init_section_common_video) {
++        if (i > 0 && c->is_init_section_common_video && c->videos[0]->init_sec_buf) {
+             ret = copy_init_section(rep, c->videos[0]);
+             if (ret < 0)
+                 return ret;
+         }
+         rep->stream_index = stream_index;
+-        ret = open_demux_for_component(s, rep);
+-
+-        if (ret)
++        ret = open_or_drop(s, c->videos, &c->n_videos, i);
++        if (ret < 0)
+             return ret;
++        if (!ret) {
++            i--;
++            continue;
++        }
+         if (rep->ctx->nb_streams == 0)
+             return AVERROR_PATCHWELCOME;
+         stream_index += rep->ctx->nb_streams;
+@@ -2685,16 +2779,19 @@ static int dash_read_header(AVFormatContext *s)
+ 
+     for (i = 0; i < c->n_audios; i++) {
+         rep = c->audios[i];
+-        if (i > 0 && c->is_init_section_common_audio) {
++        if (i > 0 && c->is_init_section_common_audio && c->audios[0]->init_sec_buf) {
+             ret = copy_init_section(rep, c->audios[0]);
+             if (ret < 0)
+                 return ret;
+         }
+         rep->stream_index = stream_index;
+-        ret = open_demux_for_component(s, rep);
+-
+-        if (ret)
++        ret = open_or_drop(s, c->audios, &c->n_audios, i);
++        if (ret < 0)
+             return ret;
++        if (!ret) {
++            i--;
++            continue;
++        }
+         if (rep->ctx->nb_streams == 0)
+             return AVERROR_PATCHWELCOME;
+         stream_index += rep->ctx->nb_streams;
+@@ -2747,6 +2844,7 @@ static int dash_read_header(AVFormatContext *s)
+         }
+         if (rep->bandwidth > 0)
+             av_dict_set_int(&rep->assoc_stream[0]->metadata, "variant_bitrate", rep->bandwidth, 0);
++        tell_server(c, c->videos, c->n_videos, i);
+         move_metadata(rep->assoc_stream[0], "id", &rep->id);
+     }
+     for (i = 0; i < c->n_audios; i++) {
+@@ -2761,6 +2859,7 @@ static int dash_read_header(AVFormatContext *s)
+         }
+         if (rep->bandwidth > 0)
+             av_dict_set_int(&rep->assoc_stream[0]->metadata, "variant_bitrate", rep->bandwidth, 0);
++        tell_server(c, c->audios, c->n_audios, i);
+         move_metadata(rep->assoc_stream[0], "id", &rep->id);
+         move_metadata(rep->assoc_stream[0], "language", &rep->lang);
+     }
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index b1a6c5f..c65a262 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -134,6 +134,11 @@ struct playlist {
+     struct segment **segments;
+     int needed;
+     int broken;
++    /* While the first segments are opened: whether this one's is, how many may
++     * fail and how long its server may be silent, both 0 for no limit. */
++    int is_open;
++    int most_failed;
++    int64_t most_silence;
+     int ask_again; /* Changed for SkyStream, 2026-12-26: see parse_playlists() */
+     int64_t cur_seq_no;
+     int64_t last_seq_no;
+@@ -1420,30 +1425,84 @@ static void tell_list(HLSContext *c, struct playlist *pls, int64_t left,
+  * Some servers refuse so many at once. So whoever fails is asked for once more in
+  * the end, alone, as all were before. But nobody waits twice for a server that
+  * doesn't answer: where one took long to fail, those asked for together with it
+- * have waited as long, though it doesn't show, and the first that takes long in
+- * the end is the last. Nor do all together take longer than MOST_AGAIN, and the
+- * subtitles come last: a film may name dozens that are gone. */
++ * have waited as long, though it doesn't show, unless the server has refused them.
++ * And the first that takes long in the end is the last. Nor do all together take
++ * longer than MOST_AGAIN, and the subtitles come last: a film may name dozens that
++ * are gone.
++ * Those that have answered are read first, if whoever opens them says so
++ * ("answered"). The qualities of a film may be on two servers, and one that is
++ * silent must not take the other's along: once a playlist of its kind is there,
++ * one has only MOST_BEHIND more. */
+ #define SIDE_BY_SIDE 6
++#define MOST_BEHIND (8 * AV_TIME_BASE)
++#define MOST_FAILED 3
+ #define LONG_TO_FAIL (3 * AV_TIME_BASE)
+ #define MOST_AGAIN (10 * AV_TIME_BASE)
++/* What a playlist is for: a film needs one of each. */
++static enum AVMediaType kind_of(const struct playlist *pls)
++{
++    return pls->is_subtitle ? AVMEDIA_TYPE_SUBTITLE
++         : pls->n_renditions ? pls->renditions[0]->type : AVMEDIA_TYPE_VIDEO;
++}
++
++/* Which of the "count" playlists from "first" on is to be read next: one that has
++ * answered, or one that is not to be waited for any longer. "there" says since when
++ * there is one of each kind. */
++static int next_to_read(HLSContext *c, AVIOContext **in, const int *is_read,
++                        int first, int count, int64_t asked,
++                        const int64_t *there, int *is_late)
++{
++    *is_late = 0;
++    while (1) {
++        int next = -1;
++        int64_t now = av_gettime_relative();
++
++        for (int n = 0; n < count; n++) {
++            enum AVMediaType kind = kind_of(c->playlists[first + n]);
++            int64_t since = there[kind];
++
++            if (is_read[n])
++                continue;
++            if (ffio_has_answered(in[n]))
++                return n;
++            if (kind == AVMEDIA_TYPE_SUBTITLE)
++                since = there[AVMEDIA_TYPE_VIDEO];
++            if (since && now - FFMAX(since, asked) > MOST_BEHIND) {
++                *is_late = 1;
++                return n;
++            }
++            if (next < 0)
++                next = n;
++        }
++        if (ff_check_interrupt(c->interrupt_callback))
++            return next;
++        av_usleep(10000);
++    }
++}
++
+ static void parse_playlists(HLSContext *c)
+ {
+     AVIOContext *in[SIDE_BY_SIDE];
+-    int opened[SIDE_BY_SIDE];
++    int opened[SIDE_BY_SIDE], is_read[SIDE_BY_SIDE];
+     int first = 0, count = 0; /* those that are on their way */
+     int no_answer = 0;        /* one of them took long to fail */
+-    int64_t asked, again;
++    int64_t asked, again, together = 0;
++    int64_t waited = 0;       /* for those on their way, reading not counted */
++    int64_t there[AVMEDIA_TYPE_NB] = { 0 };
+ 
+     /* None that is read here adds to them, since a Master Playlist is refused in
+      * their place. If one did, those would have their turn too. */
+     for (int i = 0; i < c->n_playlists; i++) {
+-        struct playlist *pls = c->playlists[i];
+-        int n, ret;
++        struct playlist *pls;
++        int n, ret, refused, is_late;
+ 
+         if (i == first + count) {
+             first = i;
+             count = FFMIN(SIDE_BY_SIDE, c->n_playlists - i);
+             no_answer = 0;
++            together = av_gettime_relative();
++            waited = 0;
++            memset(is_read, 0, sizeof(is_read));
+             for (int k = 0; k < count; k++) {
+                 AVDictionary *opts = NULL;
+ 
+@@ -1457,17 +1516,27 @@ static void parse_playlists(HLSContext *c)
+                 av_dict_free(&opts);
+             }
+         }
+-        n = i - first;
++        asked = av_gettime_relative();
++        n = next_to_read(c, in, is_read, first, count, together, there,
++                         &is_late);
++        waited += av_gettime_relative() - asked;
++        is_read[n] = 1;
++        pls = c->playlists[first + n];
+         pls->m3u8_hold_counters = 0;
+         asked = av_gettime_relative();
+-        ret = opened[n] < 0 ? opened[n] : parse_playlist(c, pls->url, pls, in[n]);
++        ret = is_late ? AVERROR(ETIMEDOUT) :
++              opened[n] < 0 ? opened[n] : parse_playlist(c, pls->url, pls, in[n]);
++        refused = ff_is_refusal(in[n] && !is_late ? in[n]->error : ret);
+         ff_format_io_close(c->ctx, &in[n]);
++        if (ret >= 0 && pls->n_segments && !there[kind_of(pls)])
++            there[kind_of(pls)] = av_gettime_relative();
+         if (ret < 0) {
+             av_log(c->ctx, AV_LOG_WARNING, "parse_playlist error %s [%s]\n",
+                    av_err2str(ret), pls->url);
+             pls->broken = 1;
+-            no_answer |= av_gettime_relative() - asked > LONG_TO_FAIL;
+-            pls->ask_again = !no_answer;
++            waited += av_gettime_relative() - asked;
++            no_answer |= waited > LONG_TO_FAIL;
++            pls->ask_again = refused || !no_answer;
+         }
+     }
+ 
+@@ -1791,6 +1860,8 @@ static int open_input(HLSContext *c, struct playlist *pls, struct segment *seg,
+ 
+     if (c->http_persistent)
+         av_dict_set(&opts, "multiple_requests", "1", 0);
++    if (pls->most_silence)
++        av_dict_set_int(&opts, "most_wait", pls->most_silence, 0);
+ 
+     *end = -1;
+     if (seg->size >= 0) {
+@@ -2054,6 +2125,19 @@ reload:
+     return ret;
+ }
+ 
++/* Whether a playlist that is being opened is given up for this error. One as good is
++ * there. What a server has not may be one segment alone, so it takes some of them. What
++ * says nothing of the segment but of the server, a connection that is cut, only counts
++ * if there is another server: else there is nothing to go to. */
++static int is_given_up(struct playlist *v, int err)
++{
++    if (v->most_silence && err == AVERROR(ETIMEDOUT))
++        return 1;
++    if (!v->most_failed || (!v->most_silence && err != AVERROR_INVALIDDATA && !ff_is_refusal(err)))
++        return 0;
++    return !--v->most_failed;
++}
++
+ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
+ {
+     struct playlist *v = opaque;
+@@ -2088,9 +2172,15 @@ restart:
+         if (ret < 0) {
+             if (ff_check_interrupt(c->interrupt_callback))
+                 return AVERROR_EXIT;
++            if (is_given_up(v, ret))
++                return ret;
+             av_log(v->parent, AV_LOG_WARNING, "Failed to open segment %"PRId64" of playlist %d\n",
+                    v->cur_seq_no,
+                    v->index);
++            /* What isn't there isn't there a moment later either. */
++            if (v->most_failed && ff_is_refusal(ret) &&
++                ret != AVERROR_HTTP_SERVER_ERROR && ret != AVERROR_HTTP_TOO_MANY_REQUESTS)
++                segment_retries = c->seg_max_retry;
+             if (segment_retries >= c->seg_max_retry) {
+                 av_log(v->parent, AV_LOG_WARNING, "Segment %"PRId64" of playlist %d failed too many times, skipping\n",
+                        v->cur_seq_no,
+@@ -2175,6 +2265,12 @@ restart:
+     } else {
+         ff_format_io_close(v->parent, &v->input);
+     }
++    if (v->most_failed && !v->cur_seg_offset) {
++        if (!ret || ret == AVERROR_EOF)
++            ret = AVERROR_INVALIDDATA;
++        if (is_given_up(v, ret))
++            return ret;
++    }
+     v->cur_seq_no++;
+ 
+     c->cur_seq_no = v->cur_seq_no;
+@@ -2572,9 +2668,32 @@ static int64_t select_cur_seq_no(HLSContext *c, struct playlist *pls)
+     return pls->start_seq_no;
+ }
+ 
++/* Whether two playlists have their segments on the same server. */
++static int is_beside(const struct playlist *a, const struct playlist *b)
++{
++    return ff_url_same_server(a->n_segments ? a->segments[0]->url : a->url,
++                              b->n_segments ? b->segments[0]->url : b->url);
++}
++
++/* A number for the server that a playlist's segments are on, so that the caller can
++ * take a quality from another one when it is gone. -1 if all are on one. */
++static int server_of(HLSContext *c, struct playlist *pls)
++{
++    int first = -1, is_only = 1;
++
++    for (int i = 0; i < c->n_playlists; i++) {
++        if (!is_beside(pls, c->playlists[i]))
++            is_only = 0;
++        else if (first < 0)
++            first = i;
++    }
++    return is_only ? -1 : first;
++}
++
+ static void add_stream_to_programs(AVFormatContext *s, struct playlist *pls, AVStream *stream)
+ {
+     HLSContext *c = s->priv_data;
++    int server = server_of(c, pls);
+     int i, j;
+     int bandwidth = -1;
+ 
+@@ -2596,6 +2715,71 @@ static void add_stream_to_programs(AVFormatContext *s, struct playlist *pls, AVS
+ 
+     if (bandwidth >= 0)
+         av_dict_set_int(&stream->metadata, "variant_bitrate", bandwidth, 0);
++    if (server >= 0)
++        av_dict_set_int(&stream->metadata, "variant_server", server, 0);
++}
++
++/* Whether one can take the other's place. Another language can't. */
++static int is_as_good(const struct playlist *a, const struct playlist *b)
++{
++    return a->n_segments && kind_of(a) == kind_of(b) &&
++           (kind_of(a) != AVMEDIA_TYPE_AUDIO || !a->n_renditions || !b->n_renditions ||
++            !av_strcasecmp(a->renditions[0]->language, b->renditions[0]->language));
++}
++
++/* Whether the film can be opened without this playlist: one as good is open, or is
++ * still to come. "elsewhere": only one on another server counts. */
++static int can_be_spared(HLSContext *c, struct playlist *pls, int elsewhere)
++{
++    for (int i = 0; i < c->n_playlists; i++) {
++        struct playlist *other = c->playlists[i];
++        if (other != pls && is_as_good(other, pls) &&
++            (!elsewhere || !is_beside(other, pls)))
++            return 1;
++    }
++    return 0;
++}
++
++/* The first segment of a playlist can't be had. The film is opened without it if it
++ * can be, as it is without a playlist that isn't there. A segment that was refused or
++ * is none says nothing about the others. With anything else those on the same server
++ * go along: each would cost the same time. Returns "err" if none would be left. */
++static int do_without(HLSContext *c, struct playlist *lost, int err)
++{
++    int only_this = err == AVERROR_INVALIDDATA ||
++                    (ff_is_refusal(err) && err != AVERROR_HTTP_SERVER_ERROR);
++
++    if (err == AVERROR(ENOMEM) || err == AVERROR_EXIT ||
++        ff_check_interrupt(c->interrupt_callback))
++        return err;
++    for (int i = 0, is_left = 0; !is_left; i++) {
++        struct playlist *pls;
++        if (i == c->n_playlists)
++            return err;
++        pls = c->playlists[i];
++        is_left = pls != lost && is_as_good(pls, lost) &&
++                  (pls->is_open || only_this || !is_beside(pls, lost));
++    }
++    for (int i = 0; i < c->n_playlists; i++) {
++        struct playlist *pls = c->playlists[i];
++        /* The lost one is the measure for the others, and goes last. */
++        if (pls == lost || only_this || pls->is_open || !is_as_good(pls, lost) ||
++            !is_beside(pls, lost))
++            continue;
++        pls->broken = 1;
++        free_segment_list(pls);
++    }
++    av_log(c->ctx, AV_LOG_WARNING, "Playing without playlist %d: %s\n",
++           lost->index, av_err2str(err));
++    ff_format_io_close(c->ctx, &lost->input);
++    lost->input_read_done = 0;
++    ff_format_io_close(c->ctx, &lost->input_next);
++    lost->input_next_requested = 0;
++    lost->cur_init_section = NULL;
++    lost->needed = 0;
++    lost->broken = 1;
++    free_segment_list(lost);
++    return 0;
+ }
+ 
+ static int set_stream_info_from_input_stream(AVStream *st, struct playlist *pls, AVStream *ist)
+@@ -2877,6 +3061,9 @@ static int hls_read_header(AVFormatContext *s)
+         ffio_init_context(&pls->pb, buf, buf_size, 0, pls,
+                           pls->is_subtitle ? NULL : read_data_continuous, NULL, NULL);
+ 
++        pls->most_failed  = can_be_spared(c, pls, 0) ? MOST_FAILED : 0;
++        pls->most_silence = can_be_spared(c, pls, 1) ? MOST_BEHIND : 0;
++
+         /*
+          * If encryption scheme is SAMPLE-AES, try to read  ID3 tags of
+          * external audio track that contains audio setup information
+@@ -2956,7 +3143,9 @@ static int hls_read_header(AVFormatContext *s)
+                 avformat_free_context(pls->ctx);
+                 pls->ctx = NULL;
+                 av_free(url);
+-                return ret;
++                if ((ret = do_without(c, pls, ret)) < 0)
++                    return ret;
++                continue;
+             }
+             av_free(url);
+         }
+@@ -2988,8 +3177,14 @@ static int hls_read_header(AVFormatContext *s)
+ 
+         ret = avformat_open_input(&pls->ctx, pls->segments[0]->url, in_fmt, &options);
+         av_dict_free(&options);
+-        if (ret < 0)
+-            return ret;
++        if (ret < 0) {
++            if ((ret = do_without(c, pls, ret)) < 0)
++                return ret;
++            continue;
++        }
++        pls->is_open = 1;
++        pls->most_failed = 0;
++        pls->most_silence = 0;
+ 
+         if (pls->id3_deferred_extra && pls->ctx->nb_streams == 1) {
+             if (av_match_name(pls->ctx->iformat->name, PACKED_AUDIO_FORMATS))
+diff --git a/libavformat/url.c b/libavformat/url.c
+index d5dd6a4..0f32d45 100644
+--- a/libavformat/url.c
++++ b/libavformat/url.c
+@@ -23,6 +23,7 @@
+ 
+ #include "config.h"
+ #include "avio.h"
++#include "internal.h"
+ #include "url.h"
+ #if CONFIG_NETWORK
+ #include "network.h"
+@@ -339,3 +340,25 @@ AVIODirEntry *ff_alloc_dir_entry(void)
+     }
+     return entry;
+ }
++
++int ff_url_same_server(const char *a, const char *b)
++{
++    char scheme[2][16], host[2][1024];
++    int port[2];
++
++    for (int i = 0; i < 2; i++) {
++        av_url_split(scheme[i], sizeof(scheme[i]), NULL, 0, host[i], sizeof(host[i]),
++                     &port[i], NULL, 0, i ? b : a);
++        if (port[i] < 0)
++            port[i] = !av_strcasecmp(scheme[i], "https") ? 443 : 80;
++    }
++    return port[0] == port[1] && !av_strcasecmp(host[0], host[1]);
++}
++
++int ff_is_refusal(int err)
++{
++    return err == AVERROR_HTTP_BAD_REQUEST || err == AVERROR_HTTP_UNAUTHORIZED ||
++           err == AVERROR_HTTP_FORBIDDEN   || err == AVERROR_HTTP_NOT_FOUND    ||
++           err == AVERROR_HTTP_OTHER_4XX   || err == AVERROR_HTTP_SERVER_ERROR ||
++           err == AVERROR_HTTP_TOO_MANY_REQUESTS;
++}
+diff --git a/libavformat/url.h b/libavformat/url.h
+index 1075014..f596e09 100644
+--- a/libavformat/url.h
++++ b/libavformat/url.h
+@@ -400,6 +400,17 @@ typedef struct URLComponents {
+  */
+ int ff_url_decompose(URLComponents *uc, const char *url, const char *end);
+ 
++/**
++ * Tell whether two absolute URLs lead to the same host and port.
++ */
++int ff_url_same_server(const char *a, const char *b);
++
++/**
++ * Tell whether a server has answered with this error, be it that it hasn't got the
++ * resource or that it can't send it now.
++ */
++int ff_is_refusal(int err);
++
+ /**
+  * Move or rename a resource.
+  *

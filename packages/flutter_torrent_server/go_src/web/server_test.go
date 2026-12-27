@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/sha1"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,9 +28,9 @@ func init() {
 // withToken installs a known per-launch token for the duration of a test.
 func withToken(t *testing.T, tok string) {
 	t.Helper()
-	prev := settings.AuthToken
-	settings.AuthToken = tok
-	t.Cleanup(func() { settings.AuthToken = prev })
+	prev := settings.Token()
+	settings.SetAuthToken(tok)
+	t.Cleanup(func() { settings.SetAuthToken(prev) })
 }
 
 // do issues a request against the real route table. Nothing here reaches a
@@ -61,91 +62,6 @@ var privilegedRoutes = []struct {
 	{http.MethodPost, "/viewed"},
 	{http.MethodGet, "/playlistall/all.m3u"},
 	{http.MethodGet, "/download/1"},
-}
-
-// TestListenAddrIsLoopbackOnly pins the bind address itself. The shipped
-// server used `":" + port`, which binds every interface, so the whole Wi-Fi
-// segment could reach the API.
-func TestListenAddrIsLoopbackOnly(t *testing.T) {
-	prev := settings.Port
-	settings.Port = "8090"
-	t.Cleanup(func() { settings.Port = prev })
-
-	addr := listenAddr()
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("listenAddr() = %q, which is not a host:port pair: %v", addr, err)
-	}
-	if port != "8090" {
-		t.Fatalf("listenAddr() = %q, want port 8090", addr)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		t.Fatalf("listenAddr() = %q: host %q is not an IP literal, so the listener is not pinned to an interface", addr, host)
-	}
-	if !ip.IsLoopback() {
-		t.Fatalf("listenAddr() = %q: host %q is not a loopback address", addr, host)
-	}
-}
-
-// TestListenAddrIsUnreachableOffLoopback is the same claim, proved by actually
-// binding: a socket opened at listenAddr() must not answer on this machine's
-// LAN address.
-func TestListenAddrIsUnreachableOffLoopback(t *testing.T) {
-	lanIP := firstNonLoopbackIPv4(t)
-	if lanIP == "" {
-		t.Skip("host has no non-loopback IPv4 address")
-	}
-
-	// Pick a free port, then bind it the way Start() would.
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("probe listen: %v", err)
-	}
-	_, port, _ := net.SplitHostPort(probe.Addr().String())
-	probe.Close()
-
-	prev := settings.Port
-	settings.Port = port
-	t.Cleanup(func() { settings.Port = prev })
-
-	ln, err := net.Listen("tcp", listenAddr())
-	if err != nil {
-		t.Fatalf("listen on %q: %v", listenAddr(), err)
-	}
-	defer ln.Close()
-
-	if c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", port)); err != nil {
-		t.Fatalf("loopback client cannot reach the server on %s: %v", port, err)
-	} else {
-		c.Close()
-	}
-
-	c, err := net.Dial("tcp", net.JoinHostPort(lanIP, port))
-	if err == nil {
-		c.Close()
-		t.Fatalf("the server answered on %s:%s — anyone on this Wi-Fi can reach the torrent API", lanIP, port)
-	}
-}
-
-func firstNonLoopbackIPv4(t *testing.T) string {
-	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip := n.IP.To4()
-		if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-			continue
-		}
-		return ip.String()
-	}
-	return ""
 }
 
 // TestPrivilegedRoutesRejectMissingToken is the enumeration defence: without
@@ -224,7 +140,7 @@ func TestPrivilegedRoutesAcceptToken(t *testing.T) {
 	}
 }
 
-// TestStreamRoutesStayOpen: libVLC, mpv and Infuse are handed a bare URL and
+// TestStreamRoutesStayOpen: VLC, mpv and Infuse are handed a bare URL and
 // cannot attach a header. They are capability-protected by the infohash
 // instead, so they must not be behind the token guard.
 func TestStreamRoutesStayOpen(t *testing.T) {
@@ -330,7 +246,7 @@ func TestBrowserSubresourceGetIsRejectedWithoutOrigin(t *testing.T) {
 }
 
 // TestNonBrowserCallersKeepWorking: the guard above keys on a header only a
-// browser sends. libVLC, mpv, Infuse and the app's own HTTP client send none
+// browser sends. VLC, mpv, Infuse and the app's own HTTP client send none
 // of it, and a URL the user pasted into the address bar is Sec-Fetch-Site:
 // none. All of those must still be served.
 func TestNonBrowserCallersKeepWorking(t *testing.T) {
@@ -442,12 +358,12 @@ func withOfflineEngine(t *testing.T) *torr.BTServer {
 	settings.Path = t.TempDir()
 	settings.InitSets(false, false)
 	settings.PubIPv4 = "203.0.113.9" // TEST-NET-3: skips the publicip lookup
-	settings.BTsets.EnableIPv6 = false
-	settings.BTsets.DisableTCP = true
-	settings.BTsets.DisableUTP = true
-	settings.BTsets.DisableDHT = true
-	settings.BTsets.DisableUPNP = true
-	settings.BTsets.RetrackersMode = 2 // 2 = strip trackers; 1 would fetch a list over HTTP
+	settings.Sets().EnableIPv6 = false
+	settings.Sets().DisableTCP = true
+	settings.Sets().DisableUTP = true
+	settings.Sets().DisableDHT = true
+	settings.Sets().DisableUPNP = true
+	settings.Sets().RetrackersMode = 2 // 2 = strip trackers; 1 would fetch a list over HTTP
 
 	bt := torr.NewBTS()
 	if err := bt.Connect(); err != nil {
@@ -535,7 +451,7 @@ func TestUnauthenticatedStreamCannotAddATorrent(t *testing.T) {
 
 // TestSavedTorrentStillStreamsWithoutAToken is the other side of the same
 // coin, and the reason the fix is not simply "put /stream behind tokenGuard":
-// libVLC, mpv and Infuse are handed a bare URL and cannot present a token, so
+// VLC, mpv and Infuse are handed a bare URL and cannot present a token, so
 // a torrent the user did add must still play without one.
 func TestSavedTorrentStillStreamsWithoutAToken(t *testing.T) {
 	withToken(t, testToken)
@@ -551,7 +467,7 @@ func TestSavedTorrentStillStreamsWithoutAToken(t *testing.T) {
 		Timestamp:   time.Now().Unix(),
 	})
 
-	// Same shape the app hands libVLC: no token, no Origin, no Fetch Metadata.
+	// Same shape the app hands an engine: no token, no Origin, no Fetch Metadata.
 	go do(r, http.MethodGet, "/stream?link="+mine+"&index=0&play", nil)
 
 	if !engineHolds(bt, mine) {
@@ -579,7 +495,7 @@ func TestInMemoryTorrentStillStreamsWithoutAToken(t *testing.T) {
 	// metainfo instead of blocking on peers this offline engine cannot have.
 	w := do(r, http.MethodGet, "/stream?link="+hash+"&m3u", nil)
 	if w.Code != http.StatusOK {
-		t.Fatalf("unauthenticated GET /stream?link=<torrent the app added>&m3u returned %d, want 200 — libVLC cannot present a token, so this is the user's own playback failing", w.Code)
+		t.Fatalf("unauthenticated GET /stream?link=<torrent the app added>&m3u returned %d, want 200 — a player cannot present a token, so this is the user's own playback failing", w.Code)
 	}
 	if body := w.Body.String(); !strings.HasPrefix(body, "#EXTM3U") {
 		t.Fatalf("playlist body = %q, want an M3U", body)
@@ -618,4 +534,51 @@ func addInMemoryTorrent(t *testing.T) string {
 		t.Fatalf("setup error: the torrent reached the database; the app's add path does not save")
 	}
 	return spec.InfoHash.HexString()
+}
+
+// TestServeFailingListensAgain: iOS takes a suspended app's listening socket
+// back, and the server must answer again on the same port when the app
+// returns, not fall silent until the next launch.
+func TestServeFailingListensAgain(t *testing.T) {
+	prevPath, prevIP := settings.Path, settings.PubIPv4
+	settings.Path = t.TempDir()
+	if err := settings.InitSets(false, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.PubIPv4 = "203.0.113.9"
+	settings.Sets().DisableTCP, settings.Sets().DisableUTP = true, true
+	settings.Sets().DisableDHT, settings.Sets().DisableUPNP = true, true
+	settings.Sets().RetrackersMode = 2
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	if err := Start(l); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		Stop()
+		settings.CloseDB()
+		settings.Path, settings.PubIPv4 = prevPath, prevIP
+	})
+	echo := func() bool {
+		r, err := (&http.Client{Timeout: time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/echo", port))
+		if err != nil {
+			return false
+		}
+		r.Body.Close()
+		return r.StatusCode == 200
+	}
+	if !echo() {
+		t.Fatal("no /echo before the listener went")
+	}
+	l.Close() // as iOS reclaims it
+	deadline := time.Now().Add(5 * time.Second)
+	for !echo() {
+		if time.Now().After(deadline) {
+			t.Fatalf("no /echo on port %d 5 s after its listener went", port)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: take over a live stream's new subtitles
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1.
+
+A live manifest with a SegmentTimeline or a SegmentList is loaded again and
+again, and each time it names some new segments. Only those of picture and sound
+were taken over, so the subtitles of a channel ended after the ones that its
+first manifest had: with a window of twenty seconds, after a few lines.
+---
+ libavformat/dashdec.c | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index f11698e..58113d9 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -1670,6 +1670,16 @@ static void move_segments(struct representation *rep_src, struct representation
+ }
+ 
+ 
++/* What the new manifest says about subtitles. Those that could not be opened are not
++ * there any more, so the place in the list says nothing. */
++static struct representation *find_subtitle(const DASHContext *c, const struct representation *pls, int i, int n)
++{
++    for (int j = 0; pls->id && j < c->n_subtitles; j++)
++        if (c->subtitles[j]->id && !strcmp(c->subtitles[j]->id, pls->id))
++            return c->subtitles[j];
++    return !pls->id && c->n_subtitles == n ? c->subtitles[i] : NULL;
++}
++
+ static int refresh_manifest(AVFormatContext *s)
+ {
+     int ret = 0, i;
+@@ -1743,6 +1753,22 @@ static int refresh_manifest(AVFormatContext *s)
+             move_segments(ccur_audio, cur_audio, c);
+         }
+     }
++    for (i = 0; i < n_subtitles; i++) {
++        struct representation *cur_subtitle = subtitles[i];
++        struct representation *ccur_subtitle = find_subtitle(c, cur_subtitle, i, n_subtitles);
++        if (!ccur_subtitle)
++            continue;
++        if (cur_subtitle->timelines && ccur_subtitle->timelines && cur_subtitle->fragment_timescale > 0) {
++            int64_t currentTime = get_segment_start_time_based_on_timeline(cur_subtitle, cur_subtitle->cur_seq_no + is_reading(cur_subtitle));
++            ccur_subtitle->cur_seq_no = calc_next_seg_no_from_timelines(ccur_subtitle, currentTime - 1);
++            if (ccur_subtitle->cur_seq_no >= 0) {
++                move_timelines(ccur_subtitle, cur_subtitle, c);
++            }
++        }
++        if (cur_subtitle->fragments && ccur_subtitle->fragments) {
++            move_segments(ccur_subtitle, cur_subtitle, c);
++        }
++    }
+ 
+ finish:
+     // restore context
+@@ -2579,7 +2605,10 @@ static int dash_read_header(AVFormatContext *s)
+             av_program_add_stream_index(s, 0, rep->stream_index + j);
+             rep->assoc_stream[j] = s->streams[rep->stream_index + j];
+         }
+-        move_metadata(rep->assoc_stream[0], "id", &rep->id);
++        /* The reader keeps it as well: find_subtitle() needs it, and a player may take
++         * the stream's metadata away. */
++        if (rep->id)
++            av_dict_set(&rep->assoc_stream[0]->metadata, "id", rep->id, 0);
+         move_metadata(rep->assoc_stream[0], "language", &rep->lang);
+     }
+ 

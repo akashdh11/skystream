@@ -635,8 +635,17 @@ interface PageHostApi {
    * Windows and Linux only.
    */
   fun setFrame(pageId: Long, frame: PageFrame?)
+  /**
+   * What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+   * only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+   * out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+   * over it.
+   */
+  fun setGround(pageId: Long, color: Long?)
   /** Moves keyboard focus into the page: to its first focusable element when [forward], else its last. */
   fun focus(pageId: Long, forward: Boolean)
+  /** Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only. */
+  fun refocus(pageId: Long)
   /** Moves keyboard focus out of the page, back to Flutter's view, if the page has it. */
   fun blur(pageId: Long)
   /**
@@ -898,6 +907,25 @@ interface PageHostApi {
         }
       }
       run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.setGround$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pageIdArg = args[0] as Long
+            val colorArg = args[1] as Long?
+            val wrapped: List<Any?> = try {
+              api.setGround(pageIdArg, colorArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.focus$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
@@ -906,6 +934,24 @@ interface PageHostApi {
             val forwardArg = args[1] as Boolean
             val wrapped: List<Any?> = try {
               api.focus(pageIdArg, forwardArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.challenge_browser.PageHostApi.refocus$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pageIdArg = args[0] as Long
+            val wrapped: List<Any?> = try {
+              api.refocus(pageIdArg)
               listOf(null)
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)

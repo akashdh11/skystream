@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: take a byte order mark and empty lines before a
+ playlist
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1.
+
+Some scripts send a byte order mark, blanks or empty lines before #EXTM3U. Such
+a playlist was taken for none, so the film didn't open. Other players take it.
+
+Its test: test/engine/real_lists_test.dart, on a real mpv.
+---
+ libavformat/hls.c | 24 +++++++++++++++++++-----
+ 1 file changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 44070c3..ddd5fe5 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -961,6 +961,15 @@ static int test_segment(AVFormatContext *s, const AVInputFormat *in_fmt, struct
+     return 0;
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: scripts put a byte order mark, blanks or
++ * empty lines in front of a playlist. */
++static const char *skip_to_first_line(const char *p)
++{
++    if (!strncmp(p, "\xEF\xBB\xBF", 3))
++        p += 3;
++    return p + strspn(p, " \t\r\n");
++}
++
+ static int parse_playlist(HLSContext *c, const char *url,
+                           struct playlist *pls, AVIOContext *in)
+ {
+@@ -970,8 +979,8 @@ static int parse_playlist(HLSContext *c, const char *url,
+     uint8_t iv[16] = "";
+     int has_iv = 0;
+     char key[MAX_URL_SIZE] = "";
+-    char line[MAX_URL_SIZE];
+-    const char *ptr;
++    char line[MAX_URL_SIZE] = "";
++    const char *ptr = line;
+     int close_in = 0;
+     int64_t seg_offset = 0;
+     int64_t seg_size = -1;
+@@ -1023,8 +1032,13 @@ static int parse_playlist(HLSContext *c, const char *url,
+     if (av_opt_get(in, "location", AV_OPT_SEARCH_CHILDREN, &new_url) >= 0)
+         url = new_url;
+ 
+-    ff_get_chomp_line(in, line, sizeof(line));
+-    if (strcmp(line, "#EXTM3U")) {
++    for (int blank = 0; blank < 100 && !avio_feof(in); blank++) {
++        ff_get_chomp_line(in, line, sizeof(line));
++        ptr = skip_to_first_line(line);
++        if (*ptr)
++            break;
++    }
++    if (strcmp(ptr, "#EXTM3U")) {
+         ret = AVERROR_INVALIDDATA;
+         goto fail;
+     }
+@@ -3403,7 +3417,7 @@ static int hls_probe(const AVProbeData *p)
+ {
+     /* Require #EXTM3U at the start, and either one of the ones below
+      * somewhere for a proper match. */
+-    if (strncmp(p->buf, "#EXTM3U", 7))
++    if (strncmp(skip_to_first_line(p->buf), "#EXTM3U", 7))
+         return 0;
+ 
+     if (strstr(p->buf, "#EXT-X-STREAM-INF:")     ||

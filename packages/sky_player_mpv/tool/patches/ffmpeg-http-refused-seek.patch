@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/http: a seek that is refused leaves the file as long
+ as it was
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1.
+
+When the server refuses the request of a seek (403, 503), the reader goes on
+with its old connection. But the length that it kept was that of the refusal. So
+every later place counted as behind the end: no seek asked the server again,
+each one "succeeded" with nothing to read, and the film was over for that track.
+---
+ libavformat/http.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/libavformat/http.c b/libavformat/http.c
+index 04ed992..3e879af 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -2216,6 +2216,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+     HTTPContext *s = h->priv_data;
+     URLContext *old_hd = NULL;
+     uint64_t old_off = s->off;
++    uint64_t old_filesize = s->filesize;
+     uint64_t old_range_end = s->range_end;
+     uint64_t old_chunksize = s->chunksize;
+     int old_chunkend = s->chunkend;
+@@ -2324,6 +2325,8 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+ #endif
+         }
+         s->off = old_off;
++        /* The refusal had a length too, and that is not the file's. */
++        s->filesize = old_filesize;
+         s->end_of_resource = old_end_of_resource;
+         av_dict_free(&options);
+         return ret;

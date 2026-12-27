@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/search/presentation/search_provider.dart';
+import 'package:skystream/common/search/search_words.dart';
 
 /// Search keeps a result only when every word of the query begins a word of
 /// its title, or, in a script written without spaces, is anywhere in it.
@@ -285,5 +285,25 @@ void main() {
         );
       },
     );
+  });
+
+  test('a text that is asked again and again answers as at first', () {
+    final text = SearchText(
+      "Grey's \u{627}\u{644}\u{633}\u{644}\u{627}\u{645} 東京物語 Zoë",
+    );
+    for (var turn = 0; turn < 2; turn++) {
+      for (final query in [
+        'greys',
+        'grey zoe',
+        '京物',
+        '東京 grey',
+        '\u{633}\u{644}\u{627}\u{645}',
+      ]) {
+        expect(text.has(searchWords(query)), isTrue, reason: '$query, $turn');
+      }
+      for (final query in ['rey', '京東', 'grey tokyo']) {
+        expect(text.has(searchWords(query)), isFalse, reason: '$query, $turn');
+      }
+    }
   });
 }

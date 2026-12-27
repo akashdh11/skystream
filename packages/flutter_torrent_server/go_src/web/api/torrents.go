@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"server/log"
 	"server/torr"
@@ -96,12 +95,21 @@ func addTorrent(req torrReqJS, c *gin.Context) {
 		return
 	}
 
-	go func() {
-		if !tor.GotInfo() {
-			log.TLogln("error add torrent:", "timeout connection get torrent info")
-			return
-		}
+	// The answer comes with the files, or as a 504 once the metadata wait
+	// has given up (it closes the torrent), or not at all when the caller has
+	// gone. The loop this replaces polled FileStats for ever: a torrent closed
+	// for want of metadata never gets any.
+	ok, gone := gotInfo(c, tor)
+	if gone {
+		return
+	}
+	if !ok {
+		log.TLogln("error add torrent:", "timeout connection get torrent info")
+		c.AbortWithError(http.StatusGatewayTimeout, errors.New("torrent metadata did not come"))
+		return
+	}
 
+	tor.Update(func(tor *torr.Torrent) {
 		if tor.Title == "" {
 			tor.Title = torrSpec.DisplayName // prefer dn over name
 			tor.Title = strings.ReplaceAll(tor.Title, "_", " ")
@@ -110,14 +118,10 @@ func addTorrent(req torrReqJS, c *gin.Context) {
 				tor.Title = tor.Name()
 			}
 		}
+	})
 
-		if req.SaveToDB {
-			torr.SaveTorrentToDB(tor)
-		}
-	}()
-	for tor.Status().FileStats == nil {
-		// wait for file stats to be set
-		time.Sleep(100 * time.Millisecond)
+	if req.SaveToDB {
+		torr.SaveTorrentToDB(tor)
 	}
 
 	c.JSON(200, tor.Status())

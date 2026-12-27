@@ -6,7 +6,10 @@ import 'dart:typed_data';
 
 import 'package:challenge_browser/challenge_browser.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_extensions/sky_extensions.dart' show CallScope;
 import 'package:skystream/core/network/clearance/clearance.dart';
 import 'package:skystream/core/network/clearance/clearance_interceptor.dart';
 import 'package:skystream/core/network/clearance/clearance_solver.dart';
@@ -14,6 +17,7 @@ import 'package:skystream/core/network/clearance/clearance_store.dart';
 import 'package:skystream/core/network/clearance/site_checks.dart';
 import 'package:skystream/core/network/clearance/site_keys.dart';
 import 'package:skystream/core/network/clearance/widget_tap.dart';
+import 'package:skystream/core/network/link_probe_service.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
 
 import 'fakes.dart';
@@ -26,21 +30,35 @@ ClearanceSolver _solver(
   ClearanceStore store,
   Future<CheckPage> Function() open, {
   int parallel = 3,
+  Duration needsPersonAfter = const Duration(milliseconds: 150),
   Duration workAfter = const Duration(milliseconds: 600),
+  Duration giveUpAfter = const Duration(milliseconds: 400),
+  Duration idlePages = const Duration(milliseconds: 300),
+  Duration callLimit = const Duration(milliseconds: 100),
+  Duration openLimit = const Duration(seconds: 5),
+  Duration ineffectiveHold = const Duration(minutes: 10),
 }) => ClearanceSolver(
   store: store,
   siteKeys: _keys,
   openPage: open,
   parallel: parallel,
   pollEvery: const Duration(milliseconds: 2),
-  needsPersonAfter: const Duration(milliseconds: 150),
+  needsPersonAfter: needsPersonAfter,
   workAfter: workAfter,
-  giveUpAfter: const Duration(milliseconds: 400),
-  idlePages: const Duration(milliseconds: 300),
-  callLimit: const Duration(milliseconds: 100),
+  giveUpAfter: giveUpAfter,
+  idlePages: idlePages,
+  callLimit: callLimit,
+  openLimit: openLimit,
+  ineffectiveHold: ineffectiveHold,
 );
 
-/// A solver that taps: first after [tapAfter], then every [tapEvery].
+/// How far into a check the first tap's slot is, and how far apart the slots
+/// of the taps after it are: the solver's `tapAfter` and `tapEvery` in
+/// [_tapper].
+const _tapAfter = Duration(milliseconds: 40);
+const _tapEvery = Duration(milliseconds: 30);
+
+/// A solver that taps: first after [_tapAfter], then every [_tapEvery].
 ClearanceSolver _tapper(
   ClearanceStore store,
   Future<CheckPage> Function() open, {
@@ -58,8 +76,8 @@ ClearanceSolver _tapper(
   giveUpAfter: const Duration(milliseconds: 500),
   idlePages: const Duration(milliseconds: 300),
   callLimit: const Duration(milliseconds: 100),
-  tapAfter: const Duration(milliseconds: 40),
-  tapEvery: const Duration(milliseconds: 30),
+  tapAfter: _tapAfter,
+  tapEvery: _tapEvery,
   canTap: canTap,
   isolatedWorlds: isolatedWorlds,
   rtl: rtl,
@@ -229,6 +247,222 @@ void main() {
     });
   });
 
+  // The root of its host is what the file in clear holds, and may show no check.
+  group('Verify of a check that was filed at another address', () {
+    final own = Uri.parse('https://api.example.com/of-one-person/list?for=x');
+    final root = Uri.parse('https://api.example.com/');
+
+    test('starts the page that waited for the person afresh where its check '
+        'is', () async {
+      final page = FakePage([
+        for (var i = 0; i < 400; i++) Step.check(clearance: 'loop${i ~/ 2}'),
+      ], clearsOnReload: true);
+      final solver = _solver(store, PageFactory([page]).call)
+        ..presenter = ({required page, required site, required cleared}) async {
+          await cleared;
+          return ChallengeSheetResult.verified;
+        };
+      final outcome = await solver.solve(
+        own,
+        filedAs: root,
+        personWaiting: true,
+      );
+      expect(outcome.result, SolveResult.cleared);
+      expect(page.loads, 2);
+      expect(page.loaded, '$own');
+      expect(page.deleted.single.url, '$own');
+      expect(store['example.com']!.checkUrl, '$root');
+      await solver.dispose();
+    });
+
+    test('opens it where the last try did once that page is gone, until the '
+        'address is forgotten', () async {
+      final pages = PageFactory([
+        for (var i = 0; i < 4; i++) FakePage(const [Step.check()]),
+      ]);
+      final solver =
+          _solver(store, pages.call, idlePages: const Duration(milliseconds: 5))
+            ..presenter = ({
+              required page,
+              required site,
+              required cleared,
+            }) async => ChallengeSheetResult.closed;
+      expect(
+        (await solver.solve(own, filedAs: root)).result,
+        SolveResult.needsPerson,
+      );
+      for (var i = 0; i < 400 && solver.parkedSites.isNotEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await solver.verify('example.com');
+      expect(pages.pages[1].loaded, '$own');
+      expect(store['example.com']!.checkUrl, '$root');
+
+      await store.forgetAddress('https://api.example.com/of-one-person');
+      await solver.verify('example.com');
+      expect(pages.pages[2].loaded, '$root');
+      await solver.dispose();
+    });
+
+    /// A solver whose Verify never finds a page that still waits: it opens one.
+    ClearanceSolver freshPages(Future<CheckPage> Function() open) =>
+        _solver(store, open, idlePages: const Duration(milliseconds: 5))
+          ..presenter = ({
+            required page,
+            required site,
+            required cleared,
+          }) async => ChallengeSheetResult.closed;
+
+    /// What [solver]'s Verify opens, in a page of its own out of [pages].
+    Future<String?> verified(ClearanceSolver solver, PageFactory pages) async {
+      for (var i = 0; i < 400 && solver.parkedSites.isNotEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final before = pages.opened;
+      await solver.verify('example.com');
+      expect(pages.opened, before + 1);
+      return pages.pages[before].loaded;
+    }
+
+    const film = 'https://www.example.com/film/7';
+
+    test('has the whole address of a page as long as the app runs, and after a '
+        'restart the one without its query', () async {
+      for (final captcha in [false, true]) {
+        store.clear();
+        final pages = PageFactory([
+          for (var i = 0; i < 4; i++) FakePage(const [Step.check()]),
+        ]);
+        final solver = freshPages(pages.call);
+        if (captcha) {
+          solver.notePersonNeeded('example.com', '$film?for=x');
+        } else {
+          await solver.solve(Uri.parse('$film?for=x'));
+        }
+        // Verify leaves it as it is, for the next one.
+        for (var i = 0; i < 2; i++) {
+          expect(await verified(solver, pages), '$film?for=x');
+        }
+        expect(store['example.com']!.checkUrl, film);
+        await solver.dispose();
+
+        final restarted = freshPages(pages.call);
+        expect(await verified(restarted, pages), film, reason: '$captcha');
+        await restarted.dispose();
+      }
+    });
+
+    test('has the address of the last try, whatever the store has', () async {
+      const other = 'https://www.example.com/film/8';
+      const root = 'https://www.example.com/';
+      for (final (first, last) in [
+        ('$film?for=x', '$other?for=y'),
+        ('$film?for=x', other),
+        (film, root),
+        (film, '$film?for=x'),
+      ]) {
+        store.clear();
+        final pages = PageFactory([
+          FakePage(_clears()),
+          FakePage(const [Step.check()]),
+          FakePage(const [Step.check()]),
+        ]);
+        final solver = freshPages(pages.call);
+        await solver.solve(Uri.parse(first));
+        store.recordCheck('example.com', last);
+        await solver.solve(Uri.parse(last));
+        expect(await verified(solver, pages), last);
+        await solver.dispose();
+      }
+    });
+
+    test('has the address of this run for a check that was filed in an earlier '
+        'one', () async {
+      store.recordCheck('example.com', film);
+      final pages = PageFactory([
+        for (var i = 0; i < 2; i++) FakePage(const [Step.check()]),
+      ]);
+      final solver = freshPages(pages.call);
+      const met = 'https://www.example.com/film/8';
+      await solver.solve(Uri.parse(met));
+      expect(await verified(solver, pages), met);
+      expect(store['example.com']!.checkUrl, film);
+      await solver.dispose();
+    });
+
+    test('has the address of the try when a captcha asks for a person as well, '
+        'while it runs or after it', () async {
+      const captcha = 'https://www.example.com/captcha?for=y';
+      for (final isDuring in [true, false]) {
+        store.clear();
+        final pages = PageFactory([
+          for (var i = 0; i < 2; i++) FakePage(const [Step.check()]),
+        ]);
+        final solver = freshPages(pages.call);
+        final solve = solver.solve(Uri.parse('$film?for=x'));
+        if (!isDuring) await solve;
+        solver.notePersonNeeded('example.com', captcha);
+        await solve;
+        expect(await verified(solver, pages), '$film?for=x');
+        await solver.dispose();
+      }
+    });
+
+    test('has the address that waits for a person when a later try met no '
+        'check', () async {
+      const captcha = 'https://www.example.com/captcha?for=y';
+      final pages = PageFactory([
+        FakePage(const [Step.check()]),
+      ]);
+      var tries = 0;
+      final solver = freshPages(() async {
+        if (tries++ == 0) throw StateError('no page');
+        return pages.call();
+      });
+      solver.notePersonNeeded('example.com', captcha);
+      final outcome = await solver.solve(Uri.parse('$film?for=x'));
+      expect(outcome.result, SolveResult.failed);
+      solver.notePersonNeeded('example.com', '$film?for=z');
+      expect(await verified(solver, pages), captcha);
+      await solver.dispose();
+    });
+
+    test(
+      'has the whole address where the WebView is too old for a try',
+      () async {
+        final pages = PageFactory([
+          FakePage(const [Step.check()]),
+        ]);
+        final solver = freshPages(pages.call)..engineOutdated = true;
+        store.recordCheck('example.com', '$film?for=x');
+        await solver.solve(Uri.parse('$film?for=x'));
+        expect(await verified(solver, pages), '$film?for=x');
+        await solver.dispose();
+      },
+    );
+
+    test('opens a page that was tried after it at its own', () async {
+      final pages = PageFactory([
+        FakePage(_clears()),
+        FakePage(_clears()),
+        FakePage(const [Step.check()]),
+      ]);
+      final solver = _solver(store, pages.call)
+        ..presenter = ({
+          required page,
+          required site,
+          required cleared,
+        }) async => ChallengeSheetResult.closed;
+      final film = Uri.parse('https://www.example.com/film/7');
+      await solver.solve(own, filedAs: root);
+      await solver.solve(film);
+      store.recordCheck('example.com', '$film');
+      await solver.verify('example.com');
+      expect(pages.pages.last.loaded, '$film');
+      await solver.dispose();
+    });
+  });
+
   group('taps the checkbox', () {
     final url = Uri.parse('https://www.example.com/a');
 
@@ -259,22 +493,37 @@ void main() {
       expect(outcome.result, SolveResult.cleared);
       expect(store['example.com']!.cookies.single.value, 'tapped');
       expect([for (final t in page.taps) (t.x, t.y)], [(81.0, 338.0)]);
-      expect(
-        page.taps.single.at,
-        greaterThanOrEqualTo(const Duration(milliseconds: 40)),
-      );
+      expect(page.taps.single.at, greaterThanOrEqualTo(_tapAfter));
     });
 
-    test('at most three taps, tapEvery apart, then the person, with the page kept for Verify', () async {
-      final page = FakePage(const [Step.check()], widget: _box);
+    test('at most three taps, none before its turn, then the person, with the page kept for Verify', () async {
+      // A loaded machine runs a poll late: here the first tap's, by 20 ms.
+      // The taps keep their turns from the check's start (tapAfter, then
+      // every tapEvery), so a late tap is followed sooner by the next one;
+      // none comes before its turn.
+      final page = FakePage(
+        const [Step.check()],
+        widget: _box,
+        onWidgetBox: (p) {
+          if (p.taps.isEmpty) sleep(const Duration(milliseconds: 20));
+        },
+      );
       final outcome = await _tapper(store, PageFactory([page]).call).solve(url);
       expect(outcome.result, SolveResult.needsPerson);
       expect(page.taps, hasLength(3));
-      for (var i = 1; i < page.taps.length; i++) {
+      // The solver gives the taps slots on one timeline from when the check
+      // first showed: tapAfter in, then tapEvery apart. A tap goes out at the
+      // first look at or after its slot, so on a busy machine one comes late,
+      // never early, and a late one can leave the next slot passed already,
+      // so that tap follows at the next look. The gap between two taps is
+      // therefore not tapEvery under load (5 ms was measured against 30),
+      // while the slots, which load can only be late for, hold: they are what
+      // is asserted.
+      for (var i = 0; i < page.taps.length; i++) {
         expect(
-          page.taps[i].at - page.taps[i - 1].at,
-          greaterThanOrEqualTo(const Duration(milliseconds: 25)),
-          reason: 'taps $i and ${i + 1} are tapEvery apart',
+          page.taps[i].at,
+          greaterThanOrEqualTo(_tapAfter + _tapEvery * i),
+          reason: 'tap ${i + 1} waits for its slot, tapAfter + tapEvery × $i',
         );
       }
       expect(page.disposed, isFalse, reason: 'parked for the sheet');
@@ -327,16 +576,19 @@ void main() {
     });
 
     test("a Cloudflare check that passes into another vendor's gets no more "
-        'taps (kinoger.com: then HostAdmin\'s)', () async {
+        'taps (kinolar.test: then HostAdmin\'s)', () async {
+      // The tap itself is what passes the page into HostAdmin's check, not the
+      // clock: a clock would give the solver a window to land its first tap
+      // in, and a busy machine misses it. HostAdmin's check then shows for 60
+      // looks, and looks are a poll (2 ms, at least a millisecond) apart, so
+      // that outlasts two tapEvery: a solver that went on tapping would tap
+      // again before it clears.
       final page = FakePage(
-        const [],
-        timeline: const [
-          (Duration.zero, Step.check()),
-          (
-            Duration(milliseconds: 60),
-            Step('Verification...', clearance: 'cf'),
-          ),
-          (Duration(milliseconds: 400), Step('Kinoger', clearance: 'cf')),
+        const [Step.check()],
+        stepsAfterTap: [
+          for (var i = 0; i < 60; i++)
+            const Step('Verification...', clearance: 'cf'),
+          const Step('Kinolar', clearance: 'cf'),
         ],
       );
       final outcome = await _tapper(
@@ -345,14 +597,13 @@ void main() {
         isolatedWorlds: false,
       ).solve(url);
       expect(outcome.result, SolveResult.cleared);
-      expect(page.taps, isNotEmpty, reason: "Cloudflare's check is tapped");
-      for (final tap in page.taps) {
-        expect(
-          tap.at,
-          lessThan(const Duration(milliseconds: 60)),
-          reason: "no tap once HostAdmin's check shows",
-        );
-      }
+      expect(
+        page.taps,
+        hasLength(1),
+        reason:
+            "Cloudflare's check is tapped, and not again once HostAdmin's "
+            'check shows',
+      );
     });
 
     test('in Arabic or Hebrew the blind taps start at the raised row, then '
@@ -619,9 +870,14 @@ void main() {
             Step('Example', ready: 'interactive', clearance: 'fresh'),
           ]),
         ]);
+        // On real timers, and it asserts only that the check clears: bounds
+        // far past the three polls, so that a loaded host cannot make the
+        // check look like one that needs a person (the phase fix wave).
         final outcome = await _solver(
           store,
           pages.call,
+          needsPersonAfter: const Duration(seconds: 10),
+          giveUpAfter: const Duration(seconds: 20),
         ).solve(Uri.parse('https://example.com/'));
         expect(outcome.result, SolveResult.cleared);
         expect(store['example.com']!.cookies.single.value, 'fresh');
@@ -652,6 +908,76 @@ void main() {
       expect(pages.opened, 6);
       expect(pages.mostOpen, 3);
       expect(solver.activeSolves, 0);
+    });
+
+    // A slow computer's first page, which starts the browser too.
+    test('a page that is long in opening is waited for, and the wait is no '
+        'part of the time its check has', () async {
+      final pages = PageFactory([FakePage(_clears())])
+        ..gate = Completer<void>();
+      final solver = _solver(
+        store,
+        pages.call,
+        needsPersonAfter: const Duration(seconds: 1),
+        giveUpAfter: const Duration(seconds: 1),
+      );
+      final outcome = solver.solve(Uri.parse('https://example.com/'));
+      // Longer than one call may take, and than the check may.
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(solver.activeSolves, 1, reason: 'it still waits for its page');
+      pages.gate!.complete();
+      expect((await outcome).result, SolveResult.cleared);
+    });
+
+    test('a page that opens after its limit is closed, and its place was free '
+        'meanwhile', () async {
+      final late = FakePage(_clears());
+      final gate = Completer<void>();
+      final pages = PageFactory([late, FakePage(_clears())])..gate = gate;
+      final solver = _solver(
+        store,
+        pages.call,
+        parallel: 1,
+        needsPersonAfter: const Duration(seconds: 10),
+        giveUpAfter: const Duration(seconds: 10),
+        openLimit: const Duration(milliseconds: 50),
+      );
+      final given = await solver.solve(Uri.parse('https://slow.com/'));
+      expect(given.result, SolveResult.failed);
+      expect(solver.openPages, 0);
+      pages.gate = null;
+      final next = await solver.solve(Uri.parse('https://example.com/'));
+      expect(next.result, SolveResult.cleared);
+      expect(late.disposed, isFalse, reason: 'it is still on its way');
+      gate.complete();
+      await pumpEventQueue();
+      expect(late.disposed, isTrue);
+      expect(solver.openPages, 0, reason: 'its place is given back once');
+    });
+
+    // An error that nobody caught would fail this test by itself.
+    test('a page that fails after its limit is let go of', () async {
+      final gate = Completer<CheckPage>();
+      final solver = _solver(
+        store,
+        () => gate.future,
+        openLimit: const Duration(milliseconds: 50),
+      );
+      final given = await solver.solve(Uri.parse('https://slow.com/'));
+      expect(given.result, SolveResult.failed);
+      gate.completeError(StateError('no browser'));
+      await pumpEventQueue();
+    });
+
+    test('a page that fails at once gives its place up', () async {
+      final solver = _solver(
+        store,
+        () => throw StateError('no browser'),
+        parallel: 1,
+      );
+      final given = await solver.solve(Uri.parse('https://example.com/'));
+      expect(given.result, SolveResult.failed);
+      expect(solver.openPages, 0);
     });
 
     test('a page that stops answering gives its place up', () async {
@@ -925,10 +1251,18 @@ void main() {
           ..._clears(value: 'late'),
         ]),
       ]);
-      final solver = _solver(store, pages.call);
+      // The page's idle timer (twice idlePages) runs on the clock, the dozens
+      // of looks the check still needs on polls: a busy machine polls slowly
+      // and would let the timer drop the page first. So the timer is made to
+      // outlast the wait below, which ends as soon as the page clears.
+      final solver = _solver(
+        store,
+        pages.call,
+        idlePages: const Duration(seconds: 5),
+      );
       final outcome = await solver.solve(Uri.parse('https://example.com/'));
       expect(outcome.result, SolveResult.needsPerson);
-      for (var i = 0; i < 100 && solver.parkedSites.isNotEmpty; i++) {
+      for (var i = 0; i < 400 && solver.parkedSites.isNotEmpty; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       final entry = store['example.com']!;
@@ -936,6 +1270,158 @@ void main() {
       expect(entry.needsPerson, isFalse);
       expect(solver.parkedSites, isEmpty);
       expect(pages.pages.single.disposed, isTrue);
+    });
+
+    group('a check that stands before one address alone', () {
+      final asked = Uri.parse('https://api.example.com/of-one-person/list?q=x');
+      final root = Uri.parse('https://api.example.com/');
+
+      /// [there] is what a page shows at [asked]: the root shows no check.
+      Future<(ClearanceSolver, PageFactory)> solved(
+        List<FakePage> there, {
+        Duration ineffectiveHold = const Duration(minutes: 10),
+      }) async {
+        final pages = PageFactory([
+          FakePage(const [Step('Example')]),
+          ...there,
+        ]);
+        final solver = _solver(
+          store,
+          pages.call,
+          ineffectiveHold: ineffectiveHold,
+        );
+        final outcome = await solver.solve(root);
+        expect(outcome.result, SolveResult.cleared);
+        expect(solver.showsNoCheck(root), isTrue);
+        return (solver, pages);
+      }
+
+      test('is solved there, and the root stays what is filed', () async {
+        final (solver, pages) = await solved([
+          FakePage(_clears(value: 'good')),
+        ]);
+        final outcome = await solver.solveAt(asked, root: root);
+        expect(outcome!.result, SolveResult.cleared);
+        expect(outcome.clearance!.cookies.single.value, 'good');
+        expect(
+          [for (final page in pages.pages) (page.loaded, page.disposed)],
+          [('$root', true), ('$asked', true)],
+        );
+        expect(store['example.com']!.checkUrl, '$root');
+        expect(solver.checks['example.com']!.state, CheckState.cleared);
+        await solver.dispose();
+      });
+
+      test('that wants a person waits for them there', () async {
+        final (solver, pages) = await solved([
+          FakePage(const [Step.check()]),
+        ]);
+        String? shown;
+        solver.presenter =
+            ({required page, required site, required cleared}) async {
+              shown = pages.pages.last.loaded;
+              pages.pages.last.clearNow();
+              await cleared;
+              return ChallengeSheetResult.verified;
+            };
+        final outcome = await solver.solveAt(
+          asked,
+          root: root,
+          personWaiting: true,
+        );
+        expect(outcome!.result, SolveResult.cleared);
+        expect(shown, '$asked');
+        expect(pages.opened, 2);
+        expect(store['example.com']!.checkUrl, '$root');
+        await solver.dispose();
+      });
+
+      test('says nothing where the address leads elsewhere, is blocked, never '
+          'comes or fails: the site is as the root has left it', () async {
+        for (final there in [
+          FakePage(const [Step('Another', href: 'https://another.test/')]),
+          FakePage(const [Step('Attention Required! | Cloudflare')]),
+          FakePage(const [Step.blank()]),
+          FakePage(const [Step('Example')], hangs: true),
+        ]) {
+          store.clear();
+          final (solver, pages) = await solved([there]);
+          final reason = there.steps.single.title;
+          expect(
+            await solver.solveAt(asked, root: root),
+            isNull,
+            reason: reason,
+          );
+          expect(pages.opened, 2, reason: reason);
+          expect(there.disposed, isTrue, reason: reason);
+          expect(
+            solver.checks['example.com']!.state,
+            CheckState.cleared,
+            reason: reason,
+          );
+          expect(store.isJustSolved('example.com'), isTrue, reason: reason);
+          // Nothing holds the next one off.
+          await solver.solve(root);
+          expect(pages.opened, 3, reason: reason);
+          await solver.dispose();
+        }
+      });
+
+      test('is looked for once where there is none, and again once the site '
+          'refuses its own page', () async {
+        final (solver, pages) = await solved([
+          FakePage(const [Step('Example')]),
+        ], ineffectiveHold: Duration.zero);
+        for (var i = 0; i < 2; i++) {
+          expect(await solver.solveAt(asked, root: root), isNull);
+          expect(pages.opened, 2);
+        }
+        // Nor at the root itself.
+        expect(await solver.solveAt(root, root: root), isNull);
+        expect(pages.opened, 2);
+        solver.markIneffective('example.com');
+        expect(await solver.solveAt(asked, root: root), isNull);
+        expect(pages.opened, 3);
+        await solver.dispose();
+      });
+    });
+
+    // Its address can hold a person's key, and the store is a file in clear.
+    test('a solve asked to file another address opens its own, and files that '
+        'one however it ends', () async {
+      final own = Uri.parse('https://api.example.com/of-one-person/list?for=x');
+      final root = Uri.parse('https://api.example.com/');
+      for (final (check, ends) in [
+        (_clears(), SolveResult.cleared),
+        // No check in the browser: the site turned only a plain client away.
+        (const [Step('Example')], SolveResult.cleared),
+        (const [Step.check()], SolveResult.needsPerson),
+        (
+          [for (var i = 0; i < 120; i++) const Step.check(), ..._clears()],
+          SolveResult.needsPerson,
+        ),
+      ]) {
+        final store = ClearanceStore();
+        final pages = PageFactory([FakePage(check)]);
+        final solver = _solver(
+          store,
+          pages.call,
+          idlePages: const Duration(seconds: 5),
+        );
+        final outcome = await solver.solve(own, filedAs: root);
+        expect(outcome.result, ends);
+        expect(pages.pages.single.loaded, '$own');
+        expect(store['example.com']!.checkUrl, '$root');
+        if (check.length > 100) {
+          // Kept warm for the person, it clears by itself after all.
+          for (var i = 0; i < 400 && solver.parkedSites.isNotEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          expect(store['example.com']!.hasClearance, isTrue);
+          expect(store['example.com']!.checkUrl, '$root');
+        }
+        await solver.dispose();
+      }
     });
 
     test('a site whose page moves to another site is not cleared', () async {
@@ -1010,19 +1496,23 @@ void main() {
 
     setUp(() => checks = SiteChecks());
 
-    ClearanceSolver solverWith(PageFactory pages, {int parallel = 3}) =>
-        ClearanceSolver(
-          store: store,
-          siteKeys: _keys,
-          checks: checks,
-          openPage: pages.call,
-          parallel: parallel,
-          pollEvery: const Duration(milliseconds: 2),
-          needsPersonAfter: const Duration(milliseconds: 150),
-          giveUpAfter: const Duration(milliseconds: 400),
-          idlePages: const Duration(milliseconds: 300),
-          callLimit: const Duration(milliseconds: 100),
-        );
+    ClearanceSolver solverWith(
+      PageFactory pages, {
+      int parallel = 3,
+      Duration failedHold = const Duration(minutes: 1),
+    }) => ClearanceSolver(
+      store: store,
+      siteKeys: _keys,
+      checks: checks,
+      openPage: pages.call,
+      parallel: parallel,
+      pollEvery: const Duration(milliseconds: 2),
+      needsPersonAfter: const Duration(milliseconds: 150),
+      giveUpAfter: const Duration(milliseconds: 400),
+      idlePages: const Duration(milliseconds: 300),
+      callLimit: const Duration(milliseconds: 100),
+      failedHold: failedHold,
+    );
 
     test('a hidden try is checking, then cleared', () async {
       final solver = solverWith(PageFactory([FakePage(_clears())]));
@@ -1030,6 +1520,35 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 1));
       expect(checks['example.com']!.state, CheckState.checking);
       await solving;
+      expect(checks['example.com']!.state, CheckState.cleared);
+    });
+
+    // Plan 3I, the review of 3I-6: met again, a site keeps the state of its
+    // last check until the solver says another.
+    test('a site that cleared before is checking from the moment it is tried '
+        'again, also while it waits for a page', () async {
+      // One page, which another site's hidden try holds until it wants a
+      // person (150 ms).
+      final pages = PageFactory([
+        FakePage(_clears()),
+        FakePage(const [Step.check()]),
+        FakePage(_clears()),
+      ]);
+      final solver = solverWith(pages, parallel: 1);
+      await solver.solve(Uri.parse('https://example.com/'));
+      expect(checks['example.com']!.state, CheckState.cleared);
+      final other = solver.solve(Uri.parse('https://other.com/'));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(pages.opened, 2);
+
+      checks.met('example.com', source: 'js:made.up');
+      final again = solver.solve(Uri.parse('https://example.com/'));
+      expect(checks['example.com']!.state, CheckState.checking);
+      await pumpEventQueue();
+      expect(pages.opened, 2, reason: 'it waits for the one page');
+      expect(checks['example.com']!.state, CheckState.checking);
+      await other;
+      await again;
       expect(checks['example.com']!.state, CheckState.cleared);
     });
 
@@ -1143,6 +1662,233 @@ void main() {
       },
     );
 
+    // The site gives a clearance and refuses all the same: a firewall's rule
+    // comes after the check, or there was no check at all.
+    for (final (name, steps) in [
+      (
+        'after its check',
+        const [
+          Step.check(),
+          Step('Attention Required! | Cloudflare', clearance: 'new'),
+        ],
+      ),
+      ('from the start', const [Step('Attention Required! | Cloudflare')]),
+    ]) {
+      for (final left in [
+        ChallengeSheetResult.closed,
+        ChallengeSheetResult.done,
+        ChallengeSheetResult.quiet,
+      ]) {
+        test('a site that refuses $name isn\'t cleared: the sheet stays, and '
+            '${left.name} leaves it blocked', () async {
+          final pages = PageFactory([
+            FakePage(steps),
+            FakePage(const [Step.check()]),
+          ]);
+          final solver = solverWith(pages);
+          var said = false;
+          solver.presenter =
+              ({required page, required site, required cleared}) async {
+                unawaited(cleared.then((_) => said = true));
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+                expect(said, isFalse, reason: 'it says Verified');
+                return left;
+              };
+          final outcome = await solver.verify('example.com');
+          expect(outcome.result, SolveResult.blocked);
+          expect(checks['example.com']!.state, CheckState.blocked);
+          expect(store.isFresh('example.com'), isFalse);
+          // As after a hidden try that met such a page.
+          final next = await solver.solve(Uri.parse('https://example.com/'));
+          expect(next.result, SolveResult.blocked);
+          expect(pages.opened, 1);
+        });
+      }
+    }
+
+    group('a look at a site that blocks:', () {
+      Future<ClearanceSolver> blocked(List<FakePage> then) async {
+        final solver = solverWith(
+          PageFactory([
+            FakePage(const [Step('Attention Required! | Cloudflare')]),
+            ...then,
+          ]),
+        );
+        await solver.solve(Uri.parse('https://example.com/'));
+        expect(checks['example.com']!.state, CheckState.blocked);
+        return solver;
+      }
+
+      test('left before anything came of it, its row is as it was', () async {
+        for (final (how, page, stillWanted, left) in [
+          (
+            'the person went on',
+            FakePage(const [Step('Example')]),
+            false,
+            ChallengeSheetResult.done,
+          ),
+          (
+            'its page never came',
+            FakePage(const [Step.blank()]),
+            true,
+            ChallengeSheetResult.closed,
+          ),
+          ('there was no page', null, true, ChallengeSheetResult.closed),
+        ]) {
+          final solver = await blocked([?page]);
+          solver.presenter = ({
+            required page,
+            required site,
+            required cleared,
+          }) async => left;
+          var asked = 0;
+          await solver.verify(
+            'example.com',
+            // Gone as the page is there.
+            stillWanted: () => stillWanted || ++asked < 2,
+          );
+          expect(checks['example.com']!.state, CheckState.blocked, reason: how);
+          await solver.dispose();
+        }
+      });
+
+      test('one that lets the person in is cleared by itself, also with the '
+          'clearance it had', () async {
+        final solver = await blocked([
+          FakePage(const [Step('Example', clearance: 'old')]),
+        ]);
+        solver.presenter =
+            ({required page, required site, required cleared}) async {
+              await cleared.timeout(const Duration(seconds: 1));
+              return ChallengeSheetResult.verified;
+            };
+        final outcome = await solver.verify('example.com');
+        expect(outcome.result, SolveResult.cleared);
+        expect(checks['example.com']!.state, CheckState.cleared);
+      });
+
+      test('not looked at, as the person had left before its turn, it is still '
+          'blocked, also with its pause over', () async {
+        final solver = solverWith(
+          PageFactory([
+            FakePage(const [Step('Attention Required! | Cloudflare')]),
+          ]),
+          failedHold: Duration.zero,
+        );
+        solver.presenter = ({
+          required page,
+          required site,
+          required cleared,
+        }) async => ChallengeSheetResult.closed;
+        await solver.verify('example.com');
+        expect(checks['example.com']!.state, CheckState.blocked);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await solver.verify('example.com', stillWanted: () => false);
+        expect(checks['example.com']!.state, CheckState.blocked);
+      });
+
+      test('met by the hidden try that Verify waited for, too', () async {
+        final solver = solverWith(
+          PageFactory([
+            FakePage(const [
+              Step.blank(),
+              Step.blank(),
+              Step('Attention Required! | Cloudflare'),
+            ]),
+            FakePage(const [Step.blank()]),
+          ]),
+        );
+        solver.presenter = ({
+          required page,
+          required site,
+          required cleared,
+        }) async => ChallengeSheetResult.closed;
+        final solving = solver.solve(Uri.parse('https://example.com/'));
+        await solver.verify('example.com');
+        await solving;
+        expect(checks['example.com']!.state, CheckState.blocked);
+      });
+
+      test('one that shows a check now needs the person', () async {
+        final solver = await blocked([
+          FakePage(const [Step.check(clearance: 'old')]),
+        ]);
+        solver.presenter =
+            ({required page, required site, required cleared}) async {
+              await Future<void>.delayed(const Duration(milliseconds: 30));
+              return ChallengeSheetResult.closed;
+            };
+        await solver.verify('example.com');
+        expect(checks['example.com']!.state, CheckState.needsYou);
+      });
+    });
+
+    test('a person who left their VPN after a block page gets a new try soon: '
+        'the hold is the short one', () async {
+      final pages = PageFactory([
+        FakePage(const [Step('Attention Required! | Cloudflare')]),
+        FakePage(_clears()),
+      ]);
+      final solver = solverWith(
+        pages,
+        failedHold: const Duration(milliseconds: 20),
+      );
+      solver.presenter = ({
+        required page,
+        required site,
+        required cleared,
+      }) async => ChallengeSheetResult.closed;
+      await solver.verify('example.com');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final next = await solver.solve(Uri.parse('https://example.com/'));
+      expect(next.result, SolveResult.cleared);
+    });
+
+    test('two requests wait for a check, and the site refuses: the second '
+        'leaves it blocked, and opens nothing', () async {
+      final steps = [const Step.check()];
+      final solver = solverWith(PageFactory([FakePage(steps)]));
+      var shown = 0;
+      solver.presenter =
+          ({required page, required site, required cleared}) async {
+            shown++;
+            steps.add(const Step('Attention Required! | Cloudflare'));
+            return ChallengeSheetResult.closed;
+          };
+      final url = Uri.parse('https://example.com/');
+      final outcomes = await Future.wait([
+        solver.solve(url, personWaiting: true),
+        solver.solve(url, personWaiting: true),
+      ]);
+      expect(shown, 1);
+      expect(
+        [for (final outcome in outcomes) outcome.result],
+        [SolveResult.blocked, SolveResult.blocked],
+      );
+      expect(checks['example.com']!.state, CheckState.blocked);
+    });
+
+    test('a check that said Verified stays cleared when its page moves on to '
+        'one that refuses', () async {
+      final steps = [
+        const Step.check(),
+        const Step('Example', clearance: 'new'),
+      ];
+      final solver = solverWith(PageFactory([FakePage(steps)]));
+      solver.presenter =
+          ({required page, required site, required cleared}) async {
+            await cleared;
+            steps.add(
+              const Step('Attention Required! | Cloudflare', clearance: 'new'),
+            );
+            return ChallengeSheetResult.verified;
+          };
+      final outcome = await solver.verify('example.com');
+      expect(outcome.result, SolveResult.cleared);
+      expect(checks['example.com']!.state, CheckState.cleared);
+      expect(store.isFresh('example.com'), isTrue);
+    });
+
     test(
       'Done on a page past its check counts, on the person\'s word',
       () async {
@@ -1204,6 +1950,333 @@ void main() {
       await solver.verify('example.com');
       expect(watch.elapsedMilliseconds, lessThan(450));
       expect(pages.opened, 2);
+    });
+  });
+
+  // The local proxy answers on loopback, and its answers are the source's own:
+  // a 403 it passes on is the engine's and recovery's, never a site of this
+  // device to check (P2 Part 1, R16).
+  test('a loopback answer is never taken for a check', () async {
+    final pages = PageFactory([
+      FakePage(const [Step.check()]),
+    ]);
+    final solver = _solver(store, pages.call);
+    final dio = Dio()..httpClientAdapter = _LoopbackChallenge();
+    dio.interceptors.add(
+      ClearanceInterceptor(
+        dio: dio,
+        store: store,
+        solver: solver,
+        siteKeys: _keys,
+        checks: solver.checks,
+      ),
+    );
+
+    for (final host in ['127.0.0.1:47001', 'localhost:47001', '[::1]:47001']) {
+      await expectLater(
+        dio.get<String>('http://$host/s/0123/master.m3u8'),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.response?.statusCode,
+            'status',
+            403,
+          ),
+        ),
+        reason: host,
+      );
+    }
+    expect(pages.opened, 0);
+    for (final site in ['127.0.0.1', 'localhost', '::1']) {
+      expect(solver.checks[site], isNull, reason: site);
+    }
+  });
+
+  group('a clearance for https alone', () {
+    late _HttpToo site;
+    late Dio dio;
+    late PageFactory pages;
+
+    void build(_HttpToo adapter, {List<FakePage> pageList = const []}) {
+      site = adapter;
+      pages = PageFactory(pageList);
+      final solver = _solver(store, pages.call);
+      dio = Dio()..httpClientAdapter = site;
+      dio.interceptors.add(
+        ClearanceInterceptor(
+          dio: dio,
+          store: store,
+          solver: solver,
+          siteKeys: _keys,
+          checks: solver.checks,
+        ),
+      );
+    }
+
+    void clear(String value) => store.recordSolve(
+      'site.org',
+      cookies: [
+        StoredCookie(
+          name: 'cf_clearance',
+          value: value,
+          domain: '.site.org',
+          secure: true,
+        ),
+        const StoredCookie(name: 'seen', value: '1', domain: '.site.org'),
+      ],
+      agent: 'Engine/1.0',
+      url: 'https://www.site.org/',
+    );
+
+    test('stays behind over http, and is there once the site sends the '
+        'request on to https, with no new solve', () async {
+      build(_HttpToo());
+      clear('good');
+      final response = await dio.get<String>('http://www.site.org/a');
+      expect(response.data, 'results over https');
+      expect(site.requests, [
+        ('http://www.site.org/a', 'seen=1'),
+        ('https://www.site.org/a', 'seen=1; cf_clearance=good'),
+      ]);
+      expect(pages.opened, 0);
+      expect(store['site.org']!.browserOnly, isFalse);
+    });
+
+    test('that has lapsed at the site is solved again, and the site is not '
+        'taken for one that lets only the browser through', () async {
+      var now = DateTime(2026, 10, 10, 12);
+      store = ClearanceStore(clock: () => now);
+      build(
+        _HttpToo(),
+        pageList: [FakePage(_clears(value: 'good'), cookieDomain: '.site.org')],
+      );
+      clear('lapsed');
+      now = now.add(const Duration(minutes: 10));
+      final response = await dio.get<String>('http://www.site.org/a');
+      expect(response.data, 'results over https');
+      expect(pages.pages.single.loaded, 'https://www.site.org/a');
+      expect(store['site.org']!.browserOnly, isFalse);
+    });
+
+    test('is asked again over https when http meets a check without it: '
+        'nothing is solved, and nothing held against it', () async {
+      var now = DateTime(2026, 10, 10, 12);
+      store = ClearanceStore(clock: () => now);
+      build(_HttpToo(sendsOn: false));
+      clear('good');
+      now = now.add(const Duration(minutes: 3));
+      final response = await dio.get<String>(
+        'http://www.site.org/a',
+        queryParameters: {'q': '1'},
+      );
+      expect(response.data, 'results over https');
+      expect(site.requests, [
+        ('http://www.site.org/a?q=1', 'seen=1'),
+        ('https://www.site.org/a?q=1', 'seen=1; cf_clearance=good'),
+      ]);
+      expect(pages.opened, 0);
+      final held = store['site.org']!;
+      expect(held.cookies, hasLength(2));
+      expect(held.lifetime, isNull);
+      expect(held.browserOnly, isFalse);
+    });
+
+    test('that has lapsed meanwhile is solved over https, though http met the '
+        'check first', () async {
+      var now = DateTime(2026, 10, 10, 12);
+      store = ClearanceStore(clock: () => now);
+      build(
+        _HttpToo(sendsOn: false),
+        pageList: [FakePage(_clears(value: 'good'), cookieDomain: '.site.org')],
+      );
+      clear('lapsed');
+      now = now.add(const Duration(hours: 1));
+      final response = await dio.get<String>('http://www.site.org/a');
+      expect(response.data, 'results over https');
+      expect(pages.pages.single.loaded, 'https://www.site.org/a');
+      expect(store['site.org']!.browserOnly, isFalse);
+    });
+
+    test(
+      'that a check over http earns takes its request to https, and the '
+      'site is not taken for one that lets only the browser through',
+      () async {
+        build(
+          _HttpToo(sendsOn: false),
+          pageList: [
+            FakePage(const [
+              Step.check(),
+              Step.check(),
+              Step(
+                'Example',
+                cookies: [
+                  StoredCookie(
+                    name: 'cf_clearance',
+                    value: 'good',
+                    domain: '.site.org',
+                    secure: true,
+                  ),
+                ],
+              ),
+            ]),
+          ],
+        );
+        final response = await dio.get<String>('http://www.site.org/a');
+        expect(response.data, 'results over https');
+        expect(site.requests, [
+          ('http://www.site.org/a', ''),
+          ('https://www.site.org/a', 'cf_clearance=good'),
+        ]);
+        expect(pages.pages.single.loaded, 'http://www.site.org/a');
+        expect(store['site.org']!.browserOnly, isFalse);
+      },
+    );
+
+    test("that is another host's own has no say over http here: the check is "
+        'solved where it was met', () async {
+      var now = DateTime(2026, 10, 10, 12);
+      store = ClearanceStore(clock: () => now);
+      build(
+        _HttpToo(sendsOn: false),
+        pageList: [FakePage(_clears(value: 'good'), cookieDomain: '.site.org')],
+      );
+      store.recordSolve(
+        'site.org',
+        cookies: const [
+          StoredCookie(
+            name: 'cf_clearance',
+            value: 'good',
+            domain: 'www.site.org',
+            secure: true,
+          ),
+        ],
+        agent: 'Engine/1.0',
+        url: 'https://www.site.org/',
+      );
+      now = now.add(const Duration(minutes: 10));
+      final response = await dio.get<String>('http://old.site.org/a');
+      expect(response.data, 'results over http');
+      expect(pages.pages.single.loaded, 'http://old.site.org/a');
+      expect(site.requests, [
+        ('http://old.site.org/a', ''),
+        ('http://old.site.org/a', 'cf_clearance=good'),
+      ]);
+    });
+
+    test('has nowhere to go at an http address with a port of its own: the '
+        'check is the answer, and nothing is sent twice', () async {
+      build(_HttpToo(sendsOn: false));
+      clear('good');
+      final response = await dio.post<String>(
+        'http://www.site.org:8080/a',
+        data: 'x',
+      );
+      expect(response.statusCode, 403);
+      expect(site.requests, [('http://www.site.org:8080/a', 'seen=1')]);
+      expect(pages.opened, 0);
+      expect(store['site.org']!.cookies, hasLength(2));
+      expect(store['site.org']!.browserOnly, isFalse);
+    });
+
+    test('an answer over http is no proof of it, and an extension that sends '
+        'one of its cookies itself takes it to https alone', () async {
+      build(_HttpToo(sendsOn: false, open: true));
+      clear('good');
+      const own = {'Cookie': 'cf_clearance=good; own=1'};
+      await dio.get<String>(
+        'http://www.site.org/a',
+        options: Options(headers: own),
+      );
+      expect(store['site.org']!.lastAcceptedAt, isNull);
+      await dio.get<String>(
+        'https://www.site.org/a',
+        options: Options(headers: own),
+      );
+      expect(store['site.org']!.lastAcceptedAt, isNotNull);
+      expect(site.requests, [
+        ('http://www.site.org/a', 'own=1; seen=1'),
+        ('https://www.site.org/a', 'cf_clearance=good; own=1; seen=1'),
+      ]);
+    });
+
+    test('goes to no other host over http either, when an extension sends it '
+        'there itself', () async {
+      build(_HttpToo(sendsOn: false, open: true));
+      clear('good');
+      for (final address in [
+        'http://cdn.other.com/a',
+        'https://cdn.other.com/a',
+      ]) {
+        await dio.get<String>(
+          address,
+          options: Options(headers: {'Cookie': 'cf_clearance=good; own=1'}),
+        );
+      }
+      expect(site.requests, [
+        ('http://cdn.other.com/a', 'own=1'),
+        ('https://cdn.other.com/a', 'cf_clearance=good; own=1'),
+      ]);
+    });
+
+    test("a site's own Secure cookies stay off its http addresses, and off "
+        "another site's too, but for a plain mark", () async {
+      build(_HttpToo(sendsOn: false, open: true));
+      store.recordSolve(
+        'site.org',
+        cookies: const [
+          StoredCookie(
+            name: 'age_verified',
+            value: '1',
+            domain: '.site.org',
+            secure: true,
+          ),
+          StoredCookie(
+            name: 'sid',
+            value: 'a7',
+            domain: '.site.org',
+            secure: true,
+          ),
+        ],
+        agent: 'Engine/1.0',
+        url: 'https://www.site.org/',
+      );
+      for (final address in ['http://www.site.org/a', 'http://b.other.com/a']) {
+        await dio.get<String>(
+          address,
+          options: Options(
+            headers: {'Cookie': 'age_verified=1; sid=a7; own=1'},
+          ),
+        );
+      }
+      expect(site.requests, [
+        ('http://www.site.org/a', 'own=1'),
+        ('http://b.other.com/a', 'age_verified=1; own=1'),
+      ]);
+    });
+
+    test('takes what signs in back to https with it, where a redirect had led '
+        'off it to a check', () async {
+      build(_HttpToo());
+      clear('good');
+      final links = _Links((options) {
+        if (options.uri.path == '/b') return ResponseBody.fromString('b', 200);
+        final open = Uri.parse('http://www.site.org/b');
+        return ResponseBody.fromString(
+          '<html><title>Just a moment...</title></html>',
+          403,
+          headers: {
+            'server': ['cloudflare'],
+            'cf-mitigated': ['challenge'],
+          },
+        )..redirects = [RedirectRecord(302, 'GET', open)];
+      });
+      dio.httpClientAdapter = links;
+      final response = await dio.get<String>(
+        'https://www.site.org/a',
+        options: Options(headers: {'authorization': 'Bearer own'}),
+      );
+      expect(response.data, 'b');
+      expect('${links.requests.last.uri}', 'https://www.site.org/b');
+      expect(links.requests.last.headers['authorization'], 'Bearer own');
     });
   });
 
@@ -1279,6 +2352,14 @@ void main() {
       expect(store.movedTo('www.old.com'), isNull);
     });
 
+    test("a name and password in the old address stay behind: they were the "
+        "old site's", () async {
+      build(_Moved()..newOpen = true);
+      store.recordMove('www.old.com', Uri.parse('https://www.new.org'));
+      await dio.get<String>('https://me:word@www.old.com/a?b=1');
+      expect(site.requests, [Uri.parse('https://www.new.org/a?b=1')]);
+    });
+
     test('a dead new domain drops the move, and the old address is asked '
         'once', () async {
       build(_Moved()..newDown = true);
@@ -1290,6 +2371,38 @@ void main() {
         Uri.parse('https://www.new.org/a'),
         Uri.parse('https://www.old.com/a'),
       ]);
+    });
+
+    test('a dead new domain: the old address gets the request as it was, and '
+        'nothing of the new one\'s clearance', () async {
+      build(_Moved()..newDown = true);
+      store
+        ..recordMove('www.old.com', Uri.parse('https://www.new.org'))
+        ..recordSolve(
+          'new.org',
+          cookies: const [
+            StoredCookie(
+              name: 'cf_clearance',
+              value: 'good',
+              domain: '.new.org',
+              secure: true,
+            ),
+          ],
+          agent: 'Engine/1.0',
+          url: 'https://www.new.org/',
+        );
+      await dio.get<String>(
+        'http://www.old.com/a',
+        options: Options(
+          headers: {'Cookie': 'sid=1', 'authorization': 'Bearer old'},
+        ),
+      );
+      expect(site.requests, [
+        Uri.parse('https://www.new.org/a'),
+        Uri.parse('http://www.old.com/a'),
+      ]);
+      expect(site.cookies, ['cf_clearance=good', 'sid=1']);
+      expect(site.signedIn, [null, 'Bearer old']);
     });
 
     test('a move is its host\'s: the old site\'s other hosts stay where '
@@ -1341,15 +2454,57 @@ void main() {
     });
 
     test('a request sent where its site moved leaves its own cookies '
-        'behind', () async {
+        'behind, and what signs in there', () async {
       build(_Moved());
-      final options = Options(headers: {'Cookie': 'session=old'});
+      final options = Options(
+        headers: {
+          'Cookie': 'session=old',
+          'authorization': 'Bearer old',
+          'X-Mine': '1',
+        },
+      );
       await dio.get<String>('https://www.old.com/a', options: options);
       expect(site.cookies.last, isNot(contains('session=old')));
+      expect(site.signedIn, ['Bearer old', null]);
       await dio.get<String>('https://www.old.com/b', options: options);
       expect(site.requests.last.host, 'www.new.org');
       expect(site.cookies.last, isNot(contains('session=old')));
       expect(site.cookies.last, contains('cf_clearance=good'));
+      expect(site.signedIn, ['Bearer old', null, null]);
+    });
+
+    test('what signs in stays out of a page of another site that a redirect '
+        'led to', () async {
+      final page = FakePage(
+        const [Step('Example')],
+        cookieDomain: '.new.org',
+        onFetch: (request) async => InPageResponse(
+          status: 200,
+          url: Uri.parse(request.url),
+          headers: const {},
+          body: 'from the page',
+        ),
+      );
+      build(_Moved(codes: const [302]), pageList: [page]);
+      // Let through a moment ago without a cookie, and it checks again.
+      store.recordSolve(
+        'new.org',
+        cookies: const [],
+        agent: 'Engine/1.0',
+        url: 'https://www.new.org/',
+      );
+      final response = await dio.get<String>(
+        'https://www.old.com/a',
+        options: Options(
+          headers: {'authorization': 'Bearer old', 'X-Mine': '1'},
+        ),
+      );
+      expect(response.data, 'from the page');
+      final names = page.fetched.single.headers.keys.map(
+        (name) => name.toLowerCase(),
+      );
+      expect(names, contains('x-mine'));
+      expect(names, isNot(contains('authorization')));
     });
 
     // GitHub sends a repository's raw address to github.com, path kept, for
@@ -1396,6 +2551,56 @@ void main() {
       expect(solver.parallel, ClearanceSolver.defaultParallel);
       expect(solver.keptOrigins, ClearanceSolver.defaultParallel - 1);
     });
+
+    testWidgets('back from the store with a newer browser, a site that stopped '
+        'at the old one is asked again; with the old one it stays', (
+      tester,
+    ) async {
+      const update = MethodChannel('skystream/browser_update');
+      // Without an answer of the test's own the engine gives one, in its time.
+      const browser =
+          'dev.flutter.pigeon.challenge_browser.PageHostApi.capabilities';
+      final messenger = tester.binding.defaultBinaryMessenger
+        ..setMockMethodCallHandler(update, (_) async => true)
+        ..setMockMessageHandler(browser, (_) async => null);
+      addTearDown(
+        () => messenger
+          ..setMockMethodCallHandler(update, null)
+          ..setMockMessageHandler(browser, null),
+      );
+      final solver = _solver(store, PageFactory(const []).call)
+        ..engineOutdated = true;
+      solver.checks
+        ..update('old.example.com', CheckState.outdated)
+        ..update('blocked.example.com', CheckState.blocked);
+      Clearance.instance.debugUse(
+        store: store,
+        siteKeys: _keys,
+        solver: solver,
+      );
+      Future<void> visitStore() async {
+        await Clearance.instance.updateBrowser();
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+      }
+
+      await visitStore();
+      expect(solver.checks['old.example.com']!.state, CheckState.outdated);
+
+      solver.engineOutdated = false;
+      await visitStore();
+      expect(solver.checks['old.example.com']!.state, CheckState.cleared);
+      expect(solver.checks['blocked.example.com']!.state, CheckState.blocked);
+    });
   });
 
   group('ClearanceInterceptor', () {
@@ -1441,6 +2646,119 @@ void main() {
           options: Options(headers: {'Accept': 'application/json'}),
         );
         expect(pages.pages.single.loaded, 'https://www.example.com:8443/');
+      },
+    );
+
+    // dart:io tells of such a redirect as the site wrote it, with no host.
+    test('a check behind a redirect that names a path alone is solved on its '
+        'site', () async {
+      build();
+      dio.httpClientAdapter = _Links((options) {
+        if ('${options.headers['Cookie']}'.contains('cf_clearance=good')) {
+          return ResponseBody.fromString('at ${options.uri}', 200);
+        }
+        return ResponseBody.fromString(
+          '',
+          403,
+          headers: {
+            'cf-mitigated': ['challenge'],
+          },
+        )..redirects = [RedirectRecord(302, 'GET', Uri.parse('/en/?a=b'))];
+      });
+      final response = await dio.get<String>('https://www.example.com/');
+      expect(response.data, 'at https://www.example.com/en/?a=b');
+      expect(pages.pages.single.loaded, 'https://www.example.com/en/?a=b');
+      expect(store.all.single.site, 'example.com');
+    });
+
+    // The store is a file in clear, and such an address can hold a person's
+    // key: an add-on's has it in its path, a scraper's in its query.
+    test(
+      'the try opens the root for an API call and files that, cleared or not; '
+      'a page is opened whole, and filed without its query',
+      () async {
+        const page = 'https://www.example.com/of-one-person/list';
+        const own = '$page?for=them';
+        const root = 'https://www.example.com/';
+        Future<(String?, String?)> openedAndFiledFor(
+          Options options, {
+          required List<Step> check,
+        }) async {
+          store.clear();
+          build(pageList: [FakePage(check)]);
+          await dio.request<String>(
+            own,
+            options: options.copyWith(validateStatus: (_) => true),
+          );
+          final filed = store['example.com']!.checkUrl;
+          await solver.dispose();
+          return (pages.pages.single.loaded, filed);
+        }
+
+        final json = Options(headers: {'Accept': 'application/json'});
+        for (final check in [
+          _clears(value: 'good'),
+          const [Step.check()],
+        ]) {
+          for (final (options, opened, filed) in [
+            (json, root, root),
+            (Options(method: 'POST'), root, root),
+            (Options(), own, page),
+          ]) {
+            expect(await openedAndFiledFor(options, check: check), (
+              opened,
+              filed,
+            ));
+          }
+        }
+      },
+    );
+
+    test(
+      "an extension's request opens its own address once the root's clearance "
+      "didn't help; an add-on's and the app's own never do",
+      () async {
+        const own = 'https://www.example.com/of-one-person/list?for=them';
+        const root = 'https://www.example.com/';
+        for (final (source, isOpened) in const [
+          ('js:one', true),
+          ('nuvio:one/two', true),
+          ('stremio:www.example.com', false),
+          (null, false),
+        ]) {
+          store.clear();
+          build(
+            pageList: [
+              FakePage(const [Step('Example')]),
+              FakePage(
+                isOpened ? _clears(value: 'good') : const [Step('Example')],
+              ),
+            ],
+          );
+          final response = await dio.get<String>(
+            own,
+            options: Options(
+              headers: {'Accept': 'application/json'},
+              extra: {ClearanceExtra.source: ?source},
+              validateStatus: (_) => true,
+            ),
+          );
+          expect(response.statusCode == 200, isOpened, reason: '$source');
+          expect(
+            [for (final page in pages.pages) page.loaded],
+            // A site that refuses all the same is asked from its own page.
+            [root, if (isOpened) own else root],
+            reason: '$source',
+          );
+          expect(pages.opened, 2, reason: '$source');
+          expect(store['example.com']!.checkUrl, root, reason: '$source');
+          expect(
+            store['example.com']!.browserOnly,
+            !isOpened,
+            reason: '$source',
+          );
+          await solver.dispose();
+        }
       },
     );
 
@@ -1530,6 +2848,212 @@ void main() {
       );
       expect(response.statusCode, 200);
       expect(pages.opened, 0);
+    });
+
+    group("a link's test (4A-R11)", () {
+      Options testing(void Function() onWait) => Options(
+        responseType: ResponseType.stream,
+        validateStatus: (_) => true,
+        extra: {
+          ClearanceExtra.linkTest: true,
+          ClearanceExtra.onWait: ({required bool waiting}) => onWait(),
+        },
+      );
+
+      test('that meets a check has it for its answer, unread: no page opens, '
+          'nobody waits, and nothing is filed', () async {
+        build();
+        var waits = 0;
+        final response = await dio.get<ResponseBody>(
+          'https://www.example.com/film.mkv',
+          options: testing(() => waits++),
+        );
+        expect(response.statusCode, 403);
+        expect(
+          await utf8.decodeStream(response.data!.stream),
+          contains('Just a moment...'),
+        );
+        expect((pages.opened, waits), (0, 0));
+        expect(site.requests, hasLength(1));
+        expect(solver.checks['example.com'], isNull);
+        expect(store['example.com'], isNull);
+      });
+
+      test('goes with the clearance of its site, but through no page of it, '
+          'though every other request there does', () async {
+        store
+          ..recordSolve(
+            'example.com',
+            cookies: const [
+              StoredCookie(
+                name: 'cf_clearance',
+                value: 'good',
+                domain: '.example.com',
+              ),
+            ],
+            agent: 'Engine/1.0',
+            url: 'https://example.com/',
+          )
+          ..markBrowserOnly('example.com');
+        build();
+        var waits = 0;
+        final response = await dio.get<ResponseBody>(
+          'https://www.example.com/film.mkv',
+          options: testing(() => waits++),
+        );
+        expect(await utf8.decodeStream(response.data!.stream), 'results');
+        expect((pages.opened, waits), (0, 0));
+        expect(
+          site.requests.single.headers['Cookie'],
+          contains('cf_clearance=good'),
+        );
+      });
+
+      /// What a test of [url] finds among [links], asked with [headers].
+      Future<LinkTestResult> tested(
+        _Links links, {
+        String url = 'https://www.example.com/film',
+        Map<String, String>? headers,
+      }) {
+        build();
+        dio.httpClientAdapter = links;
+        return LinkProbeService(dio)
+            .test(url, headers: headers, scope: CallScope());
+      }
+
+      /// [site] is cleared, and the person is signed in there, to all of it or
+      /// to [signedInTo].
+      void clear(String site, {String? signedInTo}) => store.recordSolve(
+        site,
+        cookies: [
+          StoredCookie(
+            name: 'cf_clearance',
+            value: 'of-$site',
+            domain: '.$site',
+          ),
+          StoredCookie(
+            name: 'session',
+            value: 'mine',
+            domain: signedInTo ?? '.$site',
+          ),
+        ],
+        agent: 'Engine/1.0',
+        url: 'https://$site/',
+      );
+
+      const film = LinkTestResult(LinkTestOutcome.works, bytes: 9000000);
+
+      test('gives each site on its way the cookies of its own check, and none '
+          'a person\'s sign-in', () async {
+        clear('example.com');
+        clear('files.org');
+        final links = _Links(
+          (options) => options.uri.host == 'www.example.com'
+              ? _Links.sendsTo('https://cdn.files.org/film')
+              : _Links.film(),
+        );
+        expect(await tested(links), film);
+        expect(
+          [
+            for (final RequestOptions(:uri, :headers) in links.requests)
+              (uri.host, headers['Cookie'], headers['User-Agent']),
+          ],
+          [
+            ('www.example.com', 'cf_clearance=of-example.com', 'Engine/1.0'),
+            ('cdn.files.org', 'cf_clearance=of-files.org', 'Engine/1.0'),
+          ],
+        );
+      });
+
+      test('asks at the link\'s own address, as the player does, though its '
+          'site is known to have moved: what proves who asks is for that '
+          'address alone', () async {
+        store.recordMove('www.example.com', Uri.parse('https://www.new.org'));
+        final links = _Links(
+          (options) => options.uri.host == 'www.example.com'
+              ? _Links.sendsTo('https://www.new.org/film')
+              : _Links.film(),
+        );
+        const headers = {'X-Api-Key': 'mine', 'Referer': 'https://a.test/'};
+        expect(await tested(links, headers: headers), film);
+        expect(
+          [
+            for (final RequestOptions(:uri, :headers) in links.requests)
+              (uri.host, headers['X-Api-Key'], headers['Referer']),
+          ],
+          [
+            ('www.example.com', 'mine', 'https://a.test/'),
+            ('www.new.org', null, 'https://a.test/'),
+          ],
+        );
+      });
+
+      // A site that misses a sign-in says so in its own way, also with a 404.
+      test('that gets anything but a video where a sign-in was kept back is '
+          'untested: the player sends it. One that is for another address was '
+          'not kept back', () async {
+        const untested = LinkTestResult(LinkTestOutcome.untested);
+        for (final (answer, result, untestedIfKept) in [
+          for (final status in [401, 403, 404])
+            (
+              () => ResponseBody.fromString('', status),
+              LinkTestResult(LinkTestOutcome.refused, status: status),
+              true,
+            ),
+          (
+            () => ResponseBody.fromString(
+              '<html><title>Sign in</title>',
+              200,
+              headers: {
+                'content-type': ['text/html'],
+              },
+            ),
+            const LinkTestResult(LinkTestOutcome.notVideo),
+            true,
+          ),
+          (_Links.film, film, false),
+        ]) {
+          for (final elsewhere in [null, 'account.example.com']) {
+            clear('example.com', signedInTo: elsewhere);
+            expect(
+              await tested(_Links((_) => answer())),
+              elsewhere == null && untestedIfKept ? untested : result,
+              reason: 'signed in at ${elsewhere ?? 'all of it'}',
+            );
+          }
+          // It was kept back at its first stop, and the next one, which the
+          // person has no sign-in for, answers.
+          clear('example.com');
+          expect(
+            await tested(
+              _Links(
+                (options) => options.uri.host == 'www.example.com'
+                    ? _Links.sendsTo('https://files.test/film')
+                    : answer(),
+              ),
+            ),
+            untestedIfKept ? untested : result,
+          );
+        }
+      });
+
+      test('goes with the agent its link names, however it is written, and '
+          'with its site\'s when it names none', () async {
+        clear('example.com');
+        for (final (headers, agent) in [
+          ({'User-Agent': 'Own/1'}, 'Own/1'),
+          ({'user-agent': 'Own/1'}, 'Own/1'),
+          ({'Referer': 'https://a.test/'}, 'Engine/1.0'),
+          (null, 'Engine/1.0'),
+        ]) {
+          final links = _Links((_) => _Links.film());
+          expect(await tested(links, headers: headers), film);
+          final sent = links.requests.single.headers;
+          expect(sent['User-Agent'], agent);
+          expect(sent['Cookie'], 'cf_clearance=of-example.com');
+          expect('$sent'.toLowerCase(), isNot(contains('skystream')));
+        }
+      });
     });
 
     test('a challenge is met under the extension that asked', () async {
@@ -1668,35 +3192,450 @@ void main() {
     });
 
     test(
-      'a site whose page can\'t send its requests is left alone for a while',
+      'a site whose page can\'t send its requests is left alone for a while, '
+      'once it has refused the app again and its page had a second try',
       () async {
         site.refusesClients = true;
-        final inPage = FakePage(
+        FakePage inPage() => FakePage(
           const [Step('Example')],
           onFetch: (r) async =>
               throw const InPageFetchException('TypeError: Failed to fetch'),
         );
+        final tries = [inPage(), inPage()];
         build(
           pageList: [
             FakePage(const [Step('Example')]),
-            inPage,
+            ...tries,
           ],
         );
-        final options = Options(validateStatus: (_) => true);
-        final first = await dio.get<String>(
-          'https://example.com/a',
-          options: options,
+        for (final (path, opened, state) in [
+          // The network may have gone just then.
+          ('a', 2, CheckState.cleared),
+          ('b', 3, CheckState.ineffective),
+          ('c', 3, CheckState.ineffective),
+        ]) {
+          final response = await dio.get<String>(
+            'https://example.com/$path',
+            options: Options(validateStatus: (_) => true),
+          );
+          expect(response.statusCode, 403, reason: path);
+          expect(pages.opened, opened, reason: '$path: no new solve');
+          expect(solver.checks['example.com']!.state, state, reason: path);
+        }
+        expect(
+          [
+            for (final page in tries)
+              [for (final request in page.fetched) request.url],
+          ],
+          [
+            ['https://example.com/a'],
+            // Before that counts, whether it gets through to the site at all.
+            ['https://example.com/b', 'https://example.com/'],
+          ],
         );
-        expect(first.statusCode, 403);
-        final again = await dio.get<String>(
-          'https://example.com/b',
-          options: options,
-        );
-        expect(again.statusCode, 403);
-        expect(pages.opened, 2, reason: 'no new solve, no page');
-        expect(inPage.fetched, hasLength(1));
       },
     );
+
+    group('a browser-only site that refuses without a word of a check', () {
+      const denied = '<html><h1>Access Denied</h1></html>';
+      late DateTime now;
+
+      /// The site is known to let only the browser through, and its clearance
+      /// has run out.
+      void know({
+        required List<FakePage> pageList,
+        required (int, String) refusal,
+        bool isBrowserOnly = true,
+      }) {
+        now = DateTime(2026, 12, 25);
+        store = ClearanceStore(clock: () => now);
+        site
+          ..refusesClients = true
+          ..refusal = refusal;
+        build(pageList: pageList);
+        store
+          ..recordSolve(
+            'example.com',
+            cookies: const [
+              StoredCookie(
+                name: 'cf_clearance',
+                value: 'old',
+                domain: '.example.com',
+              ),
+            ],
+            agent: 'Engine/1.0',
+            url: 'https://example.com/',
+          )
+          ..recordCheck('example.com', 'https://example.com/');
+        if (isBrowserOnly) store.markBrowserOnly('example.com');
+        now = now.add(const Duration(minutes: 5));
+      }
+
+      FakePage answers({int status = 200, String body = 'from the page'}) =>
+          FakePage(
+            const [Step('Example')],
+            onFetch: (r) async => InPageResponse(
+              status: status,
+              url: Uri.parse(r.url),
+              headers: const {'server': 'cloudflare'},
+              body: body,
+            ),
+          );
+
+      final any = Options(validateStatus: (_) => true);
+
+      test('is solved, and its page asked', () async {
+        know(
+          refusal: (403, denied),
+          pageList: [
+            FakePage(_clears(value: 'good')),
+            answers(),
+          ],
+        );
+        final response = await dio.get<String>('https://example.com/a');
+        expect(response.data, 'from the page');
+        expect(solver.checks['example.com']!.state, CheckState.cleared);
+      });
+
+      test('needs a person where its check does', () async {
+        know(
+          refusal: (403, denied),
+          pageList: [
+            FakePage(const [Step.check()]),
+          ],
+        );
+        final response = await dio.get<String>(
+          'https://example.com/a',
+          options: any,
+        );
+        expect(response.statusCode, 403);
+        expect(response.data, denied);
+        expect(solver.checks['example.com']!.state, CheckState.needsYou);
+      });
+
+      test(
+        'and what its own page is refused is its answer, asked for once',
+        () async {
+          final page = answers(status: 403, body: denied);
+          know(
+            refusal: (403, denied),
+            pageList: [
+              FakePage(_clears(value: 'good')),
+              page,
+            ],
+          );
+          for (final path in ['a', 'b']) {
+            final response = await dio.get<String>(
+              'https://example.com/$path',
+              options: any,
+            );
+            expect(response.statusCode, 403);
+            expect(response.data, denied);
+          }
+          expect(page.fetched, hasLength(2));
+          expect(
+            pages.opened,
+            2,
+            reason: 'one solve, and one page to ask from',
+          );
+          expect(solver.checks['example.com']!.state, CheckState.cleared);
+        },
+      );
+
+      test('nor when that comes as a stream', () async {
+        final page = answers(status: 403, body: denied);
+        know(
+          refusal: (403, denied),
+          pageList: [
+            FakePage(_clears(value: 'good')),
+            page,
+          ],
+        );
+        final response = await dio.get<ResponseBody>(
+          'https://example.com/a',
+          options: Options(
+            responseType: ResponseType.stream,
+            validateStatus: (_) => true,
+          ),
+        );
+        expect(response.statusCode, 403);
+        expect(
+          utf8.decode([
+            await for (final part in response.data!.stream) ...part,
+          ]),
+          denied,
+        );
+        expect(page.fetched, hasLength(1));
+        expect(pages.opened, 2);
+      });
+
+      test('while its clearance holds, a refusal is that request\'s own: no '
+          'solve, and the clearance stays', () async {
+        know(
+          refusal: (403, denied),
+          pageList: [
+            FakePage(const [Step('Docs', href: 'https://docs.example.com/')]),
+          ],
+        );
+        store
+          ..recordSolve(
+            'example.com',
+            cookies: const [
+              StoredCookie(
+                name: 'cf_clearance',
+                value: 'good',
+                domain: '.example.com',
+              ),
+            ],
+            agent: 'Engine/1.0',
+            url: 'https://example.com/',
+          )
+          ..markBrowserOnly('example.com');
+        now = now.add(const Duration(minutes: 3));
+        for (var i = 0; i < 2; i++) {
+          final response = await dio.get<String>(
+            'https://api.example.com/a',
+            options: any,
+          );
+          expect(response.data, denied);
+        }
+        expect(pages.opened, 1, reason: 'the look for its page');
+        expect(site.requests, hasLength(2));
+        expect(solver.isIneffective('example.com'), isFalse);
+        expect(store.isFresh('example.com'), isTrue);
+
+        // One that names its check is no reason either: no page could send it.
+        site.refusal = null;
+        await dio.get<String>('https://api.example.com/a', options: any);
+        expect(pages.opened, 1);
+        expect(store.isFresh('example.com'), isTrue);
+        expect(
+          solver.checks['example.com'],
+          isNull,
+          reason: 'no row waits for a check that nobody makes',
+        );
+      });
+
+      test('nor is one that changes something sent from a page again: the site '
+          'may have it, though the page said nothing', () async {
+        for (final (method, tries) in [('POST', 1), ('GET', 2)]) {
+          final posts = <InPageRequest>[];
+          FakePage silent() => FakePage(
+            const [Step('Example')],
+            onFetch: (r) async {
+              if (!r.url.endsWith('/a')) throw TimeoutException('gone');
+              posts.add(r);
+              throw TimeoutException('no answer');
+            },
+          );
+          know(refusal: (403, denied), pageList: [silent(), silent()]);
+          store
+            ..recordSolve(
+              'example.com',
+              cookies: const [
+                StoredCookie(
+                  name: 'cf_clearance',
+                  value: 'good',
+                  domain: '.example.com',
+                ),
+              ],
+              agent: 'Engine/1.0',
+              url: 'https://example.com/',
+            )
+            ..markBrowserOnly('example.com');
+          final response = await dio.request<String>(
+            'https://example.com/a',
+            data: method == 'POST' ? 'a=1' : null,
+            options: any.copyWith(method: method),
+          );
+          expect(response.data, denied, reason: method);
+          expect(posts, hasLength(tries), reason: method);
+          expect(
+            solver.isIneffective('example.com'),
+            method == 'GET',
+            reason: method,
+          );
+        }
+      });
+
+      test('one that no page can send isn\'t solved for', () async {
+        for (final data in [
+          FormData.fromMap({'a': '1'}),
+          [0xFF, 0xFE],
+        ]) {
+          know(refusal: (403, denied), pageList: const []);
+          final sent = site.requests.length;
+          final response = await dio.post<String>(
+            'https://example.com/a',
+            data: data,
+            options: any,
+          );
+          expect(response.statusCode, 403);
+          expect(pages.opened, 0, reason: '${data.runtimeType}');
+          expect(site.requests, hasLength(sent + 1));
+        }
+      });
+
+      test('but not when it is another answer, or another site\'s', () async {
+        for (final (what, refusal, isBrowserOnly) in [
+          ('a block page', (403, 'Sorry, you have been blocked'), true),
+          ('too much to do', (503, denied), true),
+          ('nothing there', (404, denied), true),
+          ('any site', (403, denied), false),
+        ]) {
+          know(
+            refusal: refusal,
+            isBrowserOnly: isBrowserOnly,
+            pageList: [FakePage(_clears(value: 'good'))],
+          );
+          final response = await dio.get<String>(
+            'https://example.com/a',
+            options: any,
+          );
+          expect(response.statusCode, refusal.$1, reason: what);
+          expect(pages.opened, 0, reason: what);
+        }
+      });
+    });
+
+    test('a site whose page can\'t send because the network is gone is asked '
+        'again as soon as it is back', () async {
+      site.refusesClients = true;
+      FakePage inPage() => FakePage(
+        const [Step('Example')],
+        onFetch: (r) async => site.isGone
+            ? throw const InPageFetchException('TypeError: Failed to fetch')
+            : InPageResponse(
+                status: 200,
+                url: Uri.parse(r.url),
+                headers: const {'content-type': 'text/html'},
+                body: 'from the page',
+              ),
+      );
+      build(
+        pageList: [
+          FakePage(const [Step('Example')]),
+          inPage(),
+          inPage(),
+        ],
+      );
+      Future<String?> ask() async =>
+          (await dio.get<String>('https://example.com/a')).data;
+      expect(await ask(), 'from the page');
+
+      site.isGone = true;
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          ask(),
+          throwsA(
+            isA<DioException>().having(
+              (e) => e.type,
+              'type',
+              DioExceptionType.connectionError,
+            ),
+          ),
+        );
+      }
+      expect(pages.opened, 2, reason: 'no page is waited for meanwhile');
+
+      site.isGone = false;
+      expect(await ask(), 'from the page');
+      expect(pages.opened, 3);
+      expect(
+        solver.checks['example.com']!.state,
+        isNot(CheckState.ineffective),
+      );
+    });
+
+    test('an answer from before the network went says nothing of the page: a '
+        'site that has only just refused the app is not held for it', () async {
+      site.refusesClients = true;
+      FakePage inPage() => FakePage(
+        const [Step('Example')],
+        onFetch: (r) async => site.isGone
+            ? throw const InPageFetchException('TypeError: Failed to fetch')
+            : InPageResponse(
+                status: 200,
+                url: Uri.parse(r.url),
+                headers: const {'content-type': 'text/html'},
+                body: 'from the page',
+              ),
+      );
+      final first = inPage();
+      build(
+        pageList: [
+          FakePage(_clears(value: 'good')),
+          first,
+          inPage(),
+        ],
+      );
+      // Solved, refused all the same, and gone as its page is asked.
+      site.goesAfter = 2;
+      Future<Response<String>> ask() => dio.get<String>(
+        'https://example.com/a',
+        options: Options(validateStatus: (_) => true),
+      );
+      expect((await ask()).statusCode, 403);
+      expect(first.fetched, hasLength(1));
+      expect(solver.isIneffective('example.com'), isFalse);
+
+      site
+        ..isGone = false
+        ..goesAfter = null;
+      expect((await ask()).data, 'from the page');
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(pages.opened, 3);
+    });
+
+    test('a page that takes the solve past its freshness to fail gets its '
+        'second try with the same clearance, and no new solve', () async {
+      for (final isBack in [true, false]) {
+        var now = DateTime(2026, 12, 25);
+        store = ClearanceStore(clock: () => now);
+        site = _Site()..refusesClients = true;
+        store
+          ..recordSolve(
+            'example.com',
+            cookies: const [
+              StoredCookie(
+                name: 'cf_clearance',
+                value: 'good',
+                domain: '.example.com',
+              ),
+            ],
+            agent: 'Engine/1.0',
+            url: 'https://example.com/',
+          )
+          ..markBrowserOnly('example.com');
+        now = now.add(const Duration(seconds: 65));
+        var tries = 0;
+        FakePage slow() => FakePage(
+          const [Step('Example')],
+          onFetch: (r) async {
+            if (++tries == 2 && isBack) {
+              return InPageResponse(
+                status: 200,
+                url: Uri.parse(r.url),
+                headers: const {'content-type': 'text/html'},
+                body: 'from the page',
+              );
+            }
+            now = now.add(const Duration(seconds: 30));
+            throw const InPageFetchException('TypeError: Failed to fetch');
+          },
+        );
+        build(pageList: [slow(), slow()]);
+        final reply = await dio.get<String>(
+          'https://example.com/a',
+          options: Options(validateStatus: (_) => true),
+        );
+        final why = 'back: $isBack';
+        expect(reply.statusCode, isBack ? 200 : 403, reason: why);
+        expect(solver.isIneffective('example.com'), !isBack, reason: why);
+        expect(pages.opened, 2, reason: '$why: its own page alone');
+        expect(store.isFresh('example.com'), isTrue, reason: why);
+      }
+    });
 
     test(
       'a site even its page can\'t get through is left alone for a while',
@@ -1733,6 +3672,111 @@ void main() {
         expect(inPage.fetched, hasLength(1));
       },
     );
+
+    test('requests that a browser-only site\'s page meets a check with share '
+        'one solve, and are answered from the page after all', () async {
+      var now = DateTime(2026, 12, 25);
+      store = ClearanceStore(clock: () => now);
+      site.refusesClients = true;
+      var lapsed = false;
+      final page = FakePage(
+        const [Step('Example')],
+        onFetch: (r) async => InPageResponse(
+          status: lapsed ? 403 : 200,
+          url: Uri.parse(r.url),
+          headers: {if (lapsed) 'cf-mitigated': 'challenge'},
+          body: 'from the page',
+        ),
+      );
+      build(
+        pageList: [
+          FakePage(_clears(value: 'good')),
+          page,
+          FakePage(_clears(value: 'newer')),
+        ],
+      );
+      await dio.get<String>('https://example.com/first');
+      expect(store['example.com']!.browserOnly, isTrue);
+      now = now.add(const Duration(minutes: 5));
+      lapsed = true;
+      // The site lets the page through again with the new clearance.
+      store.changes.listen((_) {
+        if (store['example.com']?.cookies.firstOrNull?.value == 'newer') {
+          lapsed = false;
+        }
+      });
+      final answers = await Future.wait([
+        dio.get<String>('https://example.com/a'),
+        dio.get<String>('https://example.com/b'),
+      ]);
+      expect(answers.map((a) => a.data), everyElement('from the page'));
+      expect(pages.opened, 3, reason: 'one solve, and the page that was open');
+      expect(solver.checks['example.com']!.state, CheckState.cleared);
+    });
+
+    test('a browser-only site whose check wants a person again says so at '
+        'once, and goes on through the page once they verified', () async {
+      var now = DateTime(2026, 12, 25);
+      store = ClearanceStore(clock: () => now);
+      site.refusesClients = true;
+      final answers = FakePage(
+        const [Step('Example')],
+        onFetch: (r) async => InPageResponse(
+          status: 200,
+          url: Uri.parse(r.url),
+          headers: const {'content-type': 'text/html'},
+          body: 'from the page',
+        ),
+      );
+      final asked = FakePage(const [Step.check()]);
+      build(
+        pageList: [
+          // The clearance ran out on the site's side: its page shows the check.
+          FakePage(const [Step.check()]),
+          asked,
+          answers,
+        ],
+      );
+      store
+        ..recordSolve(
+          'example.com',
+          cookies: const [
+            StoredCookie(
+              name: 'cf_clearance',
+              value: 'old',
+              domain: '.example.com',
+            ),
+          ],
+          agent: 'Engine/1.0',
+          url: 'https://example.com/',
+        )
+        ..markBrowserOnly('example.com');
+      now = now.add(const Duration(minutes: 5));
+      final options = Options(validateStatus: (_) => true);
+      final first = await dio.get<String>(
+        'https://example.com/list',
+        options: options,
+      );
+      expect(first.statusCode, 403);
+      expect(solver.checks['example.com']!.state, CheckState.needsYou);
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(asked.loaded, 'https://example.com/list');
+
+      solver.presenter =
+          ({required page, required site, required cleared}) async {
+            asked.clearNow();
+            await cleared;
+            return ChallengeSheetResult.verified;
+          };
+      final verified = await solver.verify('example.com');
+      expect(verified.result, SolveResult.cleared);
+      final again = await dio.get<String>(
+        'https://example.com/list',
+        options: options,
+      );
+      expect(again.data, 'from the page');
+      expect(solver.checks['example.com']!.state, CheckState.cleared);
+    });
 
     test('a retry that fails leaves the challenge readable', () async {
       site.failCleared = true;
@@ -1820,9 +3864,49 @@ void main() {
   });
 
   group('sendFromPage', () {
+    late DateTime now;
+
+    setUp(() {
+      now = DateTime(2026, 12, 25);
+      store = ClearanceStore(clock: () => now);
+    });
+
     FakePage origin(
       Future<InPageResponse> Function(InPageRequest request) answer,
     ) => FakePage(const [Step('Example')], onFetch: answer);
+
+    /// The site, which lets only the browser through, is cleared now.
+    void clear([String value = 'good']) => store
+      ..recordSolve(
+        'example.com',
+        cookies: [
+          StoredCookie(
+            name: 'cf_clearance',
+            value: value,
+            domain: '.example.com',
+          ),
+        ],
+        agent: 'Engine/1.0',
+        url: 'https://example.com/',
+      )
+      ..markBrowserOnly('example.com');
+
+    final url = Uri.parse('https://example.com/a');
+    const request = InPageRequest('https://example.com/a');
+
+    InPageResponse answered(InPageRequest request) => InPageResponse(
+      status: 200,
+      url: Uri.parse(request.url),
+      headers: const {},
+      body: 'from the page',
+    );
+
+    InPageResponse refused(InPageRequest request) => InPageResponse(
+      status: 403,
+      url: Uri.parse(request.url),
+      headers: const {'cf-mitigated': 'challenge'},
+      body: '',
+    );
 
     test(
       'sends from a page on the origin, without the headers a page may not set',
@@ -1835,6 +3919,7 @@ void main() {
             body: 'hello',
           ),
         );
+        clear();
         final solver = _solver(store, PageFactory([page]).call);
         final reply = await solver.sendFromPage(
           Uri.parse('https://example.com/a'),
@@ -1856,43 +3941,391 @@ void main() {
     );
 
     test(
-      'a site that refuses its own page is held, and not asked again meanwhile',
+      'a site that refuses its own page right after a solve is held, and not '
+      'asked again meanwhile',
       () async {
-        var fetches = 0;
-        final page = origin((request) async {
-          fetches++;
-          return InPageResponse(
-            status: 403,
-            url: Uri.parse(request.url),
-            headers: const {'cf-mitigated': 'challenge'},
-            body: '',
-          );
-        });
+        clear();
+        now = now.add(const Duration(seconds: 89));
+        final page = origin((request) async => refused(request));
         final solver = _solver(store, PageFactory([page]).call);
-        final url = Uri.parse('https://example.com/a');
-        const request = InPageRequest('https://example.com/a');
         expect(await solver.sendFromPage(url, request), isNull);
         expect(solver.isIneffective('example.com'), isTrue);
         expect(await solver.sendFromPage(url, request), isNull);
-        expect(fetches, 1);
+        expect(page.fetched, hasLength(1));
         await solver.dispose();
       },
     );
 
-    test('a page that can\'t send it holds the site too', () async {
-      final page = origin(
-        (_) async =>
-            throw const InPageFetchException('TypeError: Failed to fetch'),
-      );
+    test(
+      'a page that can\'t send it long after a solve, as on another network, '
+      'counts as lapsed; right after one its clearance stays for a second try, '
+      'as long again as a solve is fresh',
+      () async {
+        FakePage page() => origin(
+          (_) async =>
+              throw const InPageFetchException('TypeError: Failed to fetch'),
+        );
+        clear();
+        now = now.add(const Duration(seconds: 91));
+        var solver = _solver(store, PageFactory([page()]).call);
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(solver.isIneffective('example.com'), isFalse);
+        expect(store['example.com']!.hasClearance, isFalse);
+        await solver.dispose();
+
+        for (final (later, held) in [
+          (const Duration(seconds: 89), true),
+          (const Duration(seconds: 90), false),
+        ]) {
+          clear();
+          now = now.add(const Duration(seconds: 89));
+          solver = _solver(store, PageFactory([page(), page()]).call);
+          expect(solver.isJustSolved('example.com'), isTrue);
+          expect(await solver.sendFromPage(url, request), isNull);
+          expect(store['example.com']!.hasClearance, isTrue);
+          now = now.add(later);
+          expect(solver.isJustSolved('example.com'), held, reason: '$later');
+          solver.heardFrom('example.com');
+          expect(await solver.sendFromPage(url, request), isNull);
+          expect(solver.isIneffective('example.com'), held, reason: '$later');
+          expect(store['example.com']!.hasClearance, held, reason: '$later');
+          await solver.dispose();
+        }
+      },
+    );
+
+    test('one that the site sends to its www. address, off it or to https is '
+        'asked there', () async {
+      for (final (from, to) in [
+        ('https://example.com', 'https://www.example.com'),
+        ('https://www.example.com', 'https://example.com'),
+        ('http://example.com', 'https://example.com'),
+      ]) {
+        clear();
+        final page = FakePage([
+          Step('Example', href: '$to/home'),
+        ], onFetch: (request) async => answered(request));
+        final pages = PageFactory([page]);
+        final solver = _solver(store, pages.call);
+        for (final path in ['a?b=1', 'c']) {
+          final reply = await solver.sendFromPage(
+            Uri.parse('$from/$path'),
+            InPageRequest('$from/$path'),
+          );
+          expect(reply?.body, 'from the page', reason: from);
+        }
+        expect(
+          [for (final request in page.fetched) request.url],
+          ['$to/a?b=1', '$to/c'],
+        );
+        expect(pages.opened, 1);
+        await solver.dispose();
+      }
+    });
+
+    test('a request that leads where no page may follow says nothing of the '
+        'site: it is neither held nor counted as lapsed', () async {
+      for (final age in const [Duration.zero, Duration(minutes: 5)]) {
+        clear();
+        now = now.add(age);
+        final page = origin(
+          (request) async => request.url.endsWith('/a')
+              ? throw const InPageFetchException('TypeError: Failed to fetch')
+              : answered(request),
+        );
+        final solver = _solver(store, PageFactory([page, page]).call);
+        for (var i = 0; i < 3; i++) {
+          expect(await solver.sendFromPage(url, request), isNull);
+          solver.heardFrom('example.com');
+        }
+        expect(solver.isIneffective('example.com'), isFalse, reason: '$age');
+        expect(store['example.com']!.hasClearance, isTrue, reason: '$age');
+        final other = Uri.parse('https://example.com/b');
+        final reply = await solver.sendFromPage(other, InPageRequest('$other'));
+        expect(reply?.body, 'from the page', reason: '$age');
+        await solver.dispose();
+      }
+    });
+
+    test(
+      'one of its hosts that has no page says nothing of the others',
+      () async {
+        clear();
+        final pages = PageFactory([
+          FakePage(const [Step('Docs', href: 'https://docs.example.com/')]),
+          origin((request) async => answered(request)),
+          FakePage(const [Step('Docs', href: 'https://docs.example.com/')]),
+        ]);
+        final solver = _solver(store, pages.call);
+        final api = Uri.parse('https://api.example.com/a');
+        for (var i = 0; i < 2; i++) {
+          expect(await solver.sendFromPage(api, InPageRequest('$api')), isNull);
+        }
+        expect(pages.opened, 1);
+        expect(solver.hasNoPage(api), isTrue);
+        expect(solver.isIneffective('example.com'), isFalse);
+        expect(solver.awaitsAnswer('example.com'), isFalse);
+        expect(
+          (await solver.sendFromPage(url, request))?.body,
+          'from the page',
+        );
+
+        now = now.add(solver.ineffectiveHold);
+        expect(solver.hasNoPage(api), isFalse);
+        await solver.dispose();
+      },
+    );
+
+    test('one that is sent to another address, as by a network that wants a '
+        'sign-in first, holds the site only once it answered and that happens '
+        'again', () async {
+      clear();
+      final pages = PageFactory([
+        for (var i = 0; i < 2; i++)
+          FakePage(const [Step('Sign in', href: 'http://portal.test/')]),
+      ]);
+      final solver = _solver(store, pages.call);
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(solver.isIneffective('example.com'), isFalse);
+      solver.heardFrom('example.com');
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(solver.isIneffective('example.com'), isTrue);
+      expect(pages.opened, 2);
+      await solver.dispose();
+    });
+
+    test('one that nothing came to may have lost the network: no page is asked '
+        'until the site answers from outside', () async {
+      for (final isBack in [true, false]) {
+        clear();
+        var fails = true;
+        FakePage page() => origin(
+          (request) async => fails
+              ? throw const InPageFetchException('TypeError: Failed to fetch')
+              : answered(request),
+        );
+        final pages = PageFactory([page(), page()]);
+        final solver = _solver(store, pages.call);
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(solver.isIneffective('example.com'), isFalse);
+        expect(store.isFresh('example.com'), isTrue);
+        // It would be waited for, and nothing comes.
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(pages.opened, 1);
+
+        fails = !isBack;
+        solver.heardFrom('example.com');
+        final reply = await solver.sendFromPage(url, request);
+        expect(reply?.body, isBack ? 'from the page' : null);
+        expect(solver.isIneffective('example.com'), !isBack);
+        expect(pages.opened, 2);
+        await solver.dispose();
+      }
+    });
+
+    test(
+      'an answer counts after the page failed alone, for the same solve, and '
+      'until the page got something through',
+      () async {
+        clear();
+        var fails = false;
+        FakePage page() => origin(
+          (request) async => fails
+              ? throw const InPageFetchException('TypeError: Failed to fetch')
+              : answered(request),
+        );
+        final pages = PageFactory([for (var i = 0; i < 4; i++) page()]);
+        final solver = _solver(store, pages.call)..heardFrom('example.com');
+        fails = true;
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(solver.isIneffective('example.com'), isFalse, reason: 'before');
+        solver.heardFrom('example.com');
+        fails = false;
+        expect(await solver.sendFromPage(url, request), isNotNull);
+        solver.heardFrom('example.com');
+        fails = true;
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(solver.isIneffective('example.com'), isFalse, reason: 'sent');
+
+        solver.heardFrom('example.com');
+        now = now.add(const Duration(seconds: 30));
+        clear('newer');
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(solver.isIneffective('example.com'), isFalse);
+        await solver.dispose();
+      },
+    );
+
+    test('a page that never comes says nothing of the site', () async {
+      clear();
+      final page = FakePage(const [Step.blank()]);
       final solver = _solver(store, PageFactory([page]).call);
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(store.isFresh('example.com'), isTrue);
+      await solver.dispose();
+    });
+
+    test(
+      'a check that the page shows right after a solve is waited out',
+      () async {
+        clear();
+        final page = FakePage(const [
+          Step.check(),
+          Step.check(),
+          Step('Example'),
+        ], onFetch: (request) async => answered(request));
+        final solver = _solver(store, PageFactory([page]).call);
+        final reply = await solver.sendFromPage(url, request);
+        expect(reply?.body, 'from the page');
+        await solver.dispose();
+      },
+    );
+
+    test('one that stays there right after a solve holds the site', () async {
+      clear();
+      final page = FakePage(const [Step.check()]);
+      final solver = _solver(store, PageFactory([page]).call);
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(solver.isIneffective('example.com'), isTrue);
+      expect(store.isFresh('example.com'), isTrue);
+      await solver.dispose();
+    });
+
+    test('a check that the page shows later says that the clearance has '
+        'lapsed: it is dropped at once, and the site is not held', () async {
+      // The site has shown before that its clearances hold for 45 minutes.
+      clear();
+      now = now.add(const Duration(minutes: 45));
+      store.recordCheck('example.com', 'https://example.com/');
+      clear();
+      now = now.add(const Duration(seconds: 91));
+      final page = FakePage(const [Step.check()]);
+      final solver = _solver(
+        store,
+        PageFactory([page]).call,
+        giveUpAfter: const Duration(minutes: 1),
+      );
       expect(
-        await solver.sendFromPage(
-          Uri.parse('https://example.com/a'),
-          const InPageRequest('https://example.com/a'),
-        ),
+        await solver
+            .sendFromPage(url, request)
+            .timeout(const Duration(seconds: 5)),
         isNull,
       );
-      expect(solver.isIneffective('example.com'), isTrue);
+      expect(page.disposed, isTrue);
+      expect(solver.isIneffective('example.com'), isFalse);
+      final entry = store['example.com']!;
+      expect(entry.hasClearance, isFalse);
+      expect(entry.browserOnly, isTrue);
+      expect(entry.lifetime, const Duration(minutes: 45));
+      expect(entry.checkUrl, 'https://example.com/');
+      await solver.dispose();
+    });
+
+    test('so does a request that a page kept open sends later', () async {
+      clear();
+      var lapsed = false;
+      final page = origin(
+        (request) async => lapsed ? refused(request) : answered(request),
+      );
+      final solver = _solver(store, PageFactory([page]).call);
+      expect(await solver.sendFromPage(url, request), isNotNull);
+      now = now.add(const Duration(minutes: 5));
+      lapsed = true;
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(store['example.com']!.hasClearance, isFalse);
+      await solver.dispose();
+    });
+
+    test(
+      'a page that could not send a request is not used for the next one',
+      () async {
+        clear();
+        final broken = origin(
+          (_) async => throw const InPageFetchException('the renderer ended'),
+        );
+        final pages = PageFactory([
+          broken,
+          origin((request) async => answered(request)),
+        ]);
+        final solver = _solver(store, pages.call);
+        now = now.add(const Duration(minutes: 5));
+        expect(await solver.sendFromPage(url, request), isNull);
+        expect(broken.disposed, isTrue);
+        clear('newer');
+        expect(await solver.sendFromPage(url, request), isNotNull);
+        expect(pages.opened, 2);
+        await solver.dispose();
+      },
+    );
+
+    test('a request refused while another earned a new clearance is sent once '
+        'more, and the new one stays', () async {
+      clear();
+      now = now.add(const Duration(minutes: 5));
+      final page = origin((request) async {
+        final old = store['example.com']!.cookies.single.value == 'good';
+        if (old) {
+          now = now.add(const Duration(seconds: 5));
+          clear('newer');
+        }
+        return old ? refused(request) : answered(request);
+      });
+      final solver = _solver(store, PageFactory([page]).call);
+      expect((await solver.sendFromPage(url, request))?.body, 'from the page');
+      expect(page.fetched, hasLength(2));
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(store['example.com']!.cookies.single.value, 'newer');
+      await solver.dispose();
+    });
+
+    test('a request that waits for a page opened before the solve gets one of '
+        'its own', () async {
+      clear();
+      now = now.add(const Duration(minutes: 5));
+      final pages = PageFactory([
+        FakePage(const [Step.check()]),
+        origin((request) async => answered(request)),
+      ])..gate = Completer<void>();
+      final solver = _solver(
+        store,
+        pages.call,
+        callLimit: const Duration(seconds: 5),
+      );
+      final before = solver.sendFromPage(url, request);
+      await pumpEventQueue();
+      expect(pages.opened, 1);
+      clear('newer');
+      final after = solver.sendFromPage(url, request);
+      await pumpEventQueue();
+      expect(pages.opened, 1, reason: 'it waits for the page on its way');
+      pages.gate!.complete();
+      expect((await after)?.body, 'from the page');
+      expect((await before)?.body, 'from the page');
+      expect(pages.opened, 2);
+      expect(solver.isIneffective('example.com'), isFalse);
+      expect(store['example.com']!.cookies.single.value, 'newer');
+      await solver.dispose();
+    });
+
+    test('a site without a clearance is asked nothing, and no page opens for '
+        'it', () async {
+      clear();
+      now = now.add(const Duration(minutes: 5));
+      store.recordCheck('example.com', 'https://example.com/');
+      final pages = PageFactory([origin((request) async => answered(request))]);
+      final solver = _solver(store, pages.call);
+      expect(await solver.sendFromPage(url, request), isNull);
+      expect(pages.opened, 0);
+      expect(solver.isIneffective('example.com'), isFalse);
+      // A captcha of a film's asks for a person, and the clearance holds, though
+      // longer than expected.
+      clear();
+      now = now.add(const Duration(hours: 2));
+      expect(store.isFresh('example.com'), isFalse);
+      store.markNeedsPerson('example.com', 'https://example.com/');
+      expect(await solver.sendFromPage(url, request), isNotNull);
       await solver.dispose();
     });
   });
@@ -1978,6 +4411,15 @@ class _Site implements HttpClientAdapter {
   final List<RequestOptions> requests = [];
   bool sendMitigated = true;
   bool refusesClients = false;
+
+  /// The network is gone.
+  bool isGone = false;
+
+  /// After how many answers the network goes, if it does.
+  int? goesAfter;
+
+  /// What it refuses with, in place of a check: a status and a page.
+  (int, String)? refusal;
   bool needsAgent = true;
 
   /// A request with the clearance fails on the way, with no response.
@@ -1990,6 +4432,10 @@ class _Site implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
+    if (isGone) {
+      throw DioException.connectionError(requestOptions: options, reason: '');
+    }
+    isGone = requests.length == goesAfter;
     if (options.uri.path == '/forbidden') {
       return ResponseBody.fromString(
         'not yours',
@@ -2012,6 +4458,15 @@ class _Site implements HttpClientAdapter {
       );
     }
     if (cleared) return ResponseBody.fromString('results', 200);
+    if (refusal case (final status, final page)) {
+      return ResponseBody.fromString(
+        page,
+        status,
+        headers: {
+          'server': ['cloudflare'],
+        },
+      );
+    }
     return ResponseBody.fromString(
       '<html><title>Just a moment...</title><script>window._cf_chl_opt={}</script></html>',
       403,
@@ -2020,6 +4475,46 @@ class _Site implements HttpClientAdapter {
         if (sendMitigated) 'cf-mitigated': ['challenge'],
       },
     );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// Where a link leads: each request is answered as [answer] says, and kept.
+class _Links implements HttpClientAdapter {
+  _Links(this.answer);
+
+  final ResponseBody Function(RequestOptions options) answer;
+  final List<RequestOptions> requests = [];
+
+  /// The first kilobyte of a film.
+  static ResponseBody film() => ResponseBody.fromString(
+    'film',
+    206,
+    headers: {
+      'content-type': ['video/mp4'],
+      'content-range': ['bytes 0-1023/9000000'],
+    },
+  );
+
+  /// An answer that sends a request on to [address].
+  static ResponseBody sendsTo(String address) => ResponseBody.fromString(
+    '',
+    302,
+    headers: {
+      'location': [address],
+    },
+  );
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return answer(options);
   }
 
   @override
@@ -2050,8 +4545,9 @@ class _Moved implements HttpClientAdapter {
   bool newerChecks = false;
   final List<Uri> requests = [];
 
-  /// The `Cookie` header of each request, in order.
+  /// The `Cookie` header of each request, in order, and its `Authorization`.
   final List<String> cookies = [];
+  final List<String?> signedIn = [];
 
   @override
   Future<ResponseBody> fetch(
@@ -2063,6 +4559,13 @@ class _Moved implements HttpClientAdapter {
     requests.add(uri);
     final cookie = options.headers['Cookie']?.toString() ?? '';
     cookies.add(cookie);
+    signedIn.add(
+      options.headers.entries
+          .where((header) => header.key.toLowerCase() == 'authorization')
+          .firstOrNull
+          ?.value
+          ?.toString(),
+    );
     final redirects = <RedirectRecord>[];
     if (uri.host == 'www.old.com' && !newDown && !newTlsFails && !movedBack) {
       uri = uri.replace(host: 'www.new.org');
@@ -2104,6 +4607,72 @@ class _Moved implements HttpClientAdapter {
           );
     return body..redirects = redirects;
   }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// `www.site.org`, behind Cloudflare, over http too: there it sends a request
+/// on to https, or with [sendsOn] false checks it on the spot, unless it is
+/// [open].
+class _HttpToo implements HttpClientAdapter {
+  _HttpToo({this.sendsOn = true, this.open = false});
+
+  final bool sendsOn;
+  final bool open;
+
+  /// The address and the `Cookie` header of each request, in order.
+  final List<(String, String)> requests = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    var uri = options.uri;
+    var cookie = options.headers['Cookie']?.toString() ?? '';
+    requests.add(('$uri', cookie));
+    final redirects = <RedirectRecord>[];
+    if (sendsOn && uri.isScheme('http')) {
+      uri = uri.replace(scheme: 'https');
+      redirects.add(RedirectRecord(301, 'GET', uri));
+      // As dart:io follows it: no cookie goes on to another scheme.
+      cookie = '';
+    }
+    final body = open || cookie.contains('cf_clearance=good')
+        ? ResponseBody.fromString('results over ${uri.scheme}', 200)
+        : ResponseBody.fromString(
+            '<html><title>Just a moment...</title></html>',
+            403,
+            headers: {
+              'server': ['cloudflare'],
+              'cf-mitigated': ['challenge'],
+            },
+          );
+    return body..redirects = redirects;
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// Answers everything as a Cloudflare challenge would, from loopback.
+class _LoopbackChallenge implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => ResponseBody.fromString(
+    '<html><title>Just a moment...</title></html>',
+    403,
+    headers: {
+      'cf-mitigated': ['challenge'],
+      'server': ['cloudflare'],
+      Headers.contentTypeHeader: ['text/html'],
+    },
+  );
 
   @override
   void close({bool force = false}) {}

@@ -1,0 +1,12 @@
+# The files that version 3 kept from version 2 as they were and that break a rule for new code. The
+# rules skip them. One repo-relative path per line, sorted. Generated files are never listed: the
+# rules skip them by path. New files are covered automatically. A task that deletes a listed file, or
+# mends it, removes its line. No line is added.
+#
+# lib/: both import the player, which only lib/app/ may.
+# integration_test/: neither is formatted.
+
+integration_test/cloudstream/support.dart
+integration_test/device/linux_wakelock_test.dart
+lib/core/services/local_proxy_service.dart
+lib/features/settings/presentation/player_settings_provider.dart

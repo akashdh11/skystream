@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: return an error when a read is interrupted
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+Interrupted between two reads, dash_read_packet() returned 0: "here is a
+packet", but without one. An empty packet gives a parser nothing, so
+read_frame_internal() asked again, and got the same answer for as long as
+the interrupt lasted. av_read_frame() never returned, and a player that
+interrupts until its read or its seek is back hung for good.
+
+Up to 8.0 the function ended with AVERROR_EOF. AVERROR_EXIT is what hls.c
+returns when it is interrupted, and what the calls in the loop return.
+---
+ libavformat/dashdec.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 85fb709..570af9d 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -2515,7 +2515,10 @@ static int dash_read_packet(AVFormatContext *s, AVPacket *pkt)
+             return FFERROR_REDO;
+         }
+     }
+-    return ret;
++    /* 0 means "interrupted" here: a packet returns inside the loop. As an
++     * answer it would say "a packet", and av_read_frame() would ask again for
++     * ever, since that packet is empty. (Changed for SkyStream, 2026-12-22.) */
++    return ret ? ret : AVERROR_EXIT;
+ }
+
+ static int dash_close(AVFormatContext *s)

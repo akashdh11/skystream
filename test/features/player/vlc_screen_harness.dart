@@ -1,11 +1,10 @@
-/// Pumps the real [VlcPlayerScreen] over a mocked engine.
+/// Pumps the real [PlayerScreen] over a mocked engine.
 ///
-/// The screen is a hub, so standing it up means answering for the engine
-/// channel, connectivity, the wakelock and storage at once; that plumbing
-/// lives here.
+/// The screen is a hub, so standing it up means answering for the engine,
+/// connectivity, the wakelock and storage at once; that plumbing lives here.
 ///
 /// Rules every screen test has to respect:
-///  * A playing controller keeps a 1 s stall watchdog armed, and flutter_test
+///  * A playing film keeps a 1 s stall watchdog armed, and flutter_test
 ///    checks for pending timers before `addTearDown` runs. A test that ends
 ///    in healthy playback must emit a paused snapshot
 ///    (`sendEvent(tester, snapshot(state: 'paused'))`) or unmount the screen
@@ -23,51 +22,79 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nightfall/nightfall.dart'
+    show
+        DeviceClass,
+        FocusEngine,
+        NfArtworkScope,
+        NfTheme,
+        NfToastHost,
+        PassThroughArtworkUrlResolver,
+        nfAppShortcuts;
 import 'package:riverpod_annotation/riverpod_annotation.dart' show Override;
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/core/extensions/extension_manager.dart';
+import 'package:sky_core/sky_core.dart'
+    show
+        DeviceFacts,
+        Episode,
+        LaunchPicture,
+        LaunchStart,
+        MultimediaItem,
+        StreamResult;
+import 'package:sky_data/sky_data.dart' show ChosenTracks;
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider, secureStoreProvider;
+import 'package:skystream/common/device/device_facts_provider.dart';
+import 'package:skystream/common/extensions/host_checks.dart'
+    show hostChecksProvider;
+import 'package:skystream/core/network/clearance/clearance.dart' show Clearance;
 import 'package:skystream/core/services/download_service.dart';
 import 'package:skystream/core/storage/episode_watch_repository.dart';
 import 'package:skystream/core/storage/history_repository.dart';
-import 'package:skystream/core/storage/settings_repository.dart';
-import 'package:skystream/core/storage/storage_service.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
 import 'package:skystream/core/providers/device_memory.dart';
 import 'package:skystream/features/library/presentation/history_provider.dart';
+import 'package:skystream/features/player/data/registry/extension_manager.dart';
+import 'package:skystream/features/player/domain/qoe_log.dart';
+import 'package:skystream/features/player/domain/recovery_policy.dart'
+    show RecoveryLimits;
 import 'package:skystream/features/player/domain/source_check.dart';
 import 'package:skystream/features/player/domain/stream_resolver.dart'
     show ProbeOutcome;
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show SubtitleStyleBinding;
-import 'package:skystream/features/player/presentation/vlc/side_car_fetch.dart';
-import 'package:skystream/features/player/presentation/vlc/source_check_provider.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
+import 'package:skystream/features/player/application/plays_next_provider.dart';
+import 'package:skystream/features/player/application/subtitle_languages_provider.dart';
+import 'package:skystream/features/player/application/side_car_fetch.dart';
+import 'package:skystream/features/player/application/source_check_provider.dart';
+import 'package:skystream/features/player/data/nobody_there.dart';
+import 'package:skystream/features/player/data/over_ipv4.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
-import 'package:skystream/features/tracking/data/sync_manager.dart';
-import 'package:skystream/features/tracking/data/tracking_service.dart';
+import 'package:skystream/common/tracking/watch_tracker.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
-import 'fake_vlc_engine.dart';
+import '../../support/fake_watch_tracker.dart';
+import '../../support/given_player_settings.dart';
+import '../../support/memory_preferences.dart';
+import '../../support/memory_secure_store.dart';
+import '../../support/no_storage.dart';
+import '../../support/silent_cache_manager.dart';
+import 'support/played_film.dart';
+import 'support/player_finders.dart';
+import 'support/stand_in_host_checks.dart';
 
-const MethodChannel vlcChannel = MethodChannel('vlc_player');
 const MethodChannel pipChannel = MethodChannel(
   'dev.akash.skystream.player/pip',
 );
 
-/// The texture path names its own view: `create` answers with the id, so a
-/// test knows which event channel to speak on. The platform-view path takes
-/// its id from Flutter's process-wide registry, which the screen has nowhere
-/// to publish, so no test could reach that engine.
+/// The platform the screen's cases run on.
 final TargetPlatformVariant texturePlatform = TargetPlatformVariant.only(
   TargetPlatform.windows,
 );
-const int viewId = 1;
-const EventChannel engineEvents = EventChannel('vlc_player/events/$viewId');
 
 /// The quality filter asks whether the device is on Wi-Fi, and the screen
 /// watches for the network coming back. Both go through connectivity_plus,
@@ -110,11 +137,35 @@ Future<CheckResult> answeringCheck(StreamResult stream) async =>
     );
 
 /// A recovery check that finds the link gone (404): a source that fails is
-/// given up on at once, for a test about what follows a failover.
+/// given up on without another try, for a test about what follows a failover.
+/// One that has played is asked once more first ([waitGone]).
 Future<CheckResult> goneCheck(StreamResult stream) async => const CheckResult(
   kind: CheckClass.gone,
   outcome: ProbeOutcome.unhealthy,
   status: 404,
+);
+
+/// Lets the time pass in which a source that has played is asked once more, as
+/// its server said that it is gone ([goneCheck]).
+Future<void> waitGone(WidgetTester tester) async {
+  await tester.pump(const RecoveryLimits().goneCheck);
+  await settle(tester);
+}
+
+/// What a check finds when nothing answers at all: recovery waits, and asks
+/// again.
+const CheckResult noAnswer = CheckResult(
+  kind: CheckClass.network,
+  outcome: ProbeOutcome.unhealthy,
+  fault: NetworkFault.refused,
+);
+
+/// A recovery check that finds the server busy (503), and not saying for how
+/// long: recovery waits, and asks again.
+Future<CheckResult> busyCheck(StreamResult stream) async => const CheckResult(
+  kind: CheckClass.busy,
+  outcome: ProbeOutcome.unhealthy,
+  status: 503,
 );
 
 /// A 1080p television at the density Android TV reports: a 1920x1080 panel at
@@ -126,35 +177,55 @@ const Size googleTvSize = Size(960, 540);
 /// sets `devicePixelRatio = 1`, so the number here is logical dp directly.
 const Size tvSize = googleTvSize;
 
+/// The display's wakelock: whether it is kept on.
+class FakeWakelock extends WakelockPlusPlatformInterface {
+  FakeWakelock._();
+
+  /// One in the platform's place, until the test ends.
+  factory FakeWakelock.install() {
+    final before = wakelockPlusPlatformInstance;
+    addTearDown(() => wakelockPlusPlatformInstance = before);
+    return wakelockPlusPlatformInstance = FakeWakelock._();
+  }
+
+  bool held = false;
+
+  @override
+  Future<void> toggle({required bool enable}) async => held = enable;
+
+  @override
+  Future<bool> get enabled async => held;
+}
+
 /// Resume lookup and progress writing both end in Hive; this answers empty
 /// and swallows the writes instead of standing a storage stack up.
 class NoHistory extends HistoryRepository {
-  NoHistory() : super(StorageService());
+  NoHistory() : super(NoStorage());
 
   @override
   List<HistoryItem> getWatchHistory() => const <HistoryItem>[];
 
   @override
-  int getPosition(String url) => 0;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => null;
 
   @override
-  int getDuration(String url) => 0;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOfEpisode(
+    String mainUrl,
+    Episode episode,
+  ) => null;
 
   @override
-  int getEpisodePosition(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => 0;
+  String? getLastStreamUrl(String url) => null;
+
+  /// No title was finished before.
+  @override
+  bool isEnded(String url) => false;
 
   @override
-  int getEpisodeDuration(
-    String url, {
-    String? mainUrl,
-    int? season,
-    int? episode,
-  }) => 0;
+  ChosenTracks? tracksOf(String url) => null;
 
   @override
   Future<void> saveProgress(
@@ -167,6 +238,7 @@ class NoHistory extends HistoryRepository {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {}
 }
 
@@ -188,19 +260,72 @@ class MuteWatchHistory extends WatchHistory {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {}
 
   /// End of media with no next episode clears the title out of Continue
   /// Watching through here.
   @override
   Future<void> removeFromHistory(String url) async {}
+
+  @override
+  Future<void> keepTracks(String url, ChosenTracks tracks) async {}
+}
+
+/// [MuteWatchHistory] that keeps every removal and every write, each write
+/// with the number of calls the engine had been sent by then: one whose
+/// `engineCalls` is at most the place of a call in `engine.calls` was made
+/// before that call.
+class RecordingWatchHistory extends MuteWatchHistory {
+  /// Beside an engine that records its calls in [engineCalls].
+  RecordingWatchHistory(this.engineCalls, {this.onWrite});
+
+  final List<Object> engineCalls;
+
+  /// Called at each write, after it is recorded.
+  final void Function()? onWrite;
+
+  final List<({int position, int duration, int engineCalls})> writes =
+      <({int position, int duration, int engineCalls})>[];
+
+  /// The places of those [writes] that brought the history to their title. The
+  /// others only changed the place of a title that is in it.
+  final List<int> moved = <int>[];
+
+  /// The titles taken out, by their URL.
+  final List<String> removed = <String>[];
+
+  @override
+  Future<void> saveProgress(
+    MultimediaItem item,
+    int position,
+    int duration, {
+    String? lastStreamUrl,
+    String? lastEpisodeUrl,
+    int? season,
+    int? episode,
+    String? episodeTitle,
+    String? episodePosterUrl,
+    bool moves = true,
+  }) async {
+    writes.add((
+      position: position,
+      duration: duration,
+      engineCalls: engineCalls.length,
+    ));
+    if (moves) moved.add(position);
+    onWrite?.call();
+  }
+
+  @override
+  Future<void> removeFromHistory(String url) async => removed.add(url);
 }
 
 /// Every test that plays an episode to its duration reaches [PlaybackTracker]'s
 /// terminal mark-watched. The real provider is built from
 /// `storageServiceProvider`, which throws.
 class QuietEpisodeWatch extends EpisodeWatchRepository {
-  QuietEpisodeWatch() : super(StorageService(), NoHistory(), _nothingChanged);
+  QuietEpisodeWatch() : super(NoStorage(), NoHistory(), _nothingChanged);
 
   static void _nothingChanged() {}
 
@@ -217,96 +342,45 @@ class QuietEpisodeWatch extends EpisodeWatchRepository {
   bool? getExplicitState(String mainUrl, Episode episode) => null;
 }
 
-/// Both skip-segment lookups read their switch from storage before doing
-/// anything, and an episode always asks. Off, without a storage stack.
-class QuietSettings extends SettingsRepository {
-  QuietSettings() : super(StorageService());
-
-  @override
-  bool isIntroDbIntegrationEnabled() => false;
-
-  @override
-  bool isAnimeSkipIntegrationEnabled() => false;
-}
-
-/// [QuietSettings] with somewhere to keep the player's settings: what a
-/// setter of `PlayerSettingsNotifier` writes is held here and read back, so a
-/// test can change a setting the way the viewer does and see it stored.
-class MemorySettings extends QuietSettings {
-  final Map<String, Object?> stored = <String, Object?>{};
-
-  @override
-  Future<void> setPlayerSetting(String key, dynamic value) async {
-    stored[key] = value;
-  }
-
-  @override
-  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
-      stored.containsKey(key) ? stored[key] as T? : defaultValue;
-}
-
-/// The panel's subtitle style, on the real notifier in [container], built the
-/// way the screen builds it: the settings republished on every change, and
-/// the notifier asked for at each one.
-SubtitleStyleBinding subtitleStyleBindingFor(ProviderContainer container) {
-  final settings = ValueNotifier<PlayerSettings>(
-    container.read(playerSettingsProvider).requireValue,
-  );
-  addTearDown(settings.dispose);
-  container.listen<AsyncValue<PlayerSettings>>(playerSettingsProvider, (
-    _,
-    next,
-  ) {
-    final value = next.asData?.value;
-    if (value != null) settings.value = value;
-  });
-  return SubtitleStyleBinding(
-    settings: settings,
-    notifier: () => container.read(playerSettingsProvider.notifier),
-  );
-}
-
 /// A download lookup that waits to be let go.
 ///
 /// The next-episode path looks on disk before it resolves anything, so holding
 /// that lookup open is how a test sees the screen mid-advance.
+///
+/// An engine of the port gets the next episode's links asked for ahead of time,
+/// near this one's end, and that looks here too: a test that says "no advance"
+/// there compares [lookups] before and after.
 class GatedDownloads extends DownloadService {
   GatedDownloads(super.ref);
 
   final Completer<void> gate = Completer<void>();
+
+  /// How often somebody has looked.
+  int lookups = 0;
 
   @override
   Future<File?> getDownloadedFile(
     MultimediaItem item, {
     Episode? episode,
   }) async {
+    lookups++;
     await gate.future;
     return null;
   }
 }
 
-/// Answers for everything the screen talks to.
-///
-/// With no [engine], the player channel answers `create` and nothing else, and
-/// the event stream is silent until a test speaks on it with [sendEvent]. With
-/// one, the channel and the stream are the fake's, so track calls are answered
-/// from its state and `engine.emit` stamps that state into every snapshot;
-/// [sendEvent] still reaches it as long as the fake keeps the default [viewId].
-void installEngineMocks({FakeVlcEngine? engine}) {
+/// Answers for everything the screen talks to beside its engine. The [film] is
+/// what that plays, and brings the volume of the device with it.
+void installEngineMocks({PlayedFilm? film}) {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  if (engine != null) {
-    engine.install();
+  if (film != null) {
+    film.install();
+    engineStandIn?.film = film;
   } else {
-    messenger.setMockMethodCallHandler(vlcChannel, (call) async {
-      if (call.method == 'create') {
-        return <String, Object?>{'viewId': viewId, 'textureId': viewId};
-      }
-      return null;
-    });
-    messenger.setMockStreamHandler(
-      engineEvents,
-      MockStreamHandler.inline(onListen: (arguments, sink) {}),
+    messenger.setMockMethodCallHandler(
+      PlayedFilm.deviceChannel,
+      (call) async => null,
     );
   }
   messenger.setMockMessageHandler(
@@ -343,8 +417,7 @@ const Map<String, Object?> harnessMemory = <String, Object?>{
 void removeEngineMocks() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(vlcChannel, null);
-  messenger.setMockStreamHandler(engineEvents, null);
+  messenger.setMockMethodCallHandler(PlayedFilm.deviceChannel, null);
   messenger.setMockMessageHandler(wakelockToggle, null);
   messenger.setMockMethodCallHandler(pipChannel, null);
   messenger.setMockMethodCallHandler(connectivityChannel, null);
@@ -362,7 +435,24 @@ Future<void> settle(WidgetTester tester) async {
   }
 }
 
-/// One native snapshot, shaped the way the engine sends it.
+/// The engine of the test that runs: see `support/engine_driver.dart`.
+/// [pumpPlayer] puts it under the screen, and [sendSnapshot] with all that is
+/// built on it speaks for it.
+EngineStandIn? engineStandIn;
+
+abstract interface class EngineStandIn implements FilmPlayer {
+  /// Makes it the screen's engine.
+  Override get asTheEngine;
+
+  /// The place its source opens at, in milliseconds. Null for the start, and
+  /// once it has a picture.
+  int? get opensAt;
+
+  /// What it plays: the tracks are this one's.
+  set film(PlayedFilm film);
+}
+
+/// One report of the engine, as a case writes it.
 Map<String, Object?> snapshot({
   String state = 'playing',
   int position = 1500,
@@ -373,48 +463,45 @@ Map<String, Object?> snapshot({
   'duration': duration,
   'volume': 100,
   'playbackSpeed': 1.0,
-  'isReady': true,
   'isSeekable': true,
   'isLive': false,
 };
 
-/// Delivers [event] and nothing more, for tests that need to look at the very
-/// next frame.
+/// The engine reports [event] and nothing more, for tests that need to look at
+/// the very next frame.
 Future<void> sendSnapshot(
   WidgetTester tester,
   Map<String, Object?> event,
-) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    engineEvents.name,
-    engineEvents.codec.encodeSuccessEnvelope(event),
-    null,
-  );
-}
+) async => engineStandIn!.say(event);
 
-/// One engine event, as the native side would deliver it, pumped past the
-/// controller's 250ms event throttle.
+/// The engine reports [event], and time goes by for what follows it.
 Future<void> sendEvent(WidgetTester tester, Map<String, Object?> event) async {
   await sendSnapshot(tester, event);
   await tester.pump(const Duration(milliseconds: 400));
 }
 
 /// The engine reports a position that has moved, which is the only thing the
-/// screen accepts as proof that a frame exists.
+/// screen accepts as proof that a frame exists. The first is at the place the
+/// source was opened at.
 Future<void> sendFirstFrame(WidgetTester tester) =>
-    sendEvent(tester, snapshot());
+    sendEvent(tester, snapshot(position: engineStandIn!.opensAt ?? 1500));
 
-/// Reveals the controls as a viewer would, if they have hidden, and advances
-/// their fade off zero.
+/// Every failure the screen has noticed, as its log has it: how it was noticed,
+/// and what it was taken for.
+List<String> loggedFailures() => [
+  for (final event in QoeLog.latest!.events)
+    if (event.kind == QoeEventKind.error && event.fields['sign'] != null)
+      '${event.fields['sign']}: ${event.fields['detail']}',
+];
+
+/// Reveals the controls, if they have hidden, and advances their fade off zero.
+///
+/// Through the screen's own clock and not with a key press, so a test that only
+/// needs the bars does not depend on what a key does while they are down. The
+/// remote lands where that press would have put it.
 Future<void> revealPlayerControls(WidgetTester tester) async {
-  final controls = tester.widget<VlcPlayerControls>(
-    find.byType(VlcPlayerControls),
-  );
-  if (controls.chrome!.value) return;
-  await tester.sendKeyEvent(
-    LogicalKeyboardKey.select,
-    platform: 'android',
-    physicalKey: PhysicalKeyboardKey.enter,
-  );
+  if (chromeShown(tester)) return;
+  playerHooks(tester).debugChrome.poke();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 1));
 }
@@ -432,8 +519,74 @@ Future<void> sendBack(WidgetTester tester) async {
   await tester.pump();
 }
 
-/// Stands the screen up and drives it to the point where `setMedia` has been
-/// called and the engine owes a frame.
+/// [overrides], and an answer for everything else around the player that they
+/// leave out.
+///
+/// Riverpod rejects the same provider overridden twice in one scope, so every
+/// default stands down when the caller brought its own.
+List<Override> playerOverrides(
+  List<Override> overrides, {
+  required DeviceProfile profile,
+  PlayerSettings settings = const PlayerSettings(),
+}) {
+  bool brought(Object provider) =>
+      overrides.any((override) => override.origin == provider);
+
+  return [
+    if (!brought(deviceProfileProvider))
+      deviceProfileProvider.overrideWithValue(AsyncValue.data(profile)),
+    givenPlayerSettings(settings),
+    // Nothing here goes near a plugin: either the item is direct or the
+    // candidates are handed in already resolved, unless a test brings its own.
+    if (!brought(activeProviderProvider))
+      activeProviderProvider.overrideWithValue(null),
+    if (!brought(historyRepositoryProvider))
+      historyRepositoryProvider.overrideWithValue(NoHistory()),
+    if (!brought(watchHistoryProvider))
+      watchHistoryProvider.overrideWith(MuteWatchHistory.new),
+    if (!brought(episodeWatchRepositoryProvider))
+      episodeWatchRepositoryProvider.overrideWithValue(QuietEpisodeWatch()),
+    // Every setting as it comes.
+    if (!brought(preferencesProvider))
+      preferencesProvider.overrideWithValue(MemoryPreferences()),
+    // Nobody is signed in anywhere.
+    if (!brought(secureStoreProvider))
+      secureStoreProvider.overrideWithValue(MemorySecureStore()),
+    if (!brought(watchTrackerProvider))
+      watchTrackerProvider.overrideWithValue(FakeWatchTracker()),
+    // A device with memory enough for everything the player draws.
+    if (!brought(deviceFactsProvider))
+      deviceFactsProvider.overrideWithValue(
+        DeviceFacts(
+          isTv: profile.isTv,
+          isDesktopOs: profile.isDesktopOS,
+          osLowRamFlag: false,
+          is32BitUserland: false,
+          totalRamMb: 8192,
+        ),
+      ),
+    // No site asks for a check. A test that sets up the clearance means that.
+    if (!brought(hostChecksProvider) && !Clearance.instance.isReady)
+      hostChecksProvider.overrideWithValue(StandInHostChecks()),
+    // As the setting comes: the next episode starts by itself.
+    if (!brought(playsNextProvider)) playsNextProvider.overrideWithValue(true),
+    // "Auto" of the subtitle language, in an app that speaks English.
+    if (!brought(subtitleLanguagesProvider))
+      subtitleLanguagesProvider.overrideWithValue(const ['en']),
+    if (!brought(sideCarFetchProvider))
+      sideCarFetchProvider.overrideWithValue(servedSubtitle),
+    if (!brought(sourceCheckProvider))
+      sourceCheckProvider.overrideWithValue(answeringCheck),
+    if (!brought(nobodyThereProvider))
+      nobodyThereProvider.overrideWithValue((_) async => false),
+    if (!brought(answersOverIPv4Provider))
+      answersOverIPv4Provider.overrideWithValue((_) async => false),
+    ...overrides,
+  ];
+}
+
+/// Stands the screen up and drives it to the point where the engine has its
+/// source and owes a frame.
 ///
 /// [pushed] puts a page under the player so a pop has somewhere to go and a
 /// test can see that it went; the default hosts it as `home`, where Back
@@ -451,14 +604,23 @@ Future<void> sendBack(WidgetTester tester) async {
 /// [overrides] because the default below is unconditional: Riverpod rejects
 /// the same provider overridden twice in one scope, so a test that brought its
 /// own `playerSettingsProvider` would throw instead of taking effect.
+///
+/// With [pushed] the player is a page over the app's first one, and with
+/// [below] over that page too, as it is over the page of a title.
 Future<void> pumpPlayer(
   WidgetTester tester, {
   List<StreamResult>? preloadedStreams,
+  bool isPicked = false,
+  bool isSavedCopy = false,
   MultimediaItem? item,
   Episode? episode,
   String? videoUrl,
+  bool moreEpisodes = false,
+  LaunchPicture? picture,
+  LaunchStart? start,
   bool isTv = true,
   bool pushed = false,
+  Widget? below,
   List<Override> overrides = const <Override>[],
   DeviceProfile? profile,
   PlayerSettings settings = const PlayerSettings(),
@@ -482,48 +644,40 @@ Future<void> pumpPlayer(
         // Direct only when there is nothing preloaded to prefer.
         provider: preloadedStreams == null ? 'Remote' : null,
       );
-  final screen = VlcPlayerScreen(
+  final screen = PlayerScreen(
     item: media,
     videoUrl: videoUrl ?? 'https://example.com/movie.mp4',
     episode: episode,
     preloadedStreams: preloadedStreams,
+    isPicked: isPicked,
+    isSavedCopy: isSavedCopy,
+    moreEpisodes: moreEpisodes,
+    picture: picture,
+    start: start,
   );
   final navigator = GlobalKey<NavigatorState>();
-  // Riverpod rejects the same provider overridden twice in one scope, so every
-  // default below stands down when the caller brought its own.
-  bool brought(Object provider) =>
-      overrides.any((override) => override.origin == provider);
+  final on = profile ?? DeviceProfile(isTv: isTv);
+  final kit = NfTheme.build(
+    device: on.isTv
+        ? DeviceClass.tv
+        : on.isDesktopOS
+        ? DeviceClass.desktop
+        : DeviceClass.phone,
+  );
 
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [
-        deviceProfileProvider.overrideWithValue(
-          AsyncValue.data(profile ?? DeviceProfile(isTv: isTv)),
-        ),
-        playerSettingsProvider.overrideWithBuild((_, _) => settings),
-        // Nothing here goes near a plugin: either the item is direct or the
-        // candidates are handed in already resolved, unless a test brings
-        // its own.
-        if (!brought(activeProviderProvider))
-          activeProviderProvider.overrideWithValue(null),
-        if (!brought(historyRepositoryProvider))
-          historyRepositoryProvider.overrideWithValue(NoHistory()),
-        watchHistoryProvider.overrideWith(MuteWatchHistory.new),
-        if (!brought(episodeWatchRepositoryProvider))
-          episodeWatchRepositoryProvider.overrideWithValue(QuietEpisodeWatch()),
-        if (!brought(settingsRepositoryProvider))
-          settingsRepositoryProvider.overrideWithValue(QuietSettings()),
-        if (!brought(syncManagerProvider))
-          syncManagerProvider.overrideWithValue(
-            SyncManager(const <TrackingService>[]),
-          ),
-        if (!brought(sideCarFetchProvider))
-          sideCarFetchProvider.overrideWithValue(servedSubtitle),
-        if (!brought(sourceCheckProvider))
-          sourceCheckProvider.overrideWithValue(answeringCheck),
-        ...overrides,
-      ],
+      overrides: playerOverrides(
+        [?engineStandIn?.asTheEngine, ...overrides],
+        profile: on,
+        settings: settings,
+      ),
       child: MaterialApp(
+        // The kit's tokens, for the menus that open over the player.
+        theme: ThemeData(extensions: kit.extensions.values),
+        builder: aroundPages,
+        // The app's own: a held OK or Space presses a button once.
+        shortcuts: nfAppShortcuts(),
         navigatorKey: navigator,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -531,17 +685,30 @@ Future<void> pumpPlayer(
       ),
     ),
   );
-  if (pushed) {
+  for (final page in [?below, if (pushed) screen]) {
     unawaited(
       navigator.currentState!.push(
-        MaterialPageRoute<void>(builder: (_) => screen),
+        MaterialPageRoute<void>(builder: (_) => page),
       ),
     );
   }
-  // Resolution, the resume lookup, setMedia and the texture attach are all
-  // async gaps; so is the push transition.
+  // Resolution, the resume lookup and the open are all async gaps; so is the
+  // push transition.
   await settle(tester);
 }
+
+/// What the app puts round its pages: its focus engine, its toasts, and its
+/// artwork, whose pictures never come here.
+Widget aroundPages(BuildContext context, Widget? page) => FocusEngine(
+  child: NfToastHost(
+    suppressed: const AlwaysStoppedAnimation(false),
+    child: NfArtworkScope(
+      resolver: const PassThroughArtworkUrlResolver(),
+      cacheManager: SilentCacheManager(),
+      child: page!,
+    ),
+  ),
+);
 
 /// Every subtitle file the screen reads, served from memory: one line, the
 /// file's own name, on screen for the first ten hours. A test tells which

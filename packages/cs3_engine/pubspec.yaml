@@ -30,5 +30,7 @@ flutter:
   assets:
     - path: assets/engine/
       platforms: [ios, macos, windows, linux]
+    - path: assets/engine/compose/
+      platforms: [ios, macos, windows, linux]
     - path: assets/runtime/
       platforms: [macos, windows, linux]

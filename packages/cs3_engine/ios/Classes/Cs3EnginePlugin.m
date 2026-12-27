@@ -62,24 +62,30 @@ static NSString *ErrorResponse(NSString *type, NSString *message) {
 
 #pragma mark - Events
 
-/// EmbeddedEntry.emit: an event from the engine, on one of its own threads; Dart hears it on the channel.
+/// EmbeddedEntry.emit: an event from the engine, on one of its own threads; Dart hears it on the channel. Its own
+/// pool, as Reply's: the engine's threads live as long as the app and drain none of their own.
 static void JNICALL Emit(JNIEnv *env, jclass entry, jstring event) {
-  NSString *message = NSStringFrom(env, event);
-  if (message == nil) return;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [gChannel invokeMethod:@"event" arguments:message];
-  });
+  @autoreleasepool {
+    NSString *message = NSStringFrom(env, event);
+    if (message == nil) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [gChannel invokeMethod:@"event" arguments:message];
+    });
+  }
 }
 
-/// EmbeddedEntry.reply: the engine's answer to a submitted request, on one of its own threads.
+/// EmbeddedEntry.reply: the engine's answer to a submitted request, on one of its own threads, which live as long as
+/// the app and drain no pool of their own: the answer, up to megabytes, goes with this one.
 static void JNICALL Reply(JNIEnv *env, jclass entry, jlong token, jstring response) {
-  NSString *message = NSStringFrom(env, response);
-  void (^completion)(NSString *) = nil;
-  @synchronized(gPending) {
-    completion = gPending[@(token)];
-    [gPending removeObjectForKey:@(token)];
+  @autoreleasepool {
+    NSString *message = NSStringFrom(env, response);
+    void (^completion)(NSString *) = nil;
+    @synchronized(gPending) {
+      completion = gPending[@(token)];
+      [gPending removeObjectForKey:@(token)];
+    }
+    if (completion != nil) completion(message ?: ErrorResponse(@"JavaException", @"empty response"));
   }
-  if (completion != nil) completion(message ?: ErrorResponse(@"JavaException", @"empty response"));
 }
 
 #pragma mark - VM start-up
@@ -115,6 +121,9 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
     @"-Dfile.encoding=UTF-8",
     @"-Djava.awt.headless=true",
     @"-XX:+UseSerialGC",
+    // One full collection (the engine's gc, once the app is idle) shrinks the heap back to -Xms, not a step of it:
+    // the VM can't be destroyed and made again in one process (plan 2F, Ruling 2F-1).
+    @"-XX:-ShrinkHeapInSteps",
     @"-Xss8m",
     @"-Xms64m",
     @"-Xmx512m",
@@ -179,12 +188,15 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
 
 - (void)runWorker {
   while (YES) {
-    [_condition lock];
-    while (_queue.count == 0) [_condition wait];
-    dispatch_block_t job = _queue.firstObject;
-    [_queue removeObjectAtIndex:0];
-    [_condition unlock];
-    job();
+    // Each job's own pool: this thread lives as long as the app.
+    @autoreleasepool {
+      [_condition lock];
+      while (_queue.count == 0) [_condition wait];
+      dispatch_block_t job = _queue.firstObject;
+      [_queue removeObjectAtIndex:0];
+      [_condition unlock];
+      job();
+    }
   }
 }
 
@@ -264,9 +276,9 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
   [_workers submitRequest:call.arguments[@"request"]
                   dataDir:call.arguments[@"dataDir"]
                completion:^(NSString *response) {
-                 dispatch_async(dispatch_get_main_queue(), ^{
-                   result(response);
-                 });
+                 // Answered on the engine's thread, in Reply's or the worker's pool: a reply may be sent from any
+                 // thread, and the main one is also the UI's, where encoding a long answer would hold up frames.
+                 result(response);
                }];
 }
 

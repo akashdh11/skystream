@@ -2,9 +2,9 @@
 /// ones a viewer brings - a file from the device, a result found online.
 ///
 /// SkyStream reads and draws these itself (subtitle_cues.dart says why), so
-/// they are tracks of this list rather than of libVLC's. Tracks embedded in
-/// the video stay in libVLC's list, and the two never show at once: the
-/// player screen turns libVLC's subtitle off while one of these is on.
+/// they are tracks of this list rather than of the engine's. Tracks embedded in
+/// the video stay in the engine's list, and the two never show at once: the
+/// player turns the engine's subtitle off while one of these is on.
 ///
 /// A file is fetched when it is first put on screen, not when it is listed.
 /// A source can list thirty languages, and a viewer reads one.
@@ -12,6 +12,7 @@ library;
 
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 
 import 'subtitle_cues.dart';
@@ -24,12 +25,16 @@ typedef SideCarFetch = Future<List<int>?> Function(
   Map<String, String>? headers,
 );
 
+/// The headers for a request to [url], the side-car's own address or that of a
+/// part its playlist names, which can be on another site.
+typedef SideCarHeaders = Map<String, String> Function(Uri url);
+
 /// A side-car as a source describes it, before it is a track.
 typedef SideCarSource = ({
   Uri url,
   String? label,
   String? language,
-  Map<String, String>? headers,
+  SideCarHeaders? headersFor,
 });
 
 /// Where a side-car came from, which decides how long it stays.
@@ -43,6 +48,23 @@ enum SideCarOrigin {
   viewer,
 }
 
+/// The kinds of subtitle file to offer from this device's own files, by the end
+/// of their names. `sub` is MicroDVD or VobSub, whose other file is `idx`: the
+/// app can't read them. The player on Windows and Linux can, and takes the two
+/// files of a VobSub by either; those on Android and on Apple's devices refuse
+/// them all.
+List<String> subtitleFileKinds(TargetPlatform platform) => [
+  'srt',
+  'vtt',
+  'ass',
+  'ssa',
+  if (platform == TargetPlatform.windows ||
+      platform == TargetPlatform.linux) ...[
+    'sub',
+    'idx',
+  ],
+];
+
 /// How far a side-car's cues have got.
 enum SideCarStatus { idle, loading, ready, failed }
 
@@ -55,7 +77,7 @@ class SideCarTrack {
     required this.origin,
     this.label,
     this.language,
-    this.headers,
+    this.headersFor,
   });
 
   /// Unique within its [SideCarSubtitles] for as long as that lives.
@@ -69,14 +91,20 @@ class SideCarTrack {
   /// The language the source declared, as it declared it.
   final String? language;
 
-  /// Sent with every request for the file, which often sits behind the same
-  /// checks as the video it came with.
-  final Map<String, String>? headers;
+  /// Asked with every request for the file, which often sits behind the same
+  /// checks as the video it came with. Null for one that needs no headers.
+  final SideCarHeaders? headersFor;
 
   /// The track's language as an ISO 639-1 code, from its declared language
   /// or, when that says nothing, from its label - many sources declare none
   /// and call the file `English`.
   String? get languageCode => languageCodeOf(language) ?? languageCodeOf(label);
+
+  /// [languageCode] with the region or the script, where one of the two names it.
+  String? get languageTag => switch (languageCode) {
+    final code? => withLanguageVariant(code, tag: language, name: label),
+    null => null,
+  };
 
   @override
   String toString() => 'SideCarTrack($id, ${label ?? url})';
@@ -87,14 +115,19 @@ class SideCarSubtitles extends ChangeNotifier {
   SideCarSubtitles({
     required SideCarFetch fetch,
     this.onUnreadable,
+    this.askAgainAfter = const [
+      Duration(seconds: 2),
+      Duration(seconds: 10),
+      Duration(seconds: 30),
+    ],
     String encoding = '',
   }) : _fetch = fetch,
        _encoding = encoding;
 
   final SideCarFetch _fetch;
 
-  /// The code page a file that is not Unicode is read in, by libVLC's name -
-  /// the viewer's setting, empty for Auto.
+  /// The code page a file that is not Unicode is read in, a key of
+  /// `subtitleCodePages` - the viewer's setting, empty for Auto.
   ///
   /// A change reads every file already fetched again, from the bytes kept
   /// when it arrived rather than from the network, so the line on screen
@@ -116,11 +149,29 @@ class SideCarSubtitles extends ChangeNotifier {
   final Map<int, Map<Uri, List<int>>> _bytes = {};
 
   /// Takes a side-car that arrived in no format read here - MicroDVD,
-  /// VobSub, TTML - so libVLC can have a go at it instead. The track has
+  /// VobSub, TTML - so the engine can have a go at it instead. The track has
   /// left this list by the time this is called.
   final void Function(SideCarTrack track)? onUnreadable;
 
+  /// How long to wait before each new try for the parts of a playlist that
+  /// didn't arrive.
+  final List<Duration> askAgainAfter;
+
+  /// The next such try, by track.
+  final Map<int, Timer> _tries = {};
+
+  /// The files that are all here.
+  final Set<int> _whole = {};
+
+  /// Which parts of each playlist are here.
+  final Map<int, SubtitleParts> _parts = {};
+
+  /// Where the film is.
+  Duration get place => _place;
+  Duration _place = Duration.zero;
+
   final List<SideCarTrack> _tracks = [];
+  final List<SideCarTrack> _lent = [];
   final Map<int, SideCarStatus> _status = {};
   final Map<int, SubtitleTimeline> _timelines = {};
   final Map<int, Future<bool>> _loads = {};
@@ -137,13 +188,22 @@ class SideCarSubtitles extends ChangeNotifier {
   SideCarStatus statusOf(SideCarTrack track) =>
       _status[track.id] ?? SideCarStatus.idle;
 
+  /// Whether [track]'s file is here with every part. One that is
+  /// [SideCarStatus.ready] without shows the lines it has, while the others are
+  /// asked for again.
+  bool isWhole(SideCarTrack track) => _whole.contains(track.id);
+
   /// The active side-car's cues, as many as have arrived; empty while none is
   /// on.
-  SubtitleTimeline get timeline {
-    final active = _active;
-    if (active == null) return SubtitleTimeline.empty;
-    return _timelines[active.id] ?? SubtitleTimeline.empty;
-  }
+  SubtitleTimeline get timeline => timelineOf(_active);
+
+  /// The cues of [track] that have arrived.
+  SubtitleTimeline timelineOf(SideCarTrack? track) =>
+      _timelines[track?.id] ?? SubtitleTimeline.empty;
+
+  /// The parts of [track] that have arrived. Null for a plain file, and before
+  /// the first one.
+  SubtitleParts? partsOf(SideCarTrack track) => _parts[track.id];
 
   /// Replaces the source's side-cars with [sources], for media that has just
   /// been opened, and returns the new tracks in order.
@@ -152,11 +212,14 @@ class SideCarSubtitles extends ChangeNotifier {
   /// that was on goes with its source, so nothing is on after this unless a
   /// viewer's track was.
   List<SideCarTrack> replaceSourceTracks(Iterable<SideCarSource> sources) {
-    _tracks.removeWhere((track) {
+    bool isReplaced(SideCarTrack track) {
       if (track.origin != SideCarOrigin.source) return false;
       _forget(track);
       return true;
-    });
+    }
+
+    _tracks.removeWhere(isReplaced);
+    _lent.removeWhere(isReplaced);
     if (_active?.origin == SideCarOrigin.source) _active = null;
     final added = [
       for (final source in sources) _create(source, SideCarOrigin.source),
@@ -172,25 +235,46 @@ class SideCarSubtitles extends ChangeNotifier {
       url: url,
       label: label,
       language: language,
-      headers: null,
+      headersFor: null,
     ), SideCarOrigin.viewer);
     _tracks.add(track);
     _notify();
     return track;
   }
 
+  /// The tracks that the engine shows with the lines that were here, while the
+  /// others still come.
+  List<SideCarTrack> get lent => List.unmodifiable(_lent);
+
+  /// Takes [track] out of the list, for the engine has what is here of it under
+  /// its own tracks. The rest is still fetched, until it is [handedOver].
+  void lend(SideCarTrack track) {
+    if (!_tracks.remove(track)) return;
+    _lent.add(track);
+    if (_active == track) _active = null;
+    _notify();
+  }
+
+  /// Takes [track] out of the list: the engine has it now, under its own
+  /// tracks.
+  void handedOver(SideCarTrack track) {
+    if (!_tracks.remove(track) && !_lent.remove(track)) return;
+    _forget(track);
+    if (_active == track) _active = null;
+    _notify();
+  }
+
   /// Drops every side-car, for other content.
   void clear() {
-    for (final track in _tracks) {
-      _forget(track);
-    }
+    [..._tracks, ..._lent].forEach(_forget);
     _tracks.clear();
+    _lent.clear();
     _active = null;
     _notify();
   }
 
   /// Puts [track] on screen - or takes the side-car off, for null - fetching
-  /// it first if that has not been done, from [from] outward for a playlist.
+  /// it first if that has not been done, for a playlist from [from] on.
   ///
   /// It is on as soon as this is called, showing cues as they arrive.
   /// Completes with whether it could be read: when it could not, it is off
@@ -203,16 +287,25 @@ class SideCarSubtitles extends ChangeNotifier {
       _notify();
     }
     if (track == null) return Future.value(true);
+    _place = from;
+    if (statusOf(track) == SideCarStatus.ready) _askAgainLater(track);
     return switch (statusOf(track)) {
       SideCarStatus.ready => Future.value(true),
       SideCarStatus.loading => _loads[track.id] ?? Future.value(false),
-      SideCarStatus.idle || SideCarStatus.failed => _load(track, from),
+      SideCarStatus.idle || SideCarStatus.failed => _load(track),
     };
   }
+
+  /// The film is at [place]: the parts of a playlist that are still to come go
+  /// on from there.
+  void moveTo(Duration place) => _place = place;
 
   @override
   void dispose() {
     _disposed = true;
+    for (final next in _tries.values) {
+      next.cancel();
+    }
     super.dispose();
   }
 
@@ -223,7 +316,7 @@ class SideCarSubtitles extends ChangeNotifier {
         origin: origin,
         label: source.label,
         language: source.language,
-        headers: source.headers,
+        headersFor: source.headersFor,
       );
 
   void _forget(SideCarTrack track) {
@@ -231,31 +324,41 @@ class SideCarSubtitles extends ChangeNotifier {
     _timelines.remove(track.id);
     _loads.remove(track.id);
     _bytes.remove(track.id);
+    _tries.remove(track.id)?.cancel();
+    _whole.remove(track.id);
+    _parts.remove(track.id);
   }
 
-  Future<bool> _load(SideCarTrack track, Duration from) {
+  /// Whether [track] has left for good: replaced by another source's, cleared for
+  /// other content, or the whole screen gone.
+  bool _isGone(SideCarTrack track) =>
+      _disposed || !_tracks.contains(track) && !_lent.contains(track);
+
+  /// Whether somebody shows [track], or may.
+  bool _isShown(SideCarTrack track) =>
+      _active == track || _lent.contains(track);
+
+  Future<bool> _load(SideCarTrack track) {
     _status[track.id] = SideCarStatus.loading;
     _notify();
-    final load = _read(track, from);
+    final load = _read(track);
     _loads[track.id] = load;
     return load;
   }
 
-  Future<bool> _read(SideCarTrack track, Duration from) async {
-    // Gone once it has left the list: replaced by another source's, cleared
-    // for other content, or the whole screen gone.
-    bool gone() => _disposed || !_tracks.contains(track);
-
+  Future<bool> _read(SideCarTrack track) async {
+    bool gone() => _isGone(track);
     final encoding = _encoding;
     final result = await loadSubtitleCues(
       track.url,
       (url) => _fetchKept(track, url),
       encoding: encoding,
-      from: from,
-      onProgress: (cues) {
+      place: () => _place,
+      onProgress: (cues, parts) {
         if (gone()) return;
         _timelines[track.id] = SubtitleTimeline(cues);
-        if (_active == track) _notify();
+        _parts[track.id] = parts;
+        if (_isShown(track)) _notify();
       },
       cancelled: gone,
     );
@@ -266,7 +369,9 @@ class SideCarSubtitles extends ChangeNotifier {
     if (result.failure == null) {
       _status[track.id] = SideCarStatus.ready;
       _timelines[track.id] = SubtitleTimeline(result.cues);
+      if (result.whole) _whole.add(track.id);
       _notify();
+      _askAgainLater(track);
       // The viewer changed the encoding while it was on its way.
       if (_encoding != encoding) await _reread(track);
       return true;
@@ -274,10 +379,7 @@ class SideCarSubtitles extends ChangeNotifier {
 
     final handOff = onUnreadable;
     if (result.failure == SubtitleLoadFailure.unreadable && handOff != null) {
-      _tracks.remove(track);
-      _forget(track);
-      if (_active == track) _active = null;
-      _notify();
+      handedOver(track);
       handOff(track);
       return false;
     }
@@ -289,10 +391,53 @@ class SideCarSubtitles extends ChangeNotifier {
     return false;
   }
 
+  /// Asks for the parts of [track] that didn't arrive once more, and again after
+  /// a longer wait, for as long as it is on screen. Whatever is missing after the
+  /// last try stays missing until it is picked anew.
+  void _askAgainLater(SideCarTrack track, {int tries = 0}) {
+    if (isWhole(track) || _tries.containsKey(track.id)) return;
+    if (tries >= askAgainAfter.length) return;
+    _tries[track.id] = Timer(askAgainAfter[tries], () async {
+      if (_isShown(track)) await _askAgain(track);
+      if (_disposed || _tries.remove(track.id) == null) return;
+      if (_isShown(track)) _askAgainLater(track, tries: tries + 1);
+    });
+  }
+
+  Future<void> _askAgain(SideCarTrack track) async {
+    bool gone() => _isGone(track);
+    final encoding = _encoding;
+    SubtitleParts? here;
+    // All of it is read anew, so that a first part that is late still sets the
+    // clock for the others.
+    final result = await loadSubtitleCues(
+      track.url,
+      (url) async => _bytes[track.id]?[url] ?? await _fetchKept(track, url),
+      encoding: encoding,
+      place: () => _place,
+      onProgress: (cues, parts) {
+        here = parts;
+        // It begins with none: what is on the screen stays until there is more.
+        final shown = _timelines[track.id]?.cues.length ?? 0;
+        if (gone() || encoding != _encoding || cues.length <= shown) return;
+        _timelines[track.id] = SubtitleTimeline(cues);
+        _parts[track.id] = parts;
+        if (_isShown(track)) _notify();
+      },
+      cancelled: () => gone() || !_isShown(track),
+    );
+    if (gone() || result.failure != null) return;
+    if (result.whole) _whole.add(track.id);
+    if (here case final here?) _parts[track.id] = here;
+    if (_encoding != encoding) return _reread(track);
+    _timelines[track.id] = SubtitleTimeline(result.cues);
+    if (_isShown(track)) _notify();
+  }
+
   /// Fetches [url] for [track], keeping what arrives for [encoding].
   Future<List<int>?> _fetchKept(SideCarTrack track, Uri url) async {
-    final bytes = await _fetch(url, track.headers);
-    if (bytes != null && !_disposed && _tracks.contains(track)) {
+    final bytes = await _fetch(url, track.headersFor?.call(url));
+    if (bytes != null && !_isGone(track)) {
       (_bytes[track.id] ??= <Uri, List<int>>{})[url] = bytes;
     }
     return bytes;
@@ -301,7 +446,7 @@ class SideCarSubtitles extends ChangeNotifier {
   /// Reads [track] again in [encoding], from the bytes kept for it and
   /// nothing else: a segment that never arrived stays missing, as it was.
   Future<void> _reread(SideCarTrack track) async {
-    bool gone() => _disposed || !_tracks.contains(track);
+    bool gone() => _isGone(track);
     final encoding = _encoding;
     final result = await loadSubtitleCues(
       track.url,
@@ -312,7 +457,7 @@ class SideCarSubtitles extends ChangeNotifier {
     // A later change has its own read under way.
     if (gone() || result.failure != null || encoding != _encoding) return;
     _timelines[track.id] = SubtitleTimeline(result.cues);
-    if (_active == track) _notify();
+    if (_isShown(track)) _notify();
   }
 
   void _notify() {
@@ -340,14 +485,17 @@ int? preferredSubtitleIndex(List<String?> languages, String? preferred) {
 ///
 /// Tried in order of how much each signal proves: the same file, which a
 /// recovery of the same source gives back; the same language and label; the
-/// same language, which is what a failover to another source's copy can
-/// offer; and, for a source that declares no language at all, the same label.
+/// same language, in its region or script where there is one, which is what a
+/// failover to another source's copy can offer; and, for a source that declares
+/// no language at all, the same label, where [isSameCopy]: `Subs 2` is another
+/// language's on another source.
 /// A language that was known and is gone from [available] answers null rather
 /// than an unrelated file that shares a label.
 SideCarTrack? matchSideCar(
   List<SideCarTrack> available,
-  SideCarTrack previous,
-) {
+  SideCarTrack previous, {
+  required bool isSameCopy,
+}) {
   for (final track in available) {
     if (track.url == previous.url) return track;
   }
@@ -360,9 +508,12 @@ SideCarTrack? matchSideCar(
     for (final track in sameLanguage) {
       if (label != null && track.label?.trim() == label) return track;
     }
-    return sameLanguage.firstOrNull;
+    return sameLanguage.firstWhereOrNull(
+          (track) => track.languageTag == previous.languageTag,
+        ) ??
+        sameLanguage.firstOrNull;
   }
-  if (label == null || label.isEmpty) return null;
+  if (!isSameCopy || label == null || label.isEmpty) return null;
   for (final track in available) {
     if (track.label?.trim() == label) return track;
   }

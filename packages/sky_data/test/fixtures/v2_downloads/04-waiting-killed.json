@@ -1,0 +1,22 @@
+{
+ "what": "\"1 at once\": one runs, three wait for a slot; the process killed; pulled at once",
+ "tasks": {
+  "1814792769": "running film",
+  "3891350057": "waiting 1",
+  "2107014628": "waiting 2",
+  "658965367": "waiting 3"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/1814792769": "{\"url\":\"http://127.0.0.1:18481/slow/sample-running.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925345770,\"taskId\":\"1814792769\",\"filename\":\"Sample Film.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-running\",\"displayName\":\"Sample Film.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":1,\"progress\":0.20246911500266268,\"expectedFileSize\":-1,\"exception\":null}",
+  "files/backgroundDownloaderTaskRecords/2107014628": "{\"url\":\"http://127.0.0.1:18481/slow/sample-third.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925346648,\"taskId\":\"2107014628\",\"filename\":\"Waiting 2.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Waiting 2\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-third\",\"displayName\":\"Waiting 2.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":0,\"progress\":0.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "files/backgroundDownloaderTaskRecords/3891350057": "{\"url\":\"http://127.0.0.1:18481/slow/sample-second.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925346354,\"taskId\":\"3891350057\",\"filename\":\"Waiting 1.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Waiting 1\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-second\",\"displayName\":\"Waiting 1.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":0,\"progress\":0.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "files/backgroundDownloaderTaskRecords/658965367": "{\"url\":\"http://127.0.0.1:18481/slow/sample-show-s1e1.mkv\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":3,\"creationTime\":1797925347111,\"taskId\":\"658965367\",\"filename\":\"Waiting 3.mkv\",\"directory\":\"storage/emulated/0/Download/Skystream/Waiting 3\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-show-s1e1\",\"displayName\":\"Waiting 3.mkv\",\"options\":null,\"taskType\":\"DownloadTask\",\"status\":0,\"progress\":0.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{&quot;1814792769&quot;:{&quot;taskId&quot;:&quot;1814792769&quot;,&quot;url&quot;:&quot;http://127.0.0.1:18481/slow/sample-running.mkv&quot;,&quot;filename&quot;:&quot;Sample Film.mkv&quot;,&quot;headers&quot;:{&quot;Referer&quot;:&quot;https://films.example/&quot;},&quot;directory&quot;:&quot;storage/emulated/0/Download/Skystream/Sample Film&quot;,&quot;baseDirectory&quot;:4,&quot;group&quot;:&quot;default&quot;,&quot;updates&quot;:3,&quot;retries&quot;:3,&quot;retriesRemaining&quot;:3,&quot;allowPause&quot;:true,&quot;metaData&quot;:&quot;https://films.example/watch/sample-running&quot;,&quot;displayName&quot;:&quot;Sample Film.mkv&quot;,&quot;creationTime&quot;:1797925345770,&quot;taskType&quot;:&quot;DownloadTask&quot;}}</string>\n</map>\n"
+ },
+ "disk": {
+  "cache/com.bbflight.background_downloader-1085832641": [
+   2703360,
+   1797925352876
+  ]
+ }
+}

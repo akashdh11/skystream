@@ -1778,6 +1778,43 @@ ChallengeBrowserPageHostApiSetFrameResponse* challenge_browser_page_host_api_set
   return self;
 }
 
+struct _ChallengeBrowserPageHostApiSetGroundResponse {
+  GObject parent_instance;
+
+  FlValue* value;
+};
+
+G_DEFINE_TYPE(ChallengeBrowserPageHostApiSetGroundResponse, challenge_browser_page_host_api_set_ground_response, G_TYPE_OBJECT)
+
+static void challenge_browser_page_host_api_set_ground_response_dispose(GObject* object) {
+  ChallengeBrowserPageHostApiSetGroundResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_SET_GROUND_RESPONSE(object);
+  g_clear_pointer(&self->value, fl_value_unref);
+  G_OBJECT_CLASS(challenge_browser_page_host_api_set_ground_response_parent_class)->dispose(object);
+}
+
+static void challenge_browser_page_host_api_set_ground_response_init(ChallengeBrowserPageHostApiSetGroundResponse* self) {
+}
+
+static void challenge_browser_page_host_api_set_ground_response_class_init(ChallengeBrowserPageHostApiSetGroundResponseClass* klass) {
+  G_OBJECT_CLASS(klass)->dispose = challenge_browser_page_host_api_set_ground_response_dispose;
+}
+
+ChallengeBrowserPageHostApiSetGroundResponse* challenge_browser_page_host_api_set_ground_response_new() {
+  ChallengeBrowserPageHostApiSetGroundResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_SET_GROUND_RESPONSE(g_object_new(challenge_browser_page_host_api_set_ground_response_get_type(), nullptr));
+  self->value = fl_value_new_list();
+  fl_value_append_take(self->value, fl_value_new_null());
+  return self;
+}
+
+ChallengeBrowserPageHostApiSetGroundResponse* challenge_browser_page_host_api_set_ground_response_new_error(const gchar* code, const gchar* message, FlValue* details) {
+  ChallengeBrowserPageHostApiSetGroundResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_SET_GROUND_RESPONSE(g_object_new(challenge_browser_page_host_api_set_ground_response_get_type(), nullptr));
+  self->value = fl_value_new_list();
+  fl_value_append_take(self->value, fl_value_new_string(code));
+  fl_value_append_take(self->value, fl_value_new_string(message != nullptr ? message : ""));
+  fl_value_append_take(self->value, details != nullptr ? fl_value_ref(details) : fl_value_new_null());
+  return self;
+}
+
 struct _ChallengeBrowserPageHostApiFocusResponse {
   GObject parent_instance;
 
@@ -1808,6 +1845,43 @@ ChallengeBrowserPageHostApiFocusResponse* challenge_browser_page_host_api_focus_
 
 ChallengeBrowserPageHostApiFocusResponse* challenge_browser_page_host_api_focus_response_new_error(const gchar* code, const gchar* message, FlValue* details) {
   ChallengeBrowserPageHostApiFocusResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_FOCUS_RESPONSE(g_object_new(challenge_browser_page_host_api_focus_response_get_type(), nullptr));
+  self->value = fl_value_new_list();
+  fl_value_append_take(self->value, fl_value_new_string(code));
+  fl_value_append_take(self->value, fl_value_new_string(message != nullptr ? message : ""));
+  fl_value_append_take(self->value, details != nullptr ? fl_value_ref(details) : fl_value_new_null());
+  return self;
+}
+
+struct _ChallengeBrowserPageHostApiRefocusResponse {
+  GObject parent_instance;
+
+  FlValue* value;
+};
+
+G_DEFINE_TYPE(ChallengeBrowserPageHostApiRefocusResponse, challenge_browser_page_host_api_refocus_response, G_TYPE_OBJECT)
+
+static void challenge_browser_page_host_api_refocus_response_dispose(GObject* object) {
+  ChallengeBrowserPageHostApiRefocusResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_REFOCUS_RESPONSE(object);
+  g_clear_pointer(&self->value, fl_value_unref);
+  G_OBJECT_CLASS(challenge_browser_page_host_api_refocus_response_parent_class)->dispose(object);
+}
+
+static void challenge_browser_page_host_api_refocus_response_init(ChallengeBrowserPageHostApiRefocusResponse* self) {
+}
+
+static void challenge_browser_page_host_api_refocus_response_class_init(ChallengeBrowserPageHostApiRefocusResponseClass* klass) {
+  G_OBJECT_CLASS(klass)->dispose = challenge_browser_page_host_api_refocus_response_dispose;
+}
+
+ChallengeBrowserPageHostApiRefocusResponse* challenge_browser_page_host_api_refocus_response_new() {
+  ChallengeBrowserPageHostApiRefocusResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_REFOCUS_RESPONSE(g_object_new(challenge_browser_page_host_api_refocus_response_get_type(), nullptr));
+  self->value = fl_value_new_list();
+  fl_value_append_take(self->value, fl_value_new_null());
+  return self;
+}
+
+ChallengeBrowserPageHostApiRefocusResponse* challenge_browser_page_host_api_refocus_response_new_error(const gchar* code, const gchar* message, FlValue* details) {
+  ChallengeBrowserPageHostApiRefocusResponse* self = CHALLENGE_BROWSER_PAGE_HOST_API_REFOCUS_RESPONSE(g_object_new(challenge_browser_page_host_api_refocus_response_get_type(), nullptr));
   self->value = fl_value_new_list();
   fl_value_append_take(self->value, fl_value_new_string(code));
   fl_value_append_take(self->value, fl_value_new_string(message != nullptr ? message : ""));
@@ -2491,6 +2565,34 @@ static void challenge_browser_page_host_api_set_frame_cb(FlBasicMessageChannel* 
   }
 }
 
+static void challenge_browser_page_host_api_set_ground_cb(FlBasicMessageChannel* channel, FlValue* message_, FlBasicMessageChannelResponseHandle* response_handle, gpointer user_data) {
+  ChallengeBrowserPageHostApi* self = CHALLENGE_BROWSER_PAGE_HOST_API(user_data);
+
+  if (self->vtable == nullptr || self->vtable->set_ground == nullptr) {
+    return;
+  }
+
+  FlValue* value0 = fl_value_get_list_value(message_, 0);
+  int64_t page_id = fl_value_get_int(value0);
+  FlValue* value1 = fl_value_get_list_value(message_, 1);
+  int64_t* color = nullptr;
+  int64_t color_value;
+  if (fl_value_get_type(value1) != FL_VALUE_TYPE_NULL) {
+    color_value = fl_value_get_int(value1);
+    color = &color_value;
+  }
+  g_autoptr(ChallengeBrowserPageHostApiSetGroundResponse) response = self->vtable->set_ground(page_id, color, self->user_data);
+  if (response == nullptr) {
+    g_warning("No response returned to %s.%s", "PageHostApi", "setGround");
+    return;
+  }
+
+  g_autoptr(GError) error = NULL;
+  if (!fl_basic_message_channel_respond(channel, response_handle, response->value, &error)) {
+    g_warning("Failed to send response to %s.%s: %s", "PageHostApi", "setGround", error->message);
+  }
+}
+
 static void challenge_browser_page_host_api_focus_cb(FlBasicMessageChannel* channel, FlValue* message_, FlBasicMessageChannelResponseHandle* response_handle, gpointer user_data) {
   ChallengeBrowserPageHostApi* self = CHALLENGE_BROWSER_PAGE_HOST_API(user_data);
 
@@ -2511,6 +2613,27 @@ static void challenge_browser_page_host_api_focus_cb(FlBasicMessageChannel* chan
   g_autoptr(GError) error = NULL;
   if (!fl_basic_message_channel_respond(channel, response_handle, response->value, &error)) {
     g_warning("Failed to send response to %s.%s: %s", "PageHostApi", "focus", error->message);
+  }
+}
+
+static void challenge_browser_page_host_api_refocus_cb(FlBasicMessageChannel* channel, FlValue* message_, FlBasicMessageChannelResponseHandle* response_handle, gpointer user_data) {
+  ChallengeBrowserPageHostApi* self = CHALLENGE_BROWSER_PAGE_HOST_API(user_data);
+
+  if (self->vtable == nullptr || self->vtable->refocus == nullptr) {
+    return;
+  }
+
+  FlValue* value0 = fl_value_get_list_value(message_, 0);
+  int64_t page_id = fl_value_get_int(value0);
+  g_autoptr(ChallengeBrowserPageHostApiRefocusResponse) response = self->vtable->refocus(page_id, self->user_data);
+  if (response == nullptr) {
+    g_warning("No response returned to %s.%s", "PageHostApi", "refocus");
+    return;
+  }
+
+  g_autoptr(GError) error = NULL;
+  if (!fl_basic_message_channel_respond(channel, response_handle, response->value, &error)) {
+    g_warning("Failed to send response to %s.%s: %s", "PageHostApi", "refocus", error->message);
   }
 }
 
@@ -2789,9 +2912,15 @@ void challenge_browser_page_host_api_set_method_handlers(FlBinaryMessenger* mess
   g_autofree gchar* set_frame_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.setFrame%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) set_frame_channel = fl_basic_message_channel_new(messenger, set_frame_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(set_frame_channel, challenge_browser_page_host_api_set_frame_cb, g_object_ref(api_data), g_object_unref);
+  g_autofree gchar* set_ground_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.setGround%s", dot_suffix);
+  g_autoptr(FlBasicMessageChannel) set_ground_channel = fl_basic_message_channel_new(messenger, set_ground_channel_name, FL_MESSAGE_CODEC(codec));
+  fl_basic_message_channel_set_message_handler(set_ground_channel, challenge_browser_page_host_api_set_ground_cb, g_object_ref(api_data), g_object_unref);
   g_autofree gchar* focus_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.focus%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) focus_channel = fl_basic_message_channel_new(messenger, focus_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(focus_channel, challenge_browser_page_host_api_focus_cb, g_object_ref(api_data), g_object_unref);
+  g_autofree gchar* refocus_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.refocus%s", dot_suffix);
+  g_autoptr(FlBasicMessageChannel) refocus_channel = fl_basic_message_channel_new(messenger, refocus_channel_name, FL_MESSAGE_CODEC(codec));
+  fl_basic_message_channel_set_message_handler(refocus_channel, challenge_browser_page_host_api_refocus_cb, g_object_ref(api_data), g_object_unref);
   g_autofree gchar* blur_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.blur%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) blur_channel = fl_basic_message_channel_new(messenger, blur_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(blur_channel, challenge_browser_page_host_api_blur_cb, g_object_ref(api_data), g_object_unref);
@@ -2864,9 +2993,15 @@ void challenge_browser_page_host_api_clear_method_handlers(FlBinaryMessenger* me
   g_autofree gchar* set_frame_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.setFrame%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) set_frame_channel = fl_basic_message_channel_new(messenger, set_frame_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(set_frame_channel, nullptr, nullptr, nullptr);
+  g_autofree gchar* set_ground_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.setGround%s", dot_suffix);
+  g_autoptr(FlBasicMessageChannel) set_ground_channel = fl_basic_message_channel_new(messenger, set_ground_channel_name, FL_MESSAGE_CODEC(codec));
+  fl_basic_message_channel_set_message_handler(set_ground_channel, nullptr, nullptr, nullptr);
   g_autofree gchar* focus_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.focus%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) focus_channel = fl_basic_message_channel_new(messenger, focus_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(focus_channel, nullptr, nullptr, nullptr);
+  g_autofree gchar* refocus_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.refocus%s", dot_suffix);
+  g_autoptr(FlBasicMessageChannel) refocus_channel = fl_basic_message_channel_new(messenger, refocus_channel_name, FL_MESSAGE_CODEC(codec));
+  fl_basic_message_channel_set_message_handler(refocus_channel, nullptr, nullptr, nullptr);
   g_autofree gchar* blur_channel_name = g_strdup_printf("dev.flutter.pigeon.challenge_browser.PageHostApi.blur%s", dot_suffix);
   g_autoptr(FlBasicMessageChannel) blur_channel = fl_basic_message_channel_new(messenger, blur_channel_name, FL_MESSAGE_CODEC(codec));
   fl_basic_message_channel_set_message_handler(blur_channel, nullptr, nullptr, nullptr);

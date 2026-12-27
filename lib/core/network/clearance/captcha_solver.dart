@@ -42,12 +42,15 @@ class CaptchaException implements Exception {
 abstract interface class Captchas {
   /// A token for [siteKey]'s captcha on [url]. With [personWaiting] (a title
   /// or its streams opening), a captcha the browser can't pass by itself is
-  /// shown to the person. [source] is the plugin asking, for the site's row
-  /// when a person is needed and none is there. Throws [CaptchaException].
+  /// shown to the person, as long as the site's sheet may open by itself
+  /// ([ClearanceSolver.mayOpen], with [stillWaiting]). [source] is the plugin
+  /// asking, for the site's row when a person is needed and none is there.
+  /// Throws [CaptchaException].
   Future<String> solve({
     required String siteKey,
     required String url,
     required bool personWaiting,
+    bool Function()? stillWaiting,
     String? source,
   });
 }
@@ -133,6 +136,7 @@ class CaptchaSolver implements Captchas {
     required String siteKey,
     required String url,
     required bool personWaiting,
+    bool Function()? stillWaiting,
     String? source,
   }) async {
     final kind = captchaKindOf(siteKey);
@@ -148,7 +152,7 @@ class CaptchaSolver implements Captchas {
       throw CaptchaException('Not a web address: "$url"');
     }
     final site = _solver.siteKeys.siteOf(uri.host);
-    final askable = personWaiting && !_solver.store.isQuiet(site);
+    final askable = personWaiting && _solver.mayOpen(site, stillWaiting);
     if (kind != CaptchaKind.turnstile && !askable) {
       _solver.notePersonNeeded(site, url, source: source);
       throw CaptchaException(
@@ -162,18 +166,29 @@ class CaptchaSolver implements Captchas {
     } catch (e) {
       throw CaptchaException('No page to solve it on: $e');
     }
-    try {
-      final deadline = DateTime.now().add(giveUpAfter);
-      final api = _apiOf(kind);
+    final api = _apiOf(kind);
+    Future<void> prepare(CheckPage page, DateTime deadline) async {
       await page.load(url);
       await _settle(page, deadline);
       await _render(page, api, siteKey, deadline);
-      if (kind != CaptchaKind.turnstile) {
-        return await _byPerson(page, site, api);
-      }
+    }
+
+    try {
+      final deadline = DateTime.now().add(giveUpAfter);
+      await prepare(page, deadline);
+      Future<String> byPerson() => _byPerson(
+        page,
+        api,
+        prepare: (page) => prepare(page, DateTime.now().add(giveUpAfter)),
+        site: site,
+        url: url,
+        source: source,
+        stillWaiting: stillWaiting,
+      );
+      if (kind != CaptchaKind.turnstile) return await byPerson();
       final token = await _turnstile(page, api, askable, deadline);
       if (token != null) return token;
-      if (askable) return await _byPerson(page, site, api);
+      if (askable) return await byPerson();
       _solver.notePersonNeeded(site, url, source: source);
       throw CaptchaException('No Turnstile token from $site');
     } finally {
@@ -273,15 +288,28 @@ class CaptchaSolver implements Captchas {
     }
   }
 
-  /// Shows [page] to the person, in the check sheet: the token they earn.
-  Future<String> _byPerson(CheckPage page, String site, _Api api) async {
+  /// Shows [page] to the person, in the check sheet: the token they earned,
+  /// or one that came by itself while it stood in line, at once. With none,
+  /// as no sheet opened or they closed it, [site]'s row asks for Verify, at
+  /// [url] and for [source]. [prepare] readies the page it gets should it
+  /// give up this one in line ([ClearanceSolver.showSheet]).
+  Future<String> _byPerson(
+    CheckPage page,
+    _Api api, {
+    required Future<void> Function(CheckPage page) prepare,
+    required String site,
+    required String url,
+    required String? source,
+    required bool Function()? stillWaiting,
+  }) async {
+    var shown = page;
     var watching = true;
     String? earned;
     final filled = () async {
       while (watching) {
         await Future<void>.delayed(pollEvery);
         if (!watching) return;
-        final token = await _token(page, api);
+        final token = await _token(shown, api);
         if (token != null) {
           earned = token;
           return;
@@ -291,18 +319,25 @@ class CaptchaSolver implements Captchas {
     try {
       final left = await _solver.showSheet(
         page: page,
+        prepare: (another) async {
+          await prepare(another);
+          shown = another;
+        },
         site: site,
         cleared: filled,
+        solved: () async => (earned ??= await _token(shown, api)) != null,
+        stillWaiting: () => earned == null && (stillWaiting?.call() ?? true),
       );
-      if (left == null) {
-        throw const CaptchaException('Nobody can be asked to solve it now');
-      }
       if (left == ChallengeSheetResult.quiet) {
         _solver.store.setQuiet(site, true);
       }
-      final token = earned ?? await _token(page, api);
-      if (token == null) throw const CaptchaException('It was not solved');
-      return token;
+      if (earned case final token?) return token;
+      _solver.notePersonNeeded(site, url, source: source);
+      throw CaptchaException(
+        left == null
+            ? 'Nobody can be asked to solve it now'
+            : 'It was not solved',
+      );
     } finally {
       watching = false;
     }

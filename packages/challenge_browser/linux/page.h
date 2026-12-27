@@ -15,8 +15,9 @@
 
 // One page: a WebKitWebView of its own, laid over Flutter's view in the GtkOverlay the app's runner
 // puts around it. Flutter on Linux has no platform views, so a shown page covers the rectangle
-// `ChallengeBrowserView` takes. A hidden one stays drawn, so it runs as if shown, but transparent and
-// out of the way of the pointer, at a usual size.
+// `ChallengeBrowserView` takes: under Wayland, where Flutter's picture lies over all of GTK's, it shows
+// through the hole that widget leaves there. A hidden one stays drawn, so it runs as if shown, but
+// transparent and out of the way of the pointer, at a usual size.
 class Page {
  public:
   Page(WebKitWebContext* context,
@@ -73,8 +74,15 @@ class Page {
   // it again when [frame] is null.
   void SetFrame(ChallengeBrowserPageFrame* frame);
 
+  // Leaves the page unseen in its place, with the keys, until this is called with null: the app draws the ground
+  // there, and hears of a click, which shows the page.
+  void SetGround(const int64_t* color);
+
   // Moves keyboard focus into the page: to its first control, or its last when going back.
   void Focus(bool forward);
+
+  // Moves keyboard focus into the page again, where the page's own focus was.
+  void Refocus();
 
   // Gives keyboard focus back to Flutter's view, if the page has it.
   void Blur();
@@ -111,7 +119,9 @@ class Page {
   static void OnScriptMessage(WebKitUserContentManager* content, WebKitJavascriptResult* result, Page* self);
   static gboolean OnFocusIn(GtkWidget* widget, GdkEventFocus* event, Page* self);
   static gboolean OnFocusOut(GtkWidget* widget, GdkEventFocus* event, Page* self);
+  static gboolean OnPress(GtkWidget* widget, GdkEvent* event, Page* self);
   static gboolean OnKey(GtkWidget* widget, GdkEventKey* event, Page* self);
+  static void OnAllocated(GtkWidget* widget, GdkRectangle* allocation, Page* self);
   static gboolean OnScriptDialog(WebKitWebView* web_view, WebKitScriptDialog* dialog, Page* self);
 
   GtkOverlay* overlay_;
@@ -121,6 +131,10 @@ class Page {
   std::function<void(ChallengeBrowserPageEvent*)> emit_;
   GdkRectangle frame_ = kHidden;
   bool shown_ = false;
+  // See SetGround.
+  bool covered_ = false;
+  // GTK has given it the place of its last SetFrame.
+  bool placed_ = false;
   bool capturing_ = false;
   std::vector<std::string> navigation_stops_;
 
@@ -135,8 +149,14 @@ class Page {
   // The current load failed: it finishes without a page.
   bool failed_ = false;
 
-  // A focus request that came before the page was shown: forward or backward.
+  // A focus request that came before the page had its place: forward or backward.
   std::optional<bool> pending_focus_;
+
+  // The document got a key, a click or a touch: its next Tab may start from there.
+  bool used_ = false;
+
+  // The Tab that entered the page is the last key it got.
+  bool entering_ = false;
 };
 
 #endif  // FLUTTER_PLUGIN_CHALLENGE_BROWSER_PAGE_H_

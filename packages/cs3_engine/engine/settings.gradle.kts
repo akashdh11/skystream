@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "cs3-engine"
 
-include(":android-stubs", ":app-shims", ":engine-core", ":engine-jvm", ":framework-gen", ":ui-core")
+include(":android-stubs", ":app-shims", ":compose-screens", ":engine-core", ":engine-jvm", ":framework-gen", ":ui-core")

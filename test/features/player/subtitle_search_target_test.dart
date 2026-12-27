@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/features/player/domain/subtitle_search_target.dart';
 
 MultimediaItem _item({
@@ -172,10 +172,40 @@ void main() {
 
   group('SubtitleSearchTarget ids', () {
     test('hasId is true with only a tmdbId', () {
-      final target = SubtitleSearchTarget.of(_item(tmdbId: 1396), null);
+      final target = SubtitleSearchTarget.of(
+        _item(tmdbId: 1396),
+        _episode(season: 2, episode: 5),
+      );
       expect(target.tmdbId, 1396);
       expect(target.imdbId, isNull);
       expect(target.hasId, isTrue);
+    });
+
+    // TMDB's 1396 is Breaking Bad among the series, and Tarkovsky's Mirror
+    // among the films; Fargo is the name of both.
+    test('says whether it is a film, a series, or that nobody knows', () {
+      const movie = MultimediaContentType.movie;
+      const anime = MultimediaContentType.anime;
+      final episodes = [_episode(episode: 1), _episode(episode: 2)];
+      for (final (type, listed, playing, isFilm) in [
+        (movie, null, null, true),
+        (movie, [_episode(season: 1, episode: 1)], episodes[0], true),
+        (movie, episodes, null, false),
+        (MultimediaContentType.series, null, null, false),
+        (MultimediaContentType.series, null, _episode(), false),
+        (anime, null, null, null),
+        (anime, null, _episode(season: 1), false),
+        (anime, null, _episode(episode: 7), false),
+        (anime, episodes, null, false),
+        (MultimediaContentType.other, null, null, null),
+      ]) {
+        final target = SubtitleSearchTarget.of(
+          _item(tmdbId: 1396, contentType: type, episodes: listed),
+          playing,
+        );
+        expect(target.isFilm, isFilm, reason: '$type $listed $playing');
+        expect(target.tmdbId, 1396);
+      }
     });
 
     test('hasId is true with only an imdbId', () {
@@ -203,6 +233,10 @@ void main() {
       expect(a, equals(b));
       expect(a.hashCode, b.hashCode);
       expect(a, isNot(equals(const SubtitleSearchTarget(title: 'x'))));
+      expect(
+        const SubtitleSearchTarget(title: 'x', isFilm: true),
+        isNot(equals(const SubtitleSearchTarget(title: 'x', isFilm: false))),
+      );
     });
   });
 }

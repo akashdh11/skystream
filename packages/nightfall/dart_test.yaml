@@ -1,0 +1,9 @@
+tags:
+  # The kit's goldens (plan 1A). Like the app's, they are drawn and compared on
+  # ARM Linux only. A tag can't tell ARM from x64, so the rule is `skipGoldens`
+  # (packages/sky_test/lib/goldens.dart); here a Mac and Windows get the reason.
+  #   compare: tool/goldens.sh     draw: tool/goldens.sh --update-goldens
+  nf-golden:
+    on_os:
+      mac-os: {skip: "Goldens run on ARM Linux only (tool/goldens.sh)"}
+      windows: {skip: "Goldens run on ARM Linux only (tool/goldens.sh)"}

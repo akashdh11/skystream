@@ -146,7 +146,7 @@ class PlatformTest {
 
     @Test
     fun `a context's folders are the engine's own, never null`() {
-        // StreamCenter and AfterDark write under getExternalFilesDir and getDataDir: a null there made the file
+        // StreamOrchard and AfterDusk write under getExternalFilesDir and getDataDir: a null there made the file
         // relative to the engine's working directory.
         val context = ContextWrapper(Context())
         val root = StubEnv.root().canonicalPath

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_test/sky_test.dart' show threadTime;
 import 'package:skystream/core/providers/device_info_provider.dart';
 import 'package:skystream/core/providers/device_memory.dart';
 import 'package:skystream/features/player/domain/network_buffer.dart';
@@ -90,7 +91,7 @@ void main() {
         memory: device(8192, freeMb: 3000),
         fallbackRamMb: 4096,
         metered: false,
-        label: 'MoviesDrive 1080p WEB-DL',
+        label: 'MoviesLedge 1080p WEB-DL',
       );
       expect(plan.bitrateKbps, 8000);
       expect(plan.bitrateFrom, BitrateSource.label);
@@ -145,12 +146,20 @@ void main() {
 
     test("a label's size, as Stremio rows carry it", () {
       expect(
-        sizeFromLabel('Torrentio · 1080p · Torrent · 2.4 GB · 120 seeds'),
+        sizeFromLabel('Lumentrio · 1080p · Torrent · 2.4 GB · 120 seeds'),
         2576980378,
       );
-      expect(sizeFromLabel('MovieBox 850 MB'), 891289600);
+      expect(sizeFromLabel('MovieUrn 850 MB'), 891289600);
       expect(sizeFromLabel('1,5 GB'), 1610612736);
       expect(sizeFromLabel('Server 1'), isNull);
+    });
+
+    test('a label of any length, in well under a second', () {
+      final used = threadTime(() {
+        expect(sizeFromLabel('1' * 100000), isNull);
+        expect(sizeFromLabel('${'1' * 20000} GB'), isNull, reason: 'no size');
+      });
+      expect(used.inMilliseconds, lessThan(1000));
     });
 
     test('the runtime, in order: measured, episode, item, TMDB', () {
@@ -228,8 +237,7 @@ void main() {
   });
 
   group('torrents, live and local files', () {
-    test("a torrent gets libVLC's 16 MiB ring, and its cache on a step "
-        'within the cap', () {
+    test('a torrent gets its cache on a step within the cap', () {
       final plan = bufferPlanFor(
         media: BufferMedia.torrent,
         memory: device(8192, freeMb: 3000),
@@ -240,7 +248,7 @@ void main() {
       // 172 MB wanted, under a cap of 512: the next step up. TorrServer's
       // write costs over 2 s and drops every torrent, so values that repeat
       // let most starts skip it.
-      expect((plan.ringMb, plan.torrentCacheMb), (16, 256));
+      expect((plan.ringMb, plan.torrentCacheMb), (null, 256));
     });
 
     test('a step past the cap stops at the cap', () {
@@ -252,7 +260,7 @@ void main() {
         metered: false,
         label: '1080p',
       );
-      expect((plan.ringMb, plan.torrentCacheMb), (16, 192));
+      expect((plan.ringMb, plan.torrentCacheMb), (null, 192));
     });
 
     test("the torrent cache never goes under TorrServer's 64 MB", () {
@@ -263,10 +271,10 @@ void main() {
         metered: true,
         label: '720p',
       );
-      expect((plan.ringMb, plan.torrentCacheMb), (16, 64));
+      expect((plan.ringMb, plan.torrentCacheMb), (null, 64));
     });
 
-    test('live and local media keep libVLC defaults', () {
+    test('live and local media get no size of their own', () {
       for (final media in [BufferMedia.live, BufferMedia.local]) {
         final plan = bufferPlanFor(
           media: media,
@@ -296,7 +304,7 @@ void main() {
       expect(pick(BufferMedia.httpFile).ringMb, 512);
       final torrent = pick(BufferMedia.torrent);
       // TorrServer's cache: the film isn't held twice.
-      expect((torrent.ringMb, torrent.torrentCacheMb), (16, 512));
+      expect((torrent.ringMb, torrent.torrentCacheMb), (null, 512));
     });
 
     test('reaches HLS as seconds at its guess', () {

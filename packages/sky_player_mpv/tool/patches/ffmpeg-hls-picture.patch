@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: a part that begins with a picture is MPEG-TS
+ behind it
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+Some hosts take pictures only. Films lie there as HLS parts with a PNG or a
+JPEG in front, called .png or .jpg. The first part was then taken for a
+picture, by its name alone (image2) or by its first bytes when the picture has
+more than 2 KB, and the film was over before it began.
+
+HLS has no parts that are pictures, so what looks like one is opened as
+MPEG-TS. That demuxer looks for its next packet by itself, over up to 64 KB,
+here and at the beginning of each further part.
+---
+ libavformat/hls.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index c68b5e8..044b3b1 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -2692,6 +2692,18 @@ static int hls_read_header(AVFormatContext *s)
+             url = av_strdup(pls->segments[0]->url);
+             ret = av_probe_input_buffer(&pls->pb.pub, &in_fmt, url, NULL, 0, 0);
+ 
++            /* Changed for SkyStream, 2026-12-22: HLS has no parts that are
++             * pictures. Some hosts put one in front of each MPEG-TS part. */
++            if (ret >= 0 && (strstr(in_fmt->name, "_pipe") ||
++                             av_match_name(in_fmt->name, "apng,gif,ico,image2,webp_anim"))) {
++                const AVInputFormat *ts = av_find_input_format("mpegts");
++                if (ts) {
++                    av_log(s, AV_LOG_VERBOSE, "The first segment begins with a picture (%s), "
++                           "reading it as mpegts\n", in_fmt->name);
++                    in_fmt = ts;
++                }
++            }
++
+             for (int n = 0; n < pls->n_segments; n++)
+                 if (ret >= 0)
+                     ret = test_segment(s, in_fmt, pls, pls->segments[n]);

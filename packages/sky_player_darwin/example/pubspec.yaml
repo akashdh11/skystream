@@ -1,0 +1,28 @@
+name: sky_player_darwin_example
+description: "Plays one address with sky_player_darwin, and holds the tests that need a device."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_player_darwin:
+    path: ../
+  sky_player_platform_interface:
+    path: ../../sky_player_platform_interface
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  config:
+    # The app runs on Intel Macs too, whatever this Mac's own setting says.
+    enable-macos-arm64-only: false

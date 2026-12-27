@@ -140,7 +140,13 @@ class ChallengeBrowserPlugin : FlutterPlugin, ActivityAware, PageHostApi {
     /** Desktop only: Android shows pages through platform views. */
     override fun setFrame(pageId: Long, frame: PageFrame?) = Unit
 
+    /** Desktop only: the app covers a platform view itself. */
+    override fun setGround(pageId: Long, color: Long?) = Unit
+
     override fun focus(pageId: Long, forward: Boolean) = page(pageId).focus(forward)
+
+    /** Desktop only: Android keeps a page's focus while another app is in front. */
+    override fun refocus(pageId: Long) = Unit
 
     override fun blur(pageId: Long) = page(pageId).blur()
 

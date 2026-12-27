@@ -10,6 +10,13 @@ They are stored as `.arb` files (JSON format).
 
 ---
 
+## Where the Texts of 3.0 Come From
+Most of 3.0 is new, and so are most of its texts. What was missing in the 40 languages besides English, Hindi and Kannada was translated by a machine. What people wrote for 2.9 stayed, but for the texts in [this list](translations-3.0.0.md), which were plainly wrong.
+
+So please look at your language with a critical eye: a text that is correct but sounds translated is worth changing too.
+
+---
+
 ## How to Update an Existing Language
 1. Open the file for that language (e.g., `app_hi.arb` for Hindi).
 2. Find the text you want to improve.
@@ -41,15 +48,18 @@ To add a completely new language (e.g., Spanish):
 ## For Developers (Applying Changes)
 If you are running the app locally and want to see your changes immediately:
 1. Open your terminal.
-2. Run the localization generator:
+2. Run the localization generator, then our own tool, which writes the files that the app reads:
    ```bash
    flutter gen-l10n
+   dart tool/texts.dart
    ```
 3. Restart the app.
-4. Go to **Settings > Language** and your new language will appear in the list automatically.
+4. Go to **Settings › General › Language** and your new language will appear in the list automatically.
 
 ## Rules for Translators
 - **Placeholders**: Some strings contain text in curly braces like `{count}` or `{message}`. Do **not** translate the word inside the braces, but you can move its position to fit your language's grammar.
   - *Correct*: `Viendo episodio {count}`
   - *Incorrect*: `Viendo episodio {cuenta}`
+- **Plurals**: In `{count, plural, =1{...} other{...}}` write every form your language has: `one`, `two`, `few`, `many`, `other`. Russian needs `one`, `few` and `many`, for example, and Japanese only `other`. Keep `{count}` in each of them.
+- **Length**: Most texts stand on a phone's screen, where a button or a line has room for about as many letters as the English one.
 - **Native Script**: Always use the native script for the `languageName` (e.g., use "Español" instead of "Spanish" or "ಕನ್ನಡ" instead of "Kannada").

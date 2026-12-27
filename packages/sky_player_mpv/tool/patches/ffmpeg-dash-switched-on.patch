@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Tue, 27 Oct 2026 06:04:17 +0100
+Subject: [PATCH] avformat/dashdec: fix seeking representations enabled since
+ the last read
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+dash_read_seek() only does a dry run for representations that are not
+open. A representation the caller enabled since the last read is not
+open yet, and for a single file the dry run returns without recording
+the target, so the representation was opened at the start of the file
+instead of at the seek target. Seek such representations too, and open
+the demuxer first when there is a single file.
+
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 but for one name (is_needed): FFmpeg's commit
+86fa0d1a6, made after n9.1.
+---
+ libavformat/dashdec.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index b51e642..1767f0d 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -2712,6 +2712,12 @@ static int dash_seek(AVFormatContext *s, struct representation *pls, int64_t see
+         pls->eof = 0;
+         if (dry_run)
+             return 0;
++        if (!pls->ctx) {
++            pls->init_sec_buf_read_offset = 0;
++            ret = reopen_demux_for_component(s, pls);
++            if (ret < 0)
++                return ret;
++        }
+         ff_read_frame_flush(pls->ctx);
+         return av_seek_frame(pls->ctx, -1, seek_pos_msec * 1000, flags);
+     }
+@@ -2780,15 +2786,15 @@ static int dash_read_seek(AVFormatContext *s, int stream_index, int64_t timestam
+     /* Seek in discarded streams with dry_run=1 to avoid reopening them */
+     for (i = 0; i < c->n_videos; i++) {
+         if (!ret)
+-            ret = dash_seek(s, c->videos[i], seek_pos_msec, flags, !c->videos[i]->ctx);
++            ret = dash_seek(s, c->videos[i], seek_pos_msec, flags, !c->videos[i]->ctx && !is_needed(c->videos[i]));
+     }
+     for (i = 0; i < c->n_audios; i++) {
+         if (!ret)
+-            ret = dash_seek(s, c->audios[i], seek_pos_msec, flags, !c->audios[i]->ctx);
++            ret = dash_seek(s, c->audios[i], seek_pos_msec, flags, !c->audios[i]->ctx && !is_needed(c->audios[i]));
+     }
+     for (i = 0; i < c->n_subtitles; i++) {
+         if (!ret)
+-            ret = dash_seek(s, c->subtitles[i], seek_pos_msec, flags, !c->subtitles[i]->ctx);
++            ret = dash_seek(s, c->subtitles[i], seek_pos_msec, flags, !c->subtitles[i]->ctx && !is_needed(c->subtitles[i]));
+     }
+ 
+     return ret;

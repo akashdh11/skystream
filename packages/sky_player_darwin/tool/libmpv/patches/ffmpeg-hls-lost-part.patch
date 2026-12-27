@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: read on where a playlist changes under the reader
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For the HLS reader of FFmpeg n9.1.
+
+A seek in a channel reads the playlist again. When the server sent an empty one
+at that moment, or one that is over and far ahead, the seek failed and all went
+on as before. But the part that was being read had left the playlist, so the next
+read used memory that wasn't the playlist's, or none, and ended the process. Now
+that part is read to its end, also where it is only a range of a larger file, and
+then the first one there is.
+
+The same happened at the opening, where the first part was so small that the
+playlist was read again before the format was known, and was empty by then.
+---
+ libavformat/hls.c | 37 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 30 insertions(+), 7 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -139,6 +139,7 @@
+     int64_t first_read_seq_no;
+     int m3u8_hold_counters;
+     int64_t cur_seg_offset;
++    int64_t part_size; /* of the segment that is being read, -1 where it is a whole file */
+     int64_t last_load_time;
+ 
+     /* Currently active Media Initialization Section */
+@@ -1357,7 +1358,7 @@
+ static struct segment *current_segment(struct playlist *pls)
+ {
+     int64_t n = pls->cur_seq_no - pls->start_seq_no;
+-    if (n >= pls->n_segments)
++    if (n < 0 || n >= pls->n_segments)
+         return NULL;
+     return pls->segments[n];
+ }
+@@ -1365,7 +1366,7 @@
+ static struct segment *next_segment(struct playlist *pls)
+ {
+     int64_t n = pls->cur_seq_no - pls->start_seq_no + 1;
+-    if (n >= pls->n_segments)
++    if (n < 0 || n >= pls->n_segments)
+         return NULL;
+     return pls->segments[n];
+ }
+@@ -1938,6 +1939,27 @@
+         return ret;
+ 
+     seg = current_segment(v);
++    /* Changed for SkyStream, 2026-12-28: a seek reads the playlist again. When it
++     * then fails, all goes on as before, but the segment that is being read may
++     * have left the playlist. It is still read to its end. */
++    if (!seg) {
++        if (v->input && !v->input_read_done) {
++            int64_t left = v->part_size >= 0 ? v->part_size - v->cur_seg_offset : buf_size;
++            ret = left > 0 ? avio_read(v->input, buf, FFMIN(buf_size, left)) : 0;
++            if (ret > 0) {
++                v->cur_seg_offset += ret;
++                return ret;
++            }
++            v->cur_seq_no++;
++            c->cur_seq_no = v->cur_seq_no;
++        }
++        ff_format_io_close(v->parent, &v->input);
++        ff_format_io_close(v->parent, &v->input_next);
++        v->input_read_done = 0;
++        v->input_next_requested = 0;
++        goto restart;
++    }
++    v->part_size = seg->size;
+ 
+     if (!v->input || v->input_read_done) {
+         /* load/update Media Initialization Section, if any */
+@@ -2057,11 +2079,8 @@
+     int ret;
+     struct segment *seg;
+ 
+-    if (!v->needed || v->cur_seq_no - v->start_seq_no >= v->n_segments) {
++    if (!v->needed || !(seg = current_segment(v)))
+         return AVERROR_EOF;
+-    } else {
+-        seg = current_segment(v);
+-    }
+ 
+     if (!v->input) {
+         ret = open_input(c, v, seg, &v->input, &v->input_end);
+@@ -2846,7 +2865,10 @@
+ 
+         av_dict_copy(&options, c->seg_format_opts, 0);
+ 
+-        ret = avformat_open_input(&pls->ctx, pls->segments[0]->url, in_fmt, &options);
++        /* Changed for SkyStream, 2026-12-28: what was read until now may have been
++         * all of a channel, whose playlist is empty by now. */
++        ret = avformat_open_input(&pls->ctx, pls->n_segments > 0 ? pls->segments[0]->url : pls->url,
++                                  in_fmt, &options);
+         av_dict_free(&options);
+         if (ret < 0)
+             return ret;

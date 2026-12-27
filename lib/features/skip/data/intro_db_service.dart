@@ -5,6 +5,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'skip_service.dart';
 import '../../../../core/logger/app_logger.dart';
+import '../../../../core/network/clearance/clearance_interceptor.dart'
+    show ClearanceExtra;
 import '../../../../core/network/dio_client_provider.dart';
 
 part 'intro_db_service.g.dart';
@@ -29,6 +31,10 @@ class IntroDbService implements SkipService {
   // (capped at 5 min) before issuing any further requests across all
   // instances. Avoids amplifying rate-limits.
   static DateTime? _rateLimitUntil;
+
+  /// What is being asked at the moment. An episode that starts anew meanwhile, with
+  /// another source or after a failure, waits for the same answer.
+  static final Map<String, Future<List<SkipSegment>>> _asking = {};
 
   String _key(String imdbId, int season, int episode) =>
       '$imdbId:$season:$episode';
@@ -63,7 +69,7 @@ class IntroDbService implements SkipService {
     required int episode,
     int? duration,
   }) async {
-    // The new API seems to only support imdb_id
+    // It knows a series by its IMDb id alone.
     if (imdbId == null) {
       return [];
     }
@@ -72,12 +78,27 @@ class IntroDbService implements SkipService {
     final cached = _lookupCached(key);
     if (cached != null) return cached;
 
-    final now = DateTime.now();
     final until = _rateLimitUntil;
-    if (until != null && now.isBefore(until)) {
+    if (until != null && DateTime.now().isBefore(until)) {
       return [];
     }
 
+    // The block's braces matter: what `remove` gives back is this very future, which
+    // would wait for itself.
+    return _asking[key] ??= _ask(key, imdbId, season, episode, duration)
+        .whenComplete(() {
+          _asking.remove(key);
+        });
+  }
+
+  /// Asks for one episode and keeps the answer. It never fails.
+  Future<List<SkipSegment>> _ask(
+    String key,
+    String imdbId,
+    int season,
+    int episode,
+    int? duration,
+  ) async {
     try {
       final queryParams = <String, dynamic>{
         'season': season,
@@ -88,6 +109,8 @@ class IntroDbService implements SkipService {
       final response = await _dio.get<Map<String, dynamic>>(
         'https://api.introdb.app/segments',
         queryParameters: queryParams,
+        // Nobody waits for it: a bot check in its place isn't worth a browser.
+        options: Options(extra: {ClearanceExtra.enabled: false}),
       );
 
       if (response.statusCode == 200 && response.data != null) {
@@ -130,6 +153,8 @@ class IntroDbService implements SkipService {
         talker.debug(
           'IntroDB rate-limited; holding off ${retryAfter.inSeconds}s',
         );
+        // No answer: once the wait is over, the episode may be asked about again.
+        return const [];
       }
       // Other errors (404 no segments, network blips) are not interesting.
     } catch (_) {

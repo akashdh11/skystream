@@ -1,0 +1,3 @@
+memory.lmk_kills
+memory.process_lost
+memory.tour_pss_peak_mb

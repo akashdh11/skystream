@@ -1,0 +1,26 @@
+name: device_levels
+description: "The device's media volume and screen brightness, for the player's swipes, on Android and iOS."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.38.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.akash.device_levels
+        pluginClass: DeviceLevelsPlugin
+      ios:
+        pluginClass: DeviceLevelsPlugin

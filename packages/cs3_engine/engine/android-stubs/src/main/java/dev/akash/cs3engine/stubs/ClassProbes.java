@@ -2,7 +2,7 @@ package dev.akash.cs3engine.stubs;
 
 /**
  * Where the DEX converter sends an extension's Class.forName calls. A placeholder (see {@link Placeholder})
- * answers as missing, as Android answers for a class it lacks: WatchParty asks for CloudStream's player so,
+ * answers as missing, as Android answers for a class it lacks: WatchCircle asks for CloudStream's player so,
  * to tell CloudStream from Nuvio.
  */
 public final class ClassProbes {
@@ -17,7 +17,7 @@ public final class ClassProbes {
 
     public static Class<?> forName(String name, boolean initialize, ClassLoader loader) throws ClassNotFoundException {
         Class<?> found = Class.forName(name, initialize, loader);
-        if (Placeholder.class.isAssignableFrom(found) && found != Placeholder.class) throw new ClassNotFoundException(name);
+        if (Placeholder.isMadeUp(found)) throw new ClassNotFoundException(name);
         return found;
     }
 }

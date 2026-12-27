@@ -1,0 +1,16 @@
+{
+ "what": "four parts, finished",
+ "tasks": {
+  "1976623447": "film in 4 parts"
+ },
+ "files": {
+  "files/backgroundDownloaderTaskRecords/1976623447": "{\"url\":\"http://127.0.0.1:18481/slow1500/sample-parts.mp4\",\"headers\":{\"Referer\":\"https://films.example/\"},\"httpRequestMethod\":\"GET\",\"post\":null,\"retries\":3,\"retriesRemaining\":0,\"creationTime\":1797925203933,\"taskId\":\"1976623447\",\"filename\":\"Sample Film.mp4\",\"directory\":\"storage/emulated/0/Download/Skystream/Sample Film\",\"baseDirectory\":4,\"group\":\"default\",\"updates\":3,\"requiresWiFi\":false,\"allowPause\":true,\"priority\":5,\"metaData\":\"https://films.example/watch/sample-parts\",\"displayName\":\"Sample Film.mp4\",\"options\":null,\"taskType\":\"ParallelDownloadTask\",\"urls\":[\"http://127.0.0.1:18481/slow1500/sample-parts.mp4\"],\"chunks\":4,\"status\":2,\"progress\":1.0,\"expectedFileSize\":-1,\"exception\":null}",
+  "shared_prefs/dev.spike.dl_preferences.xml": "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"com.bbflight.background_downloader.config.requestTimeout\" value=\"100\" />\n    <int name=\"com.bbflight.background_downloader.config.foregroundFileSize\" value=\"0\" />\n    <string name=\"com.bbflight.background_downloader.taskMap.v2\">{}</string>\n</map>\n"
+ },
+ "disk": {
+  "/storage/emulated/0/Download/Skystream/Sample Film/Sample Film.mp4": [
+   6291731,
+   1797925209320
+  ]
+ }
+}

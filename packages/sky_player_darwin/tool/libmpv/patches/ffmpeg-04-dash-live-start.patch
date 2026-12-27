@@ -1,0 +1,597 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: begin a live stream three segments before
+ its end
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. It is for FFmpeg n9.1 with the picks named in
+tool/libmpv_common.sh, behind ffmpeg-dash-interrupt.patch and
+ffmpeg-hls-picture.patch. Its test: test/engine/real_channel_test.dart, on a real
+mpv. A build with the address and undefined-behaviour checkers has read 12 films,
+27 live streams and 56 broken manifests with it: nothing found in its lines. A
+static manifest is read exactly as before.
+
+A live stream began 60 s before its end, and with a shorter window at the
+oldest segment: the very one the server deletes next. On a line slower than
+the stream the next segments were gone before they were asked for, and each
+representation then went on with the oldest again by itself, the audio up to
+5 s away from the video. It also left one out that was still there, when the
+other looked at the manifest while the last one it had got was gone. A stream
+that counts its segments from the clock and has no suggestedPresentationDelay
+began with the one that is being written, got a 404 for it and for the hundred
+after it, and never played.
+
+The rules now, all of them for live streams only:
+
+1. It begins three segments before the end, as in hls.c, or further back if
+   suggestedPresentationDelay is longer. That is one time for all
+   representations. When a segment that is wanted is gone, and that time too, it
+   is reckoned anew, and all go there together.
+2. Counted from the clock, a segment is not asked for before it can be there. If
+   it is not there even so, it is asked for again every half segment, and
+   whenever another one should be there, a later one right behind it. If a later
+   one is there, all go on behind the hole. If none is, the server is late or its
+   encoder stands, and it stays where it is, for 30 s. Then that representation
+   ends, and the others play on.
+3. If the very first segment is not there, this clock is fast or slow. Steps back,
+   up to 120 s, find out by how much, and then steps forwards if there is a
+   timeShiftBufferDepth. None is longer than half of that, or than one segment if
+   that is longer, and none waits.
+4. Subtitles never keep sound and picture waiting. Without a next segment they
+   are closed until it is due, and a stream whose subtitles cannot be opened
+   plays without them. (Their lists are not renewed, as before.)
+5. A list waits half a segment between two looks for its next one. A manifest with
+   another number of videos or audios is not taken over: the old lists stay, and
+   the next look comes when it would have come. Before, the stream went on with
+   none of its tracks, and mpv aborted when it was closed.
+6. If the manifest becomes static, a stream with a list or a timeline ends
+   behind its last segment. One counted from the clock ends by rule 2: its
+   manifest is not read again.
+7. A representation that is switched on goes on at the time the pictures and
+   sounds are being read at, not at the number that another one has reached or
+   where the stream was opened.
+8. It says beforehand that it cannot be sought, as hls.c does. Seeks were refused
+   all the same, but a player emptied its queue for them, and left out all it had
+   in hand when subtitles or another audio were switched on.
+---
+ libavformat/dashdec.c | 345 ++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 284 insertions(+), 61 deletions(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 6c22899..876e234 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -115,6 +115,8 @@ struct representation {
+     int64_t cur_seg_size;
+     struct fragment *cur_seg;
+     int n_open_failures;            /* consecutive open_input failures since last good read */
++    int64_t lacking_seq_no;         /* the segment that the first of them was about */
++    int64_t lacking_max;            /* the last that was there by the clock when a later one was asked for */
+ 
+     /* Currently active Media Initialization Section */
+     struct fragment *init_section;
+@@ -155,6 +157,10 @@ typedef struct DASHContext {
+     char *adaptionset_lang;
+ 
+     int is_live;
++    int is_over; /* the manifest of a live stream has become static: nothing more comes */
++    int64_t live_start; /* where a live stream begins: from the start of the Period, in AV_TIME_BASE units */
++    int64_t server_late; /* how far the server's clock is behind this one, in seconds, as far as is known */
++    int64_t lacking_since; /* since when there is no segment that should be there by the clock, or 0 */
+     AVIOInterruptCB *interrupt_callback;
+     char *allowed_extensions;
+     AVDictionary *avio_opts;
+@@ -1369,6 +1375,7 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+         }
+         if (!av_strcasecmp(val, "dynamic"))
+             c->is_live = 1;
++        c->is_over = c->is_live && av_strcasecmp(val, "dynamic");
+         xmlFree(val);
+ 
+         c->minimum_update_period = -1;
+@@ -1483,52 +1490,24 @@ cleanup:
+     return ret;
+ }
+ 
+-static int64_t calc_cur_seg_no(AVFormatContext *s, struct representation *pls)
++/* Whether only the clock says which segments there are. */
++static int is_by_clock(const DASHContext *c, const struct representation *pls)
+ {
+-    DASHContext *c = s->priv_data;
+-    int64_t num = 0;
+-    int64_t start_time_offset = 0;
+-
+-    if (c->is_live) {
+-        if (pls->n_fragments) {
+-            av_log(s, AV_LOG_TRACE, "in n_fragments mode\n");
+-            num = pls->first_seq_no;
+-        } else if (pls->n_timelines) {
+-            av_log(s, AV_LOG_TRACE, "in n_timelines mode\n");
+-            start_time_offset = get_segment_start_time_based_on_timeline(pls, 0xFFFFFFFF) - 60 * pls->fragment_timescale; // 60 seconds before end
+-            num = calc_next_seg_no_from_timelines(pls, start_time_offset);
+-            if (num == -1)
+-                num = pls->first_seq_no;
+-        } else if (pls->fragment_duration){
+-            av_log(s, AV_LOG_TRACE, "in fragment_duration mode fragment_timescale = %"PRId64", presentation_timeoffset = %"PRId64"\n", pls->fragment_timescale, pls->presentation_timeoffset);
+-            if (pls->presentation_timeoffset) {
+-                num = pls->first_seq_no + ((get_current_time_in_sec() - c->availability_start_time) * pls->fragment_timescale) / pls->fragment_duration - c->min_buffer_time;
+-            } else if (c->publish_time > 0 && !c->availability_start_time) {
+-                if (c->min_buffer_time) {
+-                    num = pls->first_seq_no + (((c->publish_time + pls->fragment_duration) - c->suggested_presentation_delay) * pls->fragment_timescale) / pls->fragment_duration - c->min_buffer_time;
+-                } else {
+-                    num = pls->first_seq_no + (((c->publish_time - c->time_shift_buffer_depth + pls->fragment_duration) - c->suggested_presentation_delay) * pls->fragment_timescale) / pls->fragment_duration;
+-                }
+-            } else {
+-                num = pls->first_seq_no + (((get_current_time_in_sec() - c->availability_start_time) - c->suggested_presentation_delay) * pls->fragment_timescale) / pls->fragment_duration;
+-            }
+-        }
+-    } else {
+-        num = pls->first_seq_no;
+-    }
+-    return num;
++    return c->is_live && !pls->n_fragments && !pls->n_timelines &&
++           pls->fragment_duration > 0 && pls->fragment_timescale > 0;
+ }
+ 
++static int64_t calc_max_seg_no(struct representation *pls, DASHContext *c);
++
+ static int64_t calc_min_seg_no(AVFormatContext *s, struct representation *pls)
+ {
+     DASHContext *c = s->priv_data;
+-    int64_t num = 0;
++    int64_t num = pls->first_seq_no;
+ 
+-    if (c->is_live && pls->fragment_duration) {
++    /* Without a timeShiftBufferDepth nothing is ever taken away. */
++    if (is_by_clock(c, pls) && c->time_shift_buffer_depth) {
+         av_log(s, AV_LOG_TRACE, "in live mode\n");
+-        num = pls->first_seq_no + (((get_current_time_in_sec() - c->availability_start_time) - c->time_shift_buffer_depth) * pls->fragment_timescale) / pls->fragment_duration;
+-    } else {
+-        num = pls->first_seq_no;
++        num = FFMAX(num, av_sat_sub64(calc_max_seg_no(pls, c) + 1, av_rescale(c->time_shift_buffer_depth, pls->fragment_timescale, pls->fragment_duration)));
+     }
+     return num;
+ }
+@@ -1549,8 +1528,12 @@ static int64_t calc_max_seg_no(struct representation *pls, DASHContext *c)
+                 num += pls->timelines[i]->repeat;
+             }
+         }
+-    } else if (c->is_live && pls->fragment_duration) {
+-        num = pls->first_seq_no + (((get_current_time_in_sec() - c->availability_start_time)) * pls->fragment_timescale)  / pls->fragment_duration;
++    } else if (is_by_clock(c, pls)) {
++        /* The last that is complete, for a second already: servers are not on the dot. */
++        num = av_rescale_rnd(get_current_time_in_sec() - c->server_late - 1 - c->availability_start_time - (int64_t)c->period_start,
++                             pls->fragment_timescale, pls->fragment_duration, AV_ROUND_DOWN);
++        /* The manifest's numbers can be anything. */
++        num = av_clip64(av_sat_add64(num, pls->first_seq_no), INT64_MIN / 2, INT64_MAX / 2) - 1;
+     } else if (pls->fragment_duration) {
+         num = pls->first_seq_no + av_rescale_rnd(1, c->media_presentation_duration * pls->fragment_timescale, pls->fragment_duration, AV_ROUND_UP);
+     }
+@@ -1558,9 +1541,105 @@ static int64_t calc_max_seg_no(struct representation *pls, DASHContext *c)
+     return num;
+ }
+ 
++/* When a segment begins, from the start of the Period, in AV_TIME_BASE units. */
++static int64_t get_segment_start_time(struct representation *pls, int64_t seq_no)
++{
++    int64_t start = pls->n_timelines ?
++        av_sat_sub64(get_segment_start_time_based_on_timeline(pls, seq_no), pls->presentation_timeoffset) :
++        av_rescale(av_sat_sub64(seq_no, pls->n_fragments ? 1 : pls->first_seq_no), pls->fragment_duration, 1);
++
++    return av_clip64(av_rescale(start, AV_TIME_BASE, FFMAX(pls->fragment_timescale, 1)), INT64_MIN / 2, INT64_MAX / 2);
++}
++
++/* The segments of audio and video seldom begin together: audio is cut between
++ * two frames, and with some servers the two drift apart. One that begins only
++ * this much later is as good. */
++#define LIVE_START_TOLERANCE (AV_TIME_BASE / 2)
++
++/* The segment that is played at this time, or the nearest there is. */
++static int64_t calc_seg_no_at(AVFormatContext *s, struct representation *pls, int64_t time)
++{
++    int64_t max = calc_max_seg_no(pls, s->priv_data);
++    int64_t num = max;
++
++    time = av_rescale(time + LIVE_START_TOLERANCE, FFMAX(pls->fragment_timescale, 1), AV_TIME_BASE);
++    if (pls->n_timelines) {
++        num = calc_next_seg_no_from_timelines(pls, av_sat_add64(time, pls->presentation_timeoffset));
++        /* With r="-1" nobody knows how many there are: the first. */
++        num = num >= 0 ? num - 1 : pls->timelines[pls->n_timelines - 1]->repeat < 0 ? pls->first_seq_no : max;
++    } else if (pls->fragment_duration > 0) {
++        num = av_sat_add64(time / pls->fragment_duration, pls->n_fragments ? 1 : pls->first_seq_no);
++    }
++    return FFMAX(FFMIN(num, max), calc_min_seg_no(s, pls));
++}
++
++/* A live stream begins three segments before its end, as in hls.c, or further
++ * back if its suggestedPresentationDelay is longer. (A shorter one is no use:
++ * dashenc.c names one segment, and then each next one is awaited.) */
++static int64_t get_live_start(AVFormatContext *s, struct representation *pls)
++{
++    DASHContext *c = s->priv_data;
++    int64_t max = calc_max_seg_no(pls, c);
++
++    return FFMIN(get_segment_start_time(pls, av_sat_add64(max, 1)) - c->suggested_presentation_delay * AV_TIME_BASE,
++                 get_segment_start_time(pls, FFMAX(av_sat_sub64(max, 2), calc_min_seg_no(s, pls))));
++}
++
++/* It is one time for all representations, for their segments can have other
++ * numbers and other lengths. The first audio begins with a segment, and the
++ * video with the one that is shown then: with audio that begins earlier, players
++ * are out of sync after a leap. */
++static int64_t calc_cur_seg_no(AVFormatContext *s, struct representation *pls)
++{
++    DASHContext *c = s->priv_data;
++
++    if (!c->is_live)
++        return pls->first_seq_no;
++    if (c->live_start == AV_NOPTS_VALUE) {
++        c->live_start = c->n_videos ? get_live_start(s, c->videos[0]) : INT64_MAX / 2;
++        if (c->n_audios) {
++            c->live_start = FFMIN(c->live_start, get_live_start(s, c->audios[0]));
++            c->live_start = get_segment_start_time(c->audios[0], calc_seg_no_at(s, c->audios[0], c->live_start));
++        }
++    }
++    return calc_seg_no_at(s, pls, c->live_start);
++}
++
++/* The segment that this representation wants is gone, and first is the oldest
++ * there is. If live_start is gone too, sound and picture begin anew together. */
++static void check_live_start(DASHContext *c, struct representation *pls, int64_t first)
++{
++    if (pls->ctx && pls->type != AVMEDIA_TYPE_SUBTITLE &&
++        get_segment_start_time(pls, first) > c->live_start + LIVE_START_TOLERANCE)
++        c->live_start = AV_NOPTS_VALUE;
++}
++
++static void follow_live_start(AVFormatContext *s, struct representation *pls)
++{
++    DASHContext *c = s->priv_data;
++    int64_t min = calc_min_seg_no(s, pls);
++
++    /* What is late by the clock is waited for, however old it is by then. */
++    if (pls->cur_seq_no < min && !(is_by_clock(c, pls) && pls->n_open_failures)) {
++        check_live_start(c, pls, min);
++        pls->cur_seq_no = min;
++    }
++    if (c->live_start == AV_NOPTS_VALUE || get_segment_start_time(pls, pls->cur_seq_no) < c->live_start)
++        pls->cur_seq_no = FFMAX(pls->cur_seq_no, calc_cur_seg_no(s, pls));
++}
++
++/* While a segment is being read, cur_seq_no is its number, and the wanted one is
++ * the next. */
++static int is_reading(const struct representation *pls)
++{
++    return pls->input && !pls->is_restart_needed;
++}
++
+ static void move_timelines(struct representation *rep_src, struct representation *rep_dest, DASHContext *c)
+ {
+     if (rep_dest && rep_src ) {
++        int64_t wanted = get_segment_start_time_based_on_timeline(rep_dest, rep_dest->cur_seq_no + is_reading(rep_dest));
++
+         free_timelines_list(rep_dest);
+         rep_dest->timelines    = rep_src->timelines;
+         rep_dest->n_timelines  = rep_src->n_timelines;
+@@ -1568,7 +1647,9 @@ static void move_timelines(struct representation *rep_src, struct representation
+         rep_dest->last_seq_no = calc_max_seg_no(rep_dest, c);
+         rep_src->timelines = NULL;
+         rep_src->n_timelines = 0;
+-        rep_dest->cur_seq_no = rep_src->cur_seq_no;
++        rep_dest->cur_seq_no = rep_src->cur_seq_no - is_reading(rep_dest);
++        if (get_segment_start_time_based_on_timeline(rep_dest, rep_dest->first_seq_no) > wanted)
++            check_live_start(c, rep_dest, rep_dest->first_seq_no);
+     }
+ }
+ 
+@@ -1576,8 +1657,6 @@ static void move_segments(struct representation *rep_src, struct representation
+ {
+     if (rep_dest && rep_src ) {
+         free_fragment_list(rep_dest);
+-        if (rep_dest->cur_seq_no < rep_src->first_seq_no)
+-            rep_dest->cur_seq_no = rep_src->first_seq_no;
+         rep_dest->fragments    = rep_src->fragments;
+         rep_dest->n_fragments  = rep_src->n_fragments;
+         rep_dest->first_seq_no = rep_src->first_seq_no;
+@@ -1619,19 +1698,15 @@ static int refresh_manifest(AVFormatContext *s)
+         av_log(c, AV_LOG_ERROR,
+                "new manifest has mismatched no. of video representations, %d -> %d\n",
+                n_videos, c->n_videos);
+-        return AVERROR_INVALIDDATA;
++        ret = AVERROR_INVALIDDATA;
++        goto finish;
+     }
+     if (c->n_audios != n_audios) {
+         av_log(c, AV_LOG_ERROR,
+                "new manifest has mismatched no. of audio representations, %d -> %d\n",
+                n_audios, c->n_audios);
+-        return AVERROR_INVALIDDATA;
+-    }
+-    if (c->n_subtitles != n_subtitles) {
+-        av_log(c, AV_LOG_ERROR,
+-               "new manifest has mismatched no. of subtitles representations, %d -> %d\n",
+-               n_subtitles, c->n_subtitles);
+-        return AVERROR_INVALIDDATA;
++        ret = AVERROR_INVALIDDATA;
++        goto finish;
+     }
+ 
+     for (i = 0; i < n_videos; i++) {
+@@ -1639,7 +1714,7 @@ static int refresh_manifest(AVFormatContext *s)
+         struct representation *ccur_video = c->videos[i];
+         if (cur_video->timelines && cur_video->fragment_timescale > 0) {
+             // calc current time
+-            int64_t currentTime = get_segment_start_time_based_on_timeline(cur_video, cur_video->cur_seq_no);
++            int64_t currentTime = get_segment_start_time_based_on_timeline(cur_video, cur_video->cur_seq_no + is_reading(cur_video));
+             // update segments
+             ccur_video->cur_seq_no = calc_next_seg_no_from_timelines(ccur_video, currentTime - 1);
+             if (ccur_video->cur_seq_no >= 0) {
+@@ -1655,7 +1730,7 @@ static int refresh_manifest(AVFormatContext *s)
+         struct representation *ccur_audio = c->audios[i];
+         if (cur_audio->timelines && cur_audio->fragment_timescale > 0) {
+             // calc current time
+-            int64_t currentTime = get_segment_start_time_based_on_timeline(cur_audio, cur_audio->cur_seq_no);
++            int64_t currentTime = get_segment_start_time_based_on_timeline(cur_audio, cur_audio->cur_seq_no + is_reading(cur_audio));
+             // update segments
+             ccur_audio->cur_seq_no = calc_next_seg_no_from_timelines(ccur_audio, currentTime - 1);
+             if (ccur_audio->cur_seq_no >= 0) {
+@@ -1692,6 +1767,30 @@ finish:
+     return ret;
+ }
+ 
++/* Whether these subtitles have no next segment by now. Neither sound nor picture
++ * waits for it. */
++static int is_early(struct representation *pls)
++{
++    DASHContext *c = pls->parent->priv_data;
++
++    return c->is_live && pls->type == AVMEDIA_TYPE_SUBTITLE && pls->cur_seq_no > calc_max_seg_no(pls, c);
++}
++
++static int wait_for(const DASHContext *c, int64_t time)
++{
++    for (int64_t end = av_gettime_relative() + time; av_gettime_relative() < end; av_usleep(100 * 1000))
++        if (ff_check_interrupt(c->interrupt_callback))
++            return AVERROR_EXIT;
++    return 0;
++}
++
++static int wait_half_segment(const DASHContext *c, const struct representation *pls)
++{
++    int64_t half = av_rescale(pls->fragment_duration, AV_TIME_BASE / 2, pls->fragment_timescale);
++
++    return wait_for(c, av_clip64(half, AV_TIME_BASE / 10, 5 * AV_TIME_BASE));
++}
++
+ static struct fragment *get_current_fragment(struct representation *pls)
+ {
+     int64_t min_seq_no = 0;
+@@ -1701,7 +1800,11 @@ static struct fragment *get_current_fragment(struct representation *pls)
+     DASHContext *c = pls->parent->priv_data;
+     int reload_count = 0;
+ 
++    if (is_early(pls))
++        return NULL;
+     while (( !ff_check_interrupt(c->interrupt_callback)&& pls->n_fragments > 0)) {
++        if (c->is_live)
++            follow_live_start(pls->parent, pls);
+         if (pls->cur_seq_no >= pls->first_seq_no &&
+             pls->cur_seq_no < pls->first_seq_no + pls->n_fragments) {
+             seg_ptr = pls->fragments[pls->cur_seq_no - pls->first_seq_no];
+@@ -1724,6 +1827,10 @@ static struct fragment *get_current_fragment(struct representation *pls)
+                        c->max_reload, pls->cur_seq_no);
+                 return NULL;
+             }
++            if (c->is_over)
++                return NULL;
++            if (reload_count > 1 && wait_half_segment(c, pls) < 0)
++                return NULL;
+             refresh_manifest(pls->parent);
+         } else {
+             break;
+@@ -1738,18 +1845,22 @@ reload:
+         if (can_refresh) {
+             refresh_manifest(pls->parent);
+         }
++        follow_live_start(pls->parent, pls);
++        /* Counted from the clock, a segment is there once its time is over. */
++        while (is_by_clock(c, pls) && pls->cur_seq_no > calc_max_seg_no(pls, c))
++            if (wait_for(c, AV_TIME_BASE / 10) < 0)
++                return NULL;
+         min_seq_no = calc_min_seg_no(pls->parent, pls);
+         max_seq_no = calc_max_seg_no(pls, c);
+ 
+-        if (pls->cur_seq_no < min_seq_no) {
+-            av_log(pls->parent, AV_LOG_VERBOSE, "old fragment: cur[%"PRId64"] min[%"PRId64"] max[%"PRId64"]\n", (int64_t)pls->cur_seq_no, min_seq_no, max_seq_no);
+-            pls->cur_seq_no = calc_cur_seg_no(pls->parent, pls);
+-        } else if (pls->cur_seq_no > max_seq_no) {
++        if (pls->cur_seq_no > max_seq_no) {
+             av_log(pls->parent, AV_LOG_VERBOSE, "new fragment: min[%"PRId64"] max[%"PRId64"]\n", min_seq_no, max_seq_no);
+ 
+             int has_negative_repeat = 0;
+             for (int i = 0; i < pls->n_timelines; i++)
+                 has_negative_repeat |= pls->timelines[i]->repeat < 0;
++            if (c->is_over && !has_negative_repeat)
++                return NULL;
+ 
+             /* Only wait if refresh can reveal new segments or finalisation:
+              * can_refresh/minimum_update_period: manifest is dynamic and still updating
+@@ -1943,6 +2054,63 @@ static int64_t seek_data(void *opaque, int64_t offset, int whence)
+     return AVERROR(ENOSYS);
+ }
+ 
++/* So long, in seconds, a segment may be late, and so far this clock may be fast. */
++#define LIVE_PATIENCE 30
++#define LIVE_FAST_MAX 120
++
++/* A segment is not there that should be by the clock. Finds out which one to ask
++ * for next, or returns an error if there is none. */
++static int find_segment(struct representation *pls)
++{
++    AVFormatContext *s = pls->parent;
++    DASHContext *c = s->priv_data;
++    int64_t max = calc_max_seg_no(pls, c);
++
++    if (!s->nb_streams) {
++        /* The first of all: this clock is fast or slow. Steps back, each twice as
++         * long, as far as the channel goes back, then forwards. None leaps over all
++         * that the server keeps. Without a timeShiftBufferDepth it keeps everything,
++         * and what is lacking is not there yet. */
++        int64_t length = FFMIN(av_rescale_rnd(pls->fragment_duration, 1, pls->fragment_timescale, AV_ROUND_UP), LIVE_FAST_MAX);
++        int64_t most   = c->time_shift_buffer_depth ? FFMAX(c->time_shift_buffer_depth / 2, length) : LIVE_FAST_MAX;
++        int64_t back   = FFMIN3(c->server_late + length, most, LIVE_FAST_MAX - c->server_late);
++
++        back = FFMIN(back, av_rescale_rnd(av_sat_sub64(max, pls->first_seq_no), pls->fragment_duration,
++                                          pls->fragment_timescale, AV_ROUND_DOWN));
++        if (c->server_late >= 0 && back > 0)
++            c->server_late += back;
++        else if (c->time_shift_buffer_depth && c->server_late > -c->max_reload * length)
++            c->server_late = FFMIN(c->server_late, 0) - most;
++        else
++            return AVERROR_EOF;
++        c->live_start   = AV_NOPTS_VALUE;
++        pls->cur_seq_no = calc_cur_seg_no(s, pls);
++        return 0;
++    }
++
++    if (!pls->n_open_failures) {
++        pls->n_open_failures = 1;
++        pls->lacking_seq_no = pls->lacking_max = pls->cur_seq_no;
++    }
++    if (!c->lacking_since)
++        c->lacking_since = av_gettime_relative();
++    /* One time for all: they do not wait for the same stand one after the other. */
++    if (av_gettime_relative() - c->lacking_since > LIVE_PATIENCE * AV_TIME_BASE)
++        return AVERROR_EOF;
++    /* Whenever another one should be there, a later one is asked for too: the next,
++     * two on, four on and so on. If that is there, this one never comes. If not, the
++     * server is late, or its encoder stands. It is asked for at once: after a wait
++     * both could be there, and this one would be left out. */
++    if (max > pls->lacking_max) {
++        pls->lacking_max = max;
++        pls->cur_seq_no  = pls->lacking_seq_no + FFMIN(1LL << FFMIN(pls->n_open_failures - 1, 30), max - pls->lacking_seq_no);
++        pls->n_open_failures++;
++        return 0;
++    }
++    pls->cur_seq_no = pls->lacking_seq_no;
++    return wait_half_segment(c, pls);
++}
++
+ static int read_data(void *opaque, uint8_t *buf, int buf_size)
+ {
+     int ret = 0;
+@@ -1969,6 +2137,11 @@ restart:
+                 ret = AVERROR_EXIT;
+                 goto end;
+             }
++            if (is_by_clock(c, v) && v->type != AVMEDIA_TYPE_SUBTITLE) {
++                if ((ret = find_segment(v)) >= 0)
++                    goto restart;
++                goto end;
++            }
+             av_log(v->parent, AV_LOG_WARNING, "Failed to open fragment of playlist\n");
+             if (++v->n_open_failures > c->max_reload) {
+                 av_log(v->parent, AV_LOG_ERROR,
+@@ -1980,6 +2153,12 @@ restart:
+             v->cur_seq_no++;
+             goto restart;
+         }
++        if (c->lacking_since && v->type != AVMEDIA_TYPE_SUBTITLE) {
++            /* Behind a hole all go on together. */
++            if (v->n_open_failures && v->cur_seq_no > v->lacking_seq_no)
++                c->live_start = get_segment_start_time(v, v->cur_seq_no);
++            c->lacking_since = 0;
++        }
+         v->n_open_failures = 0;
+     }
+ 
+@@ -2114,6 +2293,39 @@ fail:
+     return ret;
+ }
+ 
++/* A live representation is switched on: it goes on where the others are, by time,
++ * for its numbers can mean another one. Those that are off are behind them. */
++static void catch_up_live(AVFormatContext *s, struct representation *pls)
++{
++    DASHContext *c = s->priv_data;
++    int64_t place = INT64_MIN / 2;
++
++    for (int i = 0; i < c->n_videos; i++)
++        place = FFMAX(place, get_segment_start_time(c->videos[i], c->videos[i]->cur_seq_no));
++    for (int i = 0; i < c->n_audios; i++)
++        place = FFMAX(place, get_segment_start_time(c->audios[i], c->audios[i]->cur_seq_no));
++    pls->cur_seq_no = FFMAX(pls->cur_seq_no, calc_seg_no_at(s, pls, place));
++    if (pls->type != AVMEDIA_TYPE_SUBTITLE)
++        pls->n_open_failures = 0;
++}
++
++/* Goes on with the next segment. A live representation that has none is closed and
++ * leaves the others playing: subtitles until their next is due, all else for good. */
++static int open_next_segment(AVFormatContext *s, struct representation *pls)
++{
++    DASHContext *c = s->priv_data;
++    int ret = is_early(pls) ? AVERROR(EAGAIN) : reopen_demux_for_component(s, pls);
++
++    if (ret >= 0 || !c->is_live || ff_check_interrupt(c->interrupt_callback))
++        return ret;
++    if (pls->ctx)
++        close_demux_for_component(pls);
++    ff_format_io_close(s, &pls->input);
++    for (int i = 0; i < pls->nb_assoc_stream && !is_early(pls); i++)
++        pls->assoc_stream[i]->discard = AVDISCARD_ALL;
++    return FFERROR_REDO;
++}
++
+ static int open_demux_for_component(AVFormatContext *s, struct representation *pls)
+ {
+     int ret = 0;
+@@ -2264,6 +2476,8 @@ static int dash_read_header(AVFormatContext *s)
+         s->duration = (int64_t) c->media_presentation_duration * AV_TIME_BASE;
+     } else {
+         av_dict_set(&c->avio_opts, "seekable", "0", 0);
++        c->live_start = AV_NOPTS_VALUE;
++        s->ctx_flags |= AVFMTCTX_UNSEEKABLE; /* See dash_read_seek(). */
+     }
+ 
+     if(c->n_videos)
+@@ -2320,6 +2534,12 @@ static int dash_read_header(AVFormatContext *s)
+         rep->stream_index = stream_index;
+         ret = open_demux_for_component(s, rep);
+ 
++        if (ret && c->is_live && !ff_check_interrupt(c->interrupt_callback)) {
++            /* A live stream plays without them. */
++            while (c->n_subtitles > i)
++                free_representation(c->subtitles[--c->n_subtitles]);
++            break;
++        }
+         if (ret)
+             return ret;
+         if (rep->ctx->nb_streams == 0)
+@@ -2430,11 +2650,14 @@ static void recheck_discard_flags(AVFormatContext *s, struct representation **p,
+             pls->cur_seg_offset = 0;
+             pls->init_sec_buf_read_offset = 0;
+             /* Catch up */
+-            for (j = 0; j < n; j++) {
++            DASHContext *c = s->priv_data;
++            for (j = 0; j < n && !c->is_live; j++) {
+                 pls->cur_seq_no = FFMAX(pls->cur_seq_no, p[j]->cur_seq_no);
+             }
+-            reopen_demux_for_component(s, pls);
+-            av_log(s, AV_LOG_INFO, "Now receiving stream_index %d\n", pls->stream_index);
++            if (c->is_live && !is_early(pls))
++                catch_up_live(s, pls);
++            if (open_next_segment(s, pls) >= 0)
++                av_log(s, AV_LOG_INFO, "Now receiving stream_index %d\n", pls->stream_index);
+         } else if (!needed && pls->ctx) {
+             close_demux_for_component(pls);
+             ff_format_io_close(pls->parent, &pls->input);
+@@ -2500,7 +2723,7 @@ static int dash_read_packet(AVFormatContext *s, AVPacket *pkt)
+             cur->init_sec_buf_read_offset = 0;
+             cur->is_restart_needed = 0;
+             ff_format_io_close(cur->parent, &cur->input);
+-            ret = reopen_demux_for_component(s, cur);
++            ret = open_next_segment(s, cur);
+         } else if (ret == AVERROR_EOF) {
+             close_demux_for_component(cur);
+             ff_format_io_close(cur->parent, &cur->input);

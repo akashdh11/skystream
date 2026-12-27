@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: 'Branch to build'
+        description: 'Branch to build. For Windows and Linux it has to have packages/sky_player_mpv/tool/libmpv_key.sh'
         required: true
         default: 'master'
         type: string
@@ -40,7 +40,10 @@ permissions:
 env:
   # Pinned for the same reason as ci.yml: an unpinned `stable` means the
   # artifacts people test are built by a newer SDK than the one CI gated on.
-  FLUTTER_VERSION: 3.47.7
+  FLUTTER_VERSION: 3.50.4
+  # No app for Windows or Linux is built without the libmpv made for it
+  # (packages/sky_player_mpv/cmake/bundled_libmpv.cmake). Nothing else reads it.
+  SKY_PLAYER_MPV_REQUIRE_BUNDLED: '1'
   # Pinned for the same reason. Chocolatey's innosetup package stopped at 6.7.1
   # when jrsoftware moved its downloads to GitHub releases (March 2026), so the
   # Windows job downloads the installer below from its release and checks its
@@ -53,8 +56,27 @@ env:
   INNO_SETUP_SHA256: 0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f
 
 jobs:
+  # TorrServer's artifacts for this branch (go-artifacts.yml): every platform
+  # job puts its own in place, and none builds without it.
+  go:
+    name: Go
+    uses: ./.github/workflows/go-artifacts.yml
+    with:
+      ref: ${{ github.event.inputs.branch }}
+      ios: ${{ inputs.build_ios }}
+
+  # libmpv for this branch (libmpv.yml): the Windows and the Linux job put it in
+  # place, and don't build without it.
+  libmpv:
+    name: libmpv
+    if: ${{ github.event.inputs.build_windows == 'true' || github.event.inputs.build_linux == 'true' }}
+    uses: ./.github/workflows/libmpv.yml
+    with:
+      ref: ${{ github.event.inputs.branch }}
+
   android:
     name: Android Build
+    needs: go
     if: ${{ github.event.inputs.build_android == 'true' }}
     runs-on: ubuntu-latest
     env:
@@ -84,30 +106,36 @@ jobs:
       - name: Install Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Remove desktop TorrServer binaries to reduce APK size
-      - name: Strip Desktop Binaries
-        run: rm -f packages/flutter_torrent_server/assets/torrserver/TorrServer-*
-        
+      # TorrServer as go-artifacts.yml built it for this branch: Android's library, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-android
+          key: ${{ needs.go.outputs.key }}
+          expect: android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar
       - name: Decode Keystore
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
-          echo "storePassword=$ANDROID_STORE_PASSWORD" > android/key.properties
-          echo "keyPassword=$ANDROID_KEY_PASSWORD" >> android/key.properties
-          echo "keyAlias=$ANDROID_KEY_ALIAS" >> android/key.properties
-          echo "storeFile=release.jks" >> android/key.properties
+          {
+            echo "storePassword=$ANDROID_STORE_PASSWORD"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "storeFile=release.jks"
+          } > android/key.properties
 
       - name: Generate dart-defines file
         shell: bash
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "preview",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -120,7 +148,16 @@ jobs:
           JSON_EOF
 
       - name: Build Split APKs
-        run: flutter build apk --release --split-per-abi --dart-define-from-file=dart-defines.json
+        run: flutter build apk --release --split-per-abi --flavor preview --split-debug-info=symbols --dart-define-from-file=dart-defines.json
+
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload APKs
         uses: actions/upload-artifact@v7
@@ -131,16 +168,17 @@ jobs:
 
   ios:
     name: iOS Build (Unsigned)
+    needs: go
     if: ${{ github.event.inputs.build_ios == 'true' }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.branch }}
-      - name: Select Latest Xcode
+      - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -149,29 +187,26 @@ jobs:
       - name: Install Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Same strip the Android job does, and for the same reason: these six
-      # binaries are desktop builds of TorrServer (darwin/linux/windows) and
-      # iOS cannot execute any of them. iOS runs TorrServer from its own
-      # native ios/TorrServer.xcframework instead, and the plugin registers
-      # FlutterTorrentServerDesktop -- the only code that reads these files --
-      # for linux, macos and windows only
-      # (packages/flutter_torrent_server/pubspec.yaml). The package pubspec
-      # globs the whole assets/torrserver/ directory, so without this the IPA
-      # carried ~104 MB it could never use.
-      - name: Strip Desktop Binaries
-        run: rm -f packages/flutter_torrent_server/assets/torrserver/TorrServer-*
+      # TorrServer as go-artifacts.yml built it for this branch: iOS's xcframework, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-ios
+          key: ${{ needs.go.outputs.key }}
+          expect: ios/TorrServer.xcframework
 
       - name: Generate dart-defines file
         shell: bash
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "preview",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -185,11 +220,20 @@ jobs:
 
       - name: Build iOS (No Codesign)
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=dart-defines.json
+          flutter build ios --release --no-codesign --flavor preview --split-debug-info="$PWD/symbols" --dart-define-from-file=dart-defines.json
           mkdir -p Payload
           mv build/ios/iphoneos/Runner.app Payload/
           zip -r skystream-ios-unsigned.ipa Payload
           
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
@@ -199,8 +243,9 @@ jobs:
 
   macos:
     name: macOS Build (${{ matrix.arch }})
+    needs: go
     if: ${{ github.event.inputs.build_macos == 'true' }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     strategy:
       # One arch failing must never cancel the other. Without this, GitHub's
       # default fail-fast: true cancels the in-flight sibling leg, so a broken
@@ -212,20 +257,22 @@ jobs:
         include:
           - arch: arm64
             torrserver_binary: TorrServer-darwin-arm64
+            go_artifact: torrserver-darwin-arm64
             xcode_arch: arm64
             java_arch: aarch64
           - arch: x64
             torrserver_binary: TorrServer-darwin-amd64
+            go_artifact: torrserver-darwin-amd64
             xcode_arch: x86_64
             java_arch: x64
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.branch }}
-      - name: Select Latest Xcode
+      - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -235,13 +282,16 @@ jobs:
         run: |
           flutter config --enable-macos-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      - name: Strip Unused Binaries
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          find . -type f ! -name "${{ matrix.torrserver_binary }}" -delete
+      # TorrServer as go-artifacts.yml built it for this branch: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
 
 
       # CloudStream extensions run on Java on the desktop. The build carries a
@@ -263,9 +313,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "preview",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -280,32 +331,36 @@ jobs:
       # Build for a single architecture to reduce app size from ~430MB (universal) to ~270MB
       - name: Build macOS
         run: |
-          flutter build macos --release --config-only --dart-define-from-file=dart-defines.json
+          flutter build macos --release --config-only --flavor preview --split-debug-info="$PWD/symbols" --dart-define-from-file=dart-defines.json
           cd macos
           xcodebuild -workspace Runner.xcworkspace \
-            -configuration Release \
-            -scheme Runner \
+            -configuration Release-preview \
+            -scheme preview \
             -derivedDataPath ../build/macos \
             ARCHS="${{ matrix.xcode_arch }}" \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
       
-      # Re-sign all frameworks: vlc_player's podspec runs install_name_tool on
-      # VLCKit.framework after compile, which invalidates its signature, and
-      # arm64 macOS refuses to load an unsigned framework.
+      # The player's ready-made frameworks come for both processors.
+      - name: Keep One Processor's Code
+        run: scripts/one_processor.sh "build/macos/Build/Products/Release-preview/SkyStream Preview.app" "${{ matrix.xcode_arch }}"
+
+      # Re-sign all frameworks: the build above signs nothing
+      # (CODE_SIGNING_ALLOWED=NO), and arm64 macOS refuses to load an unsigned
+      # framework.
       - name: Re-sign Frameworks
         run: |
-          APP_PATH="build/macos/Build/Products/Release/skystream.app"
+          APP_PATH="build/macos/Build/Products/Release-preview/SkyStream Preview.app"
           FRAMEWORKS_PATH="$APP_PATH/Contents/Frameworks"
           
           echo "Re-signing frameworks..."
-          find "$FRAMEWORKS_PATH" -name "*.framework" -type d | while read framework; do
+          find "$FRAMEWORKS_PATH" -name "*.framework" -type d | while read -r framework; do
             echo "Signing: $framework"
             codesign --force --deep --sign - "$framework"
           done
           
-          find "$FRAMEWORKS_PATH" -name "*.dylib" -type f | while read dylib; do
+          find "$FRAMEWORKS_PATH" -name "*.dylib" -type f | while read -r dylib; do
             echo "Signing: $dylib"
             codesign --force --sign - "$dylib"
           done
@@ -316,16 +371,25 @@ jobs:
       # CRITICAL: Use -y flag to preserve symlinks (required for macOS frameworks)
       - name: Generate DMG and Zip
         run: |
-          cd build/macos/Build/Products/Release
+          cd build/macos/Build/Products/Release-preview
           
           # Create DMG
           mkdir -p dmg_temp
-          cp -R skystream.app dmg_temp/
+          cp -R "SkyStream Preview.app" dmg_temp/
           ln -s /Applications dmg_temp/Applications
-          hdiutil create -volname "SkyStream" -srcfolder dmg_temp -ov -format UDZO "../../../../../skystream-macos-${{ matrix.arch }}-preview.dmg"
+          hdiutil create -volname "SkyStream Preview" -srcfolder dmg_temp -ov -format ULMO "../../../../../skystream-macos-${{ matrix.arch }}-preview.dmg"
           
           # Fallback ZIP
-          zip -ry "../../../../../skystream-macos-${{ matrix.arch }}-preview.zip" skystream.app
+          zip -ry "../../../../../skystream-macos-${{ matrix.arch }}-preview.zip" "SkyStream Preview.app"
+
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload macOS Build
         uses: actions/upload-artifact@v7
@@ -338,6 +402,7 @@ jobs:
 
   windows:
     name: Windows Build (${{ matrix.arch }})
+    needs: [go, libmpv]
     if: ${{ github.event.inputs.build_windows == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -351,25 +416,24 @@ jobs:
           - os: windows-2022
             arch: x64
             torrserver_binary: TorrServer-windows-amd64.exe
+            go_artifact: torrserver-windows-amd64
             java_arch: x64
           # arm64 on windows-11-arm is DISABLED, not forgotten. build_libs.sh
           # has always produced TorrServer-windows-arm64.exe and the desktop
           # plugin selects it by architecture at runtime, so that half is ready
-          # - but the app itself cannot link on ARM64 yet:
-          # packages/vlc_player/windows/CMakeLists.txt needs libVLC, and
-          # VideoLAN publishes no Windows ARM64 build at
-          # download.videolan.org/pub/videolan/vlc/<ver>/. The x86-64 runtime it
-          # downloads cannot be linked into an ARM64 DLL, so this leg fails at
-          # link time every run.
+          # - but the app itself cannot be built for ARM64 yet: libmpv.yml builds
+          # no libmpv for Windows on ARM64, and no app is built without one.
           #
-          # Left commented rather than deleted: uncomment once an ARM64 libVLC
-          # exists and vlc_player's arch guard is taught to select it. Until
-          # then an always-red leg would make a release's pass/fail meaningless.
+          # Left commented rather than deleted: uncomment once libmpv.yml builds
+          # for Windows on ARM64. Until then an always-red leg would make a
+          # release's pass/fail meaningless.
           # (fail-fast: false above means it could no longer take the x64
           # artifact down with it, but red-every-release is still noise.)
           # - os: windows-11-arm
           #   arch: arm64
           #   torrserver_binary: TorrServer-windows-arm64.exe
+          #   go_artifact: torrserver-windows-arm64
+          #   java_arch: aarch64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -384,15 +448,24 @@ jobs:
         run: |
           flutter config --enable-windows-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      - name: Strip Unused Binaries
-        shell: pwsh
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          Get-ChildItem -File | Where-Object { $_.Name -ne "${{ matrix.torrserver_binary }}" } | Remove-Item
+      # TorrServer as go-artifacts.yml built it for this branch: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
 
+      # The player's libmpv, as libmpv.yml built and checked it for this branch.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: windows
+          arch: ${{ matrix.arch }}
+          key: ${{ needs.libmpv.outputs.windows }}
 
       # CloudStream extensions run on Java on the desktop. The build carries a
       # trimmed Java runtime made from this JDK
@@ -413,9 +486,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "preview",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -428,29 +502,7 @@ jobs:
           JSON_EOF
 
       - name: Build Windows
-        run: flutter build windows --release --dart-define-from-file=dart-defines.json
-
-      - name: Check libVLC's plugin cache tool
-        shell: pwsh
-        run: |
-          $Release = "build\windows\${{ matrix.arch }}\runner\Release"
-          # The folder must be given as a full path. libVLC loads each plugin
-          # with LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR), which refuses
-          # a relative path, and saves the cache of the folder it was given
-          # last, over the full one it made of its own plugins folder: with a
-          # relative path every plugin fails to load and plugins.dat ends up
-          # 24 bytes (measured with VLC 3.0.24's vlc-cache-gen: 309,705 bytes
-          # with the full path). The installer already passes {app}\plugins.
-          $Plugins = (Resolve-Path "$Release\plugins").Path
-          & "$Release\vlc-cache-gen.exe" $Plugins
-          if ($LASTEXITCODE -ne 0) { throw "vlc-cache-gen.exe failed on the bundle" }
-          $Cache = Get-Item "$Release\plugins\plugins.dat" -ErrorAction Stop
-          if ($Cache.Length -lt 100000) { throw "plugins.dat is only $($Cache.Length) bytes" }
-          # Made for this check only. A cache made here would be stale on any
-          # user's machine (ZIP and installer timestamps are rounded to 2 s,
-          # and the ZIP's are local), so the installer makes one on install
-          # and the portable app on its first launch.
-          Get-ChildItem "$Release\plugins" -Filter "plugins.dat*" | Remove-Item
+        run: flutter build windows --release --split-debug-info=symbols --dart-define-from-file=dart-defines.json
 
       - name: Install Inno Setup
         shell: pwsh
@@ -479,12 +531,21 @@ jobs:
             Where-Object { $_.DisplayVersion -eq $env:INNO_SETUP_VERSION } |
             Select-Object -First 1
           if (-not $Inno) { throw "Inno Setup $env:INNO_SETUP_VERSION is not installed" }
-          & (Join-Path $Inno.InstallLocation 'ISCC.exe') /DAppVersion=preview /DAppArch=${{ matrix.arch }} /DAppDir=$AppDir windows\packaging\exe\setup.iss
+          & (Join-Path $Inno.InstallLocation 'ISCC.exe') /DChannel=preview /DAppVersion=preview /DAppArch=${{ matrix.arch }} /DAppDir=$AppDir windows\packaging\exe\setup.iss
 
       - name: Compress Release
         shell: pwsh
         run: |
           Compress-Archive -Path build\windows\${{ matrix.arch }}\runner\Release\* -DestinationPath "skystream-windows-${{ matrix.arch }}-preview.zip"
+
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Windows Build
         uses: actions/upload-artifact@v7
@@ -497,6 +558,7 @@ jobs:
 
   linux:
     name: Linux Build (${{ matrix.arch }})
+    needs: [go, libmpv]
     if: ${{ github.event.inputs.build_linux == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -510,13 +572,15 @@ jobs:
           - os: ubuntu-26.04
             arch: x64
             torrserver_binary: TorrServer-linux-amd64
+            go_artifact: torrserver-linux-amd64
             java_arch: x64
           - os: ubuntu-26.04-arm
             arch: arm64
             torrserver_binary: TorrServer-linux-arm64
+            go_artifact: torrserver-linux-arm64
             java_arch: aarch64
     # The newest runners, building inside Ubuntu 22.04. The build's glibc is
-    # the floor for the shipped .deb, tarball and AppImage: 22.04 is glibc
+    # the floor for the shipped tarball and AppImage: 22.04 is glibc
     # 2.35, so Ubuntu 22.04, Debian 12 and everything newer can run them. Built
     # on the runner itself (26.04, glibc 2.43) they would no longer start on
     # Ubuntu 22.04 or 24.04, or Debian 12 or 13. Raising this image is a
@@ -550,8 +614,8 @@ jobs:
       - name: Setup Flutter (ARM64 Linux)
         if: ${{ matrix.arch == 'arm64' }}
         run: |
-          git clone https://github.com/flutter/flutter.git -b ${{ env.FLUTTER_VERSION }} --depth 1 $RUNNER_TOOL_CACHE/flutter
-          echo "$RUNNER_TOOL_CACHE/flutter/bin" >> $GITHUB_PATH
+          git clone https://github.com/flutter/flutter.git -b ${{ env.FLUTTER_VERSION }} --depth 1 "$RUNNER_TOOL_CACHE/flutter"
+          echo "$RUNNER_TOOL_CACHE/flutter/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux Dependencies
         run: |
@@ -563,20 +627,30 @@ jobs:
           apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
           apt-get install -y --no-install-recommends \
             clang g++ cmake ninja-build pkg-config file \
-            libgtk-3-dev liblzma-dev libvlc-dev libasound2-dev libsecret-1-dev \
+            libgtk-3-dev liblzma-dev libasound2-dev libsecret-1-dev \
             libwebkit2gtk-4.1-dev
 
       - name: Install Flutter Dependencies
         run: |
           flutter config --enable-linux-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
-      - name: Strip Unused Binaries
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          find . -type f ! -name "${{ matrix.torrserver_binary }}" -delete
+          dart run tool/codegen.dart
+      # TorrServer as go-artifacts.yml built it for this branch: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
 
+      # The player's libmpv, as libmpv.yml built and checked it for this branch.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: linux
+          arch: ${{ matrix.arch }}
+          key: ${{ needs.libmpv.outputs.linux }}
 
       # CloudStream extensions run on Java on the desktop. The build carries a
       # trimmed Java runtime made from this JDK
@@ -597,9 +671,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "preview",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -611,32 +686,34 @@ jobs:
           }
           JSON_EOF
 
+      # No .deb in a preview: fastforge names a package's files after
+      # BINARY_NAME, so a preview .deb would overwrite the installed skystream
+      # package. Preview testers on Linux use the AppImage or the tarball, which
+      # run under the preview's own application ID.
       - name: Build Linux Packages
         id: packages
         run: |
-          export PATH="$PATH:$HOME/.pub-cache/bin"
-          dart pub global activate fastforge 0.6.12
-
-          # Build .deb
-          fastforge package --platform linux --targets deb --flutter-build-args=dart-define-from-file=dart-defines.json
-
-          # Rename .deb file to match tar.gz convention
-          mv dist/*/*.deb "skystream-linux-${{ matrix.arch }}-preview.deb"
-
-          # Generate the standard .tar.gz bundle as well
-          flutter build linux --release --dart-define-from-file=dart-defines.json
+          flutter build linux --release --split-debug-info=symbols --dart-define-from-file=dart-defines.json
           (cd build/linux/${{ matrix.arch }}/release/bundle && tar -czvf "../../../../../skystream-linux-${{ matrix.arch }}-preview.tar.gz" .)
 
       # The AppImage is packed from the tarball's bundle. A failure here fails
-      # the job, but the step below still uploads the .deb and the tarball.
+      # the job, but the step below still uploads the tarball.
       - name: Build Linux AppImage
         run: |
+          # What the app's player takes from the system, with the two libraries
+          # that the image brings along (build_appimage.sh).
+          apt-get install -y --no-install-recommends \
+            libegl1 libpulse0 libva2 libva-drm2 libva-wayland2 libva-x11-2 \
+            libxpresent1 libxss1
+
           APPIMAGE="skystream-linux-${{ matrix.arch }}-preview.AppImage"
-          ./scripts/build_appimage.sh "${{ matrix.arch }}" "build/linux/${{ matrix.arch }}/release/bundle" "$APPIMAGE"
+          APP_ID=dev.akash.skystream.preview ./scripts/build_appimage.sh "${{ matrix.arch }}" "build/linux/${{ matrix.arch }}/release/bundle" "$APPIMAGE"
 
           # Smoke run: the app itself must be up 20 seconds in, so AppRun found
           # every library and the binary started from inside the image. Unpacked
-          # to run, as the runner may have no FUSE.
+          # to run, as the runner may have no FUSE. Without those two on the
+          # system: AppRun stops the app unless its player finds the image's own.
+          dpkg --remove --force-depends libxpresent1 libxss1
           apt-get install -y --no-install-recommends xvfb xauth procps
           APPIMAGE_EXTRACT_AND_RUN=1 timeout 60 xvfb-run -a "./$APPIMAGE" > appimage-smoke.log 2>&1 &
           sleep 20
@@ -646,6 +723,16 @@ jobs:
           fi
           pkill -x skystream || true
 
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}-symbols
+          path: symbols/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload Linux Build
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         uses: actions/upload-artifact@v7
@@ -653,6 +740,5 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: |
             skystream-linux-${{ matrix.arch }}-preview.tar.gz
-            skystream-linux-${{ matrix.arch }}-preview.deb
             skystream-linux-${{ matrix.arch }}-preview.AppImage
           retention-days: 7

@@ -16,6 +16,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -26,6 +27,7 @@ class JvmPlatformTest {
     private val notices = mutableListOf<Triple<String, File?, Map<String, Any?>>>()
     private val restarts = mutableListOf<Throwable>()
     private val crashes = mutableListOf<Throwable>()
+    private val failed = mutableListOf<Pair<Throwable, Boolean>>()
     private val context = Context()
     private val platform = JvmPlatform(pluginIn = { calling }, notice = { type, from, fields -> notices += Triple(type, from, fields) })
 
@@ -34,6 +36,7 @@ class JvmPlatformTest {
         Platform.install(platform)
         HostHooks.restartRequested = { restarts += it }
         HostHooks.pluginCrashed = { crashes += it }
+        HostHooks.pluginFailed = { error, onMainThread -> failed += error to onMainThread }
     }
 
     @AfterTest
@@ -41,6 +44,7 @@ class JvmPlatformTest {
         Platform.install(null)
         HostHooks.restartRequested = {}
         HostHooks.pluginCrashed = {}
+        HostHooks.pluginFailed = { _, _ -> }
     }
 
     private fun restartIntent() =
@@ -88,5 +92,55 @@ class JvmPlatformTest {
         val later = RestartRequested()
         platform.uncaught(later)
         assertSame(later, restarts.last(), "a restart from a later task (an alert's button) is reported there")
+    }
+
+    @Test
+    fun `an extension's crash on the main thread is reported as the main thread's`() {
+        val crash = OutOfMemoryError("Java heap space")
+        platform.uncaught(crash)
+        assertEquals(listOf<Pair<Throwable, Boolean>>(crash to true), failed)
+        assertEquals(listOf<Throwable>(crash), crashes, "its screen ends too")
+        calling = null
+        platform.uncaught(IllegalStateException("the engine's own"))
+        assertEquals(1, failed.size, "the engine's own failure is only logged")
+    }
+
+    @Test
+    fun `an extension's thread that dies is logged and reported, and any other is left to the JVM`() {
+        val logs = mutableListOf<String>()
+        val log = HostHooks.log
+        HostHooks.log = { logs += it }
+        try {
+            val dead = OutOfMemoryError("Java heap space")
+            assertTrue(platform.threadDied(Thread("its worker"), dead))
+            assertEquals(listOf<Pair<Throwable, Boolean>>(dead to false), failed)
+            assertTrue(logs.single().startsWith("Test.cs3 crashed on thread its worker"), logs.toString())
+            val restart = RestartRequested()
+            assertTrue(platform.threadDied(Thread("its worker"), restart), "a restart on its own thread reloads it")
+            assertEquals(listOf<Throwable>(restart), restarts)
+            calling = null
+            assertFalse(platform.threadDied(Thread("the engine's"), IllegalStateException("the engine's own")))
+            assertEquals(1, failed.size)
+        } finally {
+            HostHooks.log = log
+        }
+    }
+
+    @Test
+    fun `a report that fails is swallowed - the screen still ends, and the thread's death is still logged`() {
+        // Not an out-of-memory error: one escaping the test would stop the whole run (JUnit treats it as unrecoverable).
+        HostHooks.pluginFailed = { _, _ -> throw IllegalStateException("the report failed") }
+        val logs = mutableListOf<String>()
+        val log = HostHooks.log
+        HostHooks.log = { logs += it }
+        try {
+            val crash = IllegalStateException("boom")
+            platform.uncaught(crash)
+            assertEquals(listOf<Throwable>(crash), crashes, "its screen ends")
+            assertTrue(platform.threadDied(Thread("its worker"), IllegalStateException("its own")))
+            assertEquals(2, logs.size, logs.toString())
+        } finally {
+            HostHooks.log = log
+        }
     }
 }

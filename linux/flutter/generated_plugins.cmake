@@ -4,18 +4,17 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   challenge_browser
-  dynamic_color
   flutter_js_ng
   flutter_secure_storage_linux
   open_file_linux
   screen_retriever_linux
   url_launcher_linux
-  vlc_player
   window_manager
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
   jni
+  sky_player_mpv
 )
 
 set(PLUGIN_BUNDLED_LIBRARIES)

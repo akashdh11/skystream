@@ -37,7 +37,7 @@ class PreferenceTreeTest {
 
     @Test
     fun `a preference screen reads as Android's does, rows of titles, summaries and widgets`() {
-        // The shapes of the Android corpus' preference screens (Cinemana, Replaymatch, YouTube).
+        // The shapes of the Android corpus' preference screens (Cinemora, Replaymatch, YouTube).
         val screen = PreferenceManager(context).createPreferenceScreen(context)
         val general = PreferenceCategory(context).apply { title = "General" }
         screen.addPreference(general)

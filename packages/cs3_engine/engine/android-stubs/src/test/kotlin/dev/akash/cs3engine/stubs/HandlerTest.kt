@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 class HandlerTest {
     @Test
     fun `removeCallbacks stops a loop that posts itself again`() {
-        // CloudflareSolver's poll, and StreamCenter's pulses: only removeCallbacks ends them.
+        // CloudflareSolver's poll, and StreamOrchard's pulses: only removeCallbacks ends them.
         val handler = Handler(Looper.getMainLooper())
         val ran = AtomicInteger()
         val loop = object : Runnable {

@@ -1,9 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
-import 'package:skystream/core/utils/layout_constants.dart';
 import 'package:skystream/core/utils/responsive_breakpoints.dart';
 
 /// There were two answers to "is this a television" and they disagreed.
@@ -13,8 +12,9 @@ import 'package:skystream/core/utils/responsive_breakpoints.dart';
 /// inferred one from `Platform.isAndroid && aspectRatio > 1.0 &&
 /// padding.top == 0`, and every call site OR-ed the two together, so the
 /// inference could only ever promote a non-TV. It promoted an Android phone
-/// held in landscape, and `player_settings_screen.dart` used the verdict to
-/// hide the four gesture rows while the gestures kept firing.
+/// held in landscape, and v2's `player_settings_screen.dart` (at f5523ae0;
+/// Phase 6 rebuilds its rows) used the verdict to hide the four gesture rows
+/// while the gestures kept firing.
 ///
 /// The deleted clause cannot be pinned by pumping a widget: it asked `dart:io`
 /// for the *host* operating system, so on a macOS or Linux test runner it was
@@ -33,10 +33,11 @@ const String _source = 'lib/core/utils/responsive_breakpoints.dart';
 
 /// The file with comments and doc comments stripped, so that a sentence
 /// *describing* the deleted heuristic does not read as the heuristic.
-String _code(String path) => File(path)
-    .readAsLinesSync()
-    .where((String l) => !l.trimLeft().startsWith('//'))
-    .join('\n');
+String _code(String path) =>
+    File(path)
+        .readAsLinesSync()
+        .where((String l) => !l.trimLeft().startsWith('//'))
+        .join('\n');
 
 Future<BuildContext> _pump(
   WidgetTester tester, {
@@ -202,11 +203,6 @@ void main() {
             'stream, both search delegates',
       );
       expect(context.isDesktop, isTrue, reason: 'the recommendations rail');
-      expect(
-        960 > LayoutConstants.exploreCarouselDesktopBreakpoint,
-        isTrue,
-        reason: 'the explore hero carousel',
-      );
       expect(960 >= 720, isTrue, reason: 'the toast corner');
 
       // And the profile flag that used to be OR-ed beside them is subsumed

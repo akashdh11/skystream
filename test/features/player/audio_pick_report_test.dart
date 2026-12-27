@@ -1,10 +1,18 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_tracks_tab.dart';
-import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
+@Tags(['player-layout'])
+library;
 
-import 'fake_vlc_engine.dart';
+import 'package:flutter/foundation.dart' show ValueChanged;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sky_player_platform_interface/sky_player_platform_interface.dart';
+import 'package:skystream/features/player/application/panel_data.dart'
+    show PlayerPanelTab;
+import 'package:skystream/features/player/application/playback_notifier.dart';
+import 'package:skystream/features/player/application/player_track_actions.dart';
+
+import 'support/played_film.dart';
+import 'support/engine_driver.dart';
+import 'support/open_panel.dart';
+import 'support/panel_finders.dart';
 
 /// The Audio tab tells the screen which track the viewer picked.
 ///
@@ -12,87 +20,66 @@ import 'fake_vlc_engine.dart';
 /// language setting - and only the screen can tell those from the viewer's own
 /// choice, which outranks them all for the rest of the content. A row tap is
 /// the one thing that is the viewer's, so it is the one thing reported.
-void main() {
-  Future<VlcPlayerController> attach(FakeVlcEngine engine) async {
-    engine.install();
-    addTearDown(engine.dispose);
-    return engine.attach();
+void main() => onEveryEngine(_cases);
+
+void _cases() {
+  Future<PlaybackNotifier> attach(PlayedFilm film) async {
+    film.install();
+    addTearDown(film.dispose);
+    return openPlayback(film);
   }
 
-  /// The tracks as every native lists them - no language field - with the
-  /// language `getMediaInfo` gives each at the same position.
-  const tracks = <VlcTrackDescription>[
-    VlcTrackDescription(id: -1, name: 'Disable'),
-    VlcTrackDescription(id: 1, name: 'Piste 1 - [Anglais]'),
-    VlcTrackDescription(id: 2, name: 'Piste 2 - [Tamoul]'),
-  ];
-  const info = <VlcMediaTrackInfo>[
-    VlcMediaTrackInfo(type: 'audio', language: 'eng'),
-    VlcMediaTrackInfo(type: 'audio', language: 'tam'),
-  ];
+  /// The second track's row.
+  Finder tamil() => panelRow('Tamil');
 
-  FakeVlcEngine engineWithTracks() => FakeVlcEngine()
-    ..audio = <Map<String, Object?>>[
-      for (final track in tracks)
-        <String, Object?>{'id': track.id, 'name': track.name},
+  PlayedFilm filmWithTracks() => PlayedFilm()
+    ..audio = const <Map<String, Object?>>[
+      <String, Object?>{'id': 1, 'name': 'Track 1', 'language': 'en'},
+      <String, Object?>{'id': 2, 'name': 'Track 2', 'language': 'ta'},
     ]
     ..subtitle = <Map<String, Object?>>[
       <String, Object?>{'id': 5, 'name': 'Track 3 - [English]'},
     ]
     ..activeAudioId = 1;
 
-  Future<void> pumpTab(
-    WidgetTester tester, {
-    required VlcPlayerController controller,
-    required PlayerTrackKind kind,
-    required ValueChanged<VlcTrackDescription> onAudioPicked,
+  Future<void> openTab(
+    WidgetTester tester,
+    PlayerPanelTab tab, {
+    required PlayedFilm film,
+    required PlaybackNotifier playback,
+    required ValueChanged<TrackInfo> onAudioPicked,
   }) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: PlayerTracksTab(
-            controller: controller,
-            kind: kind,
-            tracks: kind == PlayerTrackKind.audio
-                ? tracks
-                : const <VlcTrackDescription>[
-                    VlcTrackDescription(id: 5, name: 'Track 3 - [English]'),
-                  ],
-            trackInfo: kind == PlayerTrackKind.audio
-                ? info
-                : const <VlcMediaTrackInfo>[],
-            onTracksChanged: () {},
-            onOpenPage: (_) {},
-            onAudioPicked: onAudioPicked,
-          ),
-        ),
-      ),
+    await film.emit();
+    await tester.pump(const Duration(milliseconds: 400));
+    await openPanelOn(
+      tester,
+      tab,
+      playback: playback,
+      actions: EngineTrackActions(playback, onAudioPicked: onAudioPicked),
     );
-    await tester.pumpAndSettle();
   }
 
-  testWidgets('a picked row reports its track, in the language its media '
-      'info gives', (tester) async {
-    final engine = engineWithTracks();
-    final controller = await attach(engine);
-    final picked = <VlcTrackDescription>[];
+  testWidgets('a picked row reports its track, in the language it is listed '
+      'in', (tester) async {
+    final film = filmWithTracks();
+    final playback = await attach(film);
+    final picked = <TrackInfo>[];
 
-    await pumpTab(
+    await openTab(
       tester,
-      controller: controller,
-      kind: PlayerTrackKind.audio,
+      PlayerPanelTab.audio,
+      film: film,
+      playback: playback,
       onAudioPicked: picked.add,
     );
-    await tester.tap(find.text('Piste 2 - [Tamoul]'));
+    await tester.tap(tamil());
     await tester.pumpAndSettle();
 
-    expect(engine.activeAudioId, 2);
-    expect(picked.map((track) => track.id), <int>[2]);
+    expect(film.activeAudioId, 2);
+    expect(picked.map((track) => track.ref.id), <String>['2']);
     expect(picked.single.language, 'ta');
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets('a pick is reported before the engine is asked for it', (
@@ -101,24 +88,24 @@ void main() {
     // Reported after, a look of the screen's already past its last check
     // could send its own track after the viewer's, and the engine would play
     // the look's.
-    final engine = engineWithTracks();
-    final controller = await attach(engine);
+    final film = filmWithTracks();
+    final playback = await attach(film);
     final setsWhenReported = <int>[];
 
-    await pumpTab(
+    await openTab(
       tester,
-      controller: controller,
-      kind: PlayerTrackKind.audio,
-      onAudioPicked: (_) =>
-          setsWhenReported.add(engine.callsTo('setAudioTrack').length),
+      PlayerPanelTab.audio,
+      film: film,
+      playback: playback,
+      onAudioPicked: (_) => setsWhenReported.add(audioAsked().length),
     );
-    await tester.tap(find.text('Piste 2 - [Tamoul]'));
+    await tester.tap(tamil());
     await tester.pumpAndSettle();
 
     expect(setsWhenReported, <int>[0]);
-    expect(engine.activeAudioId, 2);
+    expect(film.activeAudioId, 2);
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets('a pick the engine refuses is the viewer\'s all the same', (
@@ -126,43 +113,44 @@ void main() {
   ) async {
     // It was reported before the engine answered. What the viewer asked for
     // is still what they want, and a reopen puts it back where it can.
-    final engine = engineWithTracks()
-      ..refusedMethods = const <String>{'setAudioTrack'};
-    final controller = await attach(engine);
-    final picked = <VlcTrackDescription>[];
+    final film = filmWithTracks()..keepsItsAudio = true;
+    final playback = await attach(film);
+    final picked = <TrackInfo>[];
 
-    await pumpTab(
+    await openTab(
       tester,
-      controller: controller,
-      kind: PlayerTrackKind.audio,
+      PlayerPanelTab.audio,
+      film: film,
+      playback: playback,
       onAudioPicked: picked.add,
     );
-    await tester.tap(find.text('Piste 2 - [Tamoul]'));
+    await tester.tap(tamil());
     await tester.pumpAndSettle();
 
-    expect(picked.map((track) => track.id), <int>[2]);
-    expect(engine.activeAudioId, 1, reason: 'refused');
+    expect(picked.map((track) => track.ref.id), <String>['2']);
+    expect(film.activeAudioId, 1, reason: 'refused');
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets('a subtitle row is no audio pick', (tester) async {
-    final engine = engineWithTracks();
-    final controller = await attach(engine);
-    final picked = <VlcTrackDescription>[];
+    final film = filmWithTracks();
+    final playback = await attach(film);
+    final picked = <TrackInfo>[];
 
-    await pumpTab(
+    await openTab(
       tester,
-      controller: controller,
-      kind: PlayerTrackKind.subtitle,
+      PlayerPanelTab.subtitles,
+      film: film,
+      playback: playback,
       onAudioPicked: picked.add,
     );
-    await tester.tap(find.text('Track 3 - [English]'));
+    await tester.tap(panelRow(trackRow('Track 3 - [English]')));
     await tester.pumpAndSettle();
 
-    expect(engine.activeSubtitleId, 5);
+    expect(film.activeSubtitleId, 5);
     expect(picked, isEmpty);
 
-    controller.dispose();
+    closePlayback(playback);
   });
 }

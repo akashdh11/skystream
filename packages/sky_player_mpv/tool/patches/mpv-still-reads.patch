@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 00:00:00 +0000
+Subject: [PATCH] demux: tell how fast a file is read during a long seek, too
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of mpv-refresh-place.patch.
+
+In a Matroska file without an index mpv finds a place by reading all that lies
+before it, in one seek. On a slow line that takes minutes. In that time nobody
+counted what came in: raw-input-rate in demuxer-cache-state stayed what it was
+before the seek. So whoever plays the file could not tell a source that brings it
+from one that is dead, and gave it up.
+
+Now the rate is counted anew once a second on that way as well, by the same rule
+and under the same lock. Only what comes from outside counts, as before. Where
+the server falls silent the reader waits in the middle of it, and the rate stays
+the same to the byte. No option is new, and nothing else changes.
+
+Its test: test/engine/real_no_index_test.dart, on a real mpv.
+---
+ demux/demux.c     | 48 ++++++++++++++++++++++++++++++++++++-----------
+ demux/demux.h     |  1 +
+ demux/demux_mkv.c |  1 +
+ 3 files changed, 39 insertions(+), 11 deletions(-)
+
+diff --git a/demux/demux.c b/demux/demux.c
+index 693cd8a..8d0cae2 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -5251,6 +5251,41 @@ static void update_bytes_read(struct demux_internal *in)
+     in->byte_level_seeks += new_seeks;
+ }
+ 
++// must be called locked
++static void update_speed(struct demux_internal *in, int64_t now)
++{
++    int64_t diff = now - in->last_speed_query;
++    uint64_t bytes = in->cache_unbuffered_read_bytes;
++    in->cache_unbuffered_read_bytes = 0;
++    in->last_speed_query = now;
++    double speed = bytes / (diff / (double)MP_TIME_S_TO_NS(1));
++    in->bytes_per_second = 0.5 * in->speed_query_prev_sample +
++                           0.5 * speed;
++    /* Changed for SkyStream, 2026-12-26: for demuxer_desc.refresh. */
++    in->top_speed = MPMAX(in->top_speed, in->bytes_per_second);
++    in->speed_query_prev_sample = speed;
++}
++
++/* Changed for SkyStream, 2026-12-28: a seek in a file without an index can read
++ * for minutes, and nobody could tell that from one that is stuck. */
++// To be called now and then by a demuxer that reads for long before it returns.
++// Keeps demux_reader_state.bytes_per_second up to date meanwhile.
++void demux_still_reads(struct demuxer *demuxer)
++{
++    struct demux_internal *in = demuxer->in;
++    mp_assert(demuxer == in->d_thread);
++
++    // Only this thread ever writes it.
++    int64_t now = mp_time_ns();
++    if (now - in->last_speed_query < MP_TIME_S_TO_NS(1))
++        return;
++
++    mp_mutex_lock(&in->lock);
++    update_bytes_read(in);
++    update_speed(in, now);
++    mp_mutex_unlock(&in->lock);
++}
++
+ // must be called locked, temporarily unlocks
+ static void update_cache(struct demux_internal *in)
+ {
+@@ -5285,17 +5320,8 @@ static void update_cache(struct demux_internal *in)
+ 
+     in->next_cache_update = INT64_MAX;
+ 
+-    if (do_update) {
+-        uint64_t bytes = in->cache_unbuffered_read_bytes;
+-        in->cache_unbuffered_read_bytes = 0;
+-        in->last_speed_query = now;
+-        double speed = bytes / (diff / (double)MP_TIME_S_TO_NS(1));
+-        in->bytes_per_second = 0.5 * in->speed_query_prev_sample +
+-                               0.5 * speed;
+-        /* Changed for SkyStream, 2026-12-26: for demuxer_desc.refresh. */
+-        in->top_speed = MPMAX(in->top_speed, in->bytes_per_second);
+-        in->speed_query_prev_sample = speed;
+-    }
++    if (do_update)
++        update_speed(in, now);
+     // The idea is to update as long as there is "activity".
+     if (in->bytes_per_second)
+         in->next_cache_update = now + MP_TIME_S_TO_NS(1) + MP_TIME_US_TO_NS(1);
+diff --git a/demux/demux.h b/demux/demux.h
+index 958a0ef..4ce1ee5 100644
+--- a/demux/demux.h
++++ b/demux/demux.h
+@@ -404,6 +404,7 @@ double demux_probe_cache_dump_target(struct demuxer *demuxer, double pts,
+ bool demux_is_network_cached(demuxer_t *demuxer);
+ 
+ void demux_report_unbuffered_read_bytes(struct demuxer *demuxer, int64_t new);
++void demux_still_reads(struct demuxer *demuxer);
+ int64_t demux_get_bytes_read_hack(struct demuxer *demuxer);
+ 
+ struct sh_stream *demuxer_stream_by_demuxer_id(struct demuxer *d,
+diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
+index 985fbe8..b315643 100644
+--- a/demux/demux_mkv.c
++++ b/demux/demux_mkv.c
+@@ -3623,6 +3623,7 @@ static int create_index_until(struct demuxer *demuxer, int64_t timecode)
+             if (res > 0) {
+                 free_block(&block);
+             }
++            demux_still_reads(demuxer);
+             index = get_highest_index_entry(demuxer);
+             if (index && index->timecode * mkv_d->tc_scale >= timecode)
+                 break;

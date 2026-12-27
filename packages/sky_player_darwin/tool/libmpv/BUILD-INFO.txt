@@ -1,0 +1,151 @@
+SkyMpv.xcframework, made by build.sh in this folder. SHA256SUMS has the sums of its files and of what we
+put into the build.
+
+mpv 0.41.0, commit 41f6a645068483470267271e1d09966ca3b9f413
+FFmpeg 8.1.4, commit b591b1fc0f69af869a2462963b96ef8aeeb456b6
+MPVKit, commit b9e88e80657ec20ced3993c490d9e08b858d9bff of https://github.com/edde746/MPVKit, with its patches for FFmpeg,
+those for mpv of https://github.com/edde746/mpv-build, commit a788e5899c3ca14189d3dadbc3377becc0d0b590, and ours:
+  FFmpeg/0001-fix-visionos-videotoolbox.patch
+  FFmpeg/0002-videotoolbox-add-dolby-vision-hevc-format.patch
+  FFmpeg/0003-videotoolbox-convert-dolby-vision-p7.patch
+  FFmpeg/0004-videotoolbox-preserve-dolby-vision-attachments.patch
+  FFmpeg/0005-videotoolbox-tag-dolby-vision-hdr.patch
+  FFmpeg/0008-videotoolbox-set-sample-size.patch
+  FFmpeg/0009-videotoolbox-forward-dolby-vision-rpus.patch
+  FFmpeg/0010-hevc-downlevel-duplicate-dovi-rpu-log.patch
+  FFmpeg/0011-securetransport-disable-pem-import-for-catalyst.patch
+  FFmpeg/0012-videotoolbox-disable-plezy-dv-diagnostics.patch
+  FFmpeg/0013-videotoolbox-never-signal-dolby-vision-metadata-compression.patch
+  FFmpeg/0014-videotoolbox-fall-back-to-plain-hevc-session.patch
+  FFmpeg/ffmpeg-01-readers-of-9.1.patch
+  FFmpeg/ffmpeg-02-dash-interrupt.patch
+  FFmpeg/ffmpeg-03-hls-picture.patch
+  FFmpeg/ffmpeg-04-dash-live-start.patch
+  FFmpeg/ffmpeg-05-unwanted-qualities.patch
+  FFmpeg/ffmpeg-06-hls-subtitles.patch
+  FFmpeg/ffmpeg-07-dash-seek-after-end.patch
+  FFmpeg/ffmpeg-08-hls-next-segment.patch
+  FFmpeg/ffmpeg-09-hls-kept-connection.patch
+  FFmpeg/ffmpeg-10-hls-empty-playlist.patch
+  FFmpeg/ffmpeg-11-hls-key-address.patch
+  FFmpeg/ffmpeg-12-dash-switched-on.patch
+  FFmpeg/ffmpeg-13-dash-one-file-seek.patch
+  FFmpeg/ffmpeg-14-hls-offset-in-segment.patch
+  FFmpeg/ffmpeg-15-hls-refused-next.patch
+  FFmpeg/ffmpeg-16-hls-whole-part.patch
+  FFmpeg/ffmpeg-17-dash-track-ends.patch
+  FFmpeg/ffmpeg-18-dash-live-subtitles.patch
+  FFmpeg/ffmpeg-19-dash-absent-subtitles.patch
+  FFmpeg/ffmpeg-20-dash-refused-segment.patch
+  FFmpeg/ffmpeg-21-dash-silent-subtitles.patch
+  FFmpeg/ffmpeg-22-http-refused-seek.patch
+  FFmpeg/ffmpeg-23-dash-time-offset.patch
+  FFmpeg/ffmpeg-24-dash-xml-cleanup.patch
+  FFmpeg/ffmpeg-25-dash-offset-seek.patch
+  FFmpeg/ffmpeg-authorization-redirect.patch
+  FFmpeg/ffmpeg-hls-first-line.patch
+  FFmpeg/ffmpeg-hls-late-key.patch
+  FFmpeg/ffmpeg-hls-lost-part.patch
+  FFmpeg/ffmpeg-system-trust.patch
+  libmpv/101-0201-aspect-sub-video-rect-aspect-option.patch
+  libmpv/102-0026-ad-spdif-recreate-muxer-on-reset.patch
+  libmpv/103-0027-ad-spdif-eac3-carrier-rate-from-codec-rate.patch
+  libmpv/104-0102-f-output-chain-wake-after-reset-harder.patch
+  libmpv/105-0034-player-drop-the-frame-held-for-the-old-ao-on-reload.patch
+  libmpv/106-0035-demux-dts-codec-profile-at-load.patch
+  libmpv/107-0208-demux-keep-the-first-new-packet-after-a-refresh-seek.patch
+  libmpv/108-0210-player-sync-restored-video-to-running-audio.patch
+  libmpv/109-0204-demux-codec-profile-from-avcc-and-hvcc.patch
+  libmpv/110-0010-player-pending-vid-property.patch
+  libmpv/111-0202-opengl-treat-gles-direct-rendering-as-slow.patch
+  libmpv/112-0203-vo-gpu-emulated-unorm16-on-gles-without-norm16.patch
+  libmpv/113-0205-sd-ass-render-threads.patch
+  libmpv/114-0206-sd-ass-fast-blur.patch
+  libmpv/115-0008-draw-bmp-fast-libass-blend.patch
+  libmpv/116-0009-sub-render-outside-the-osd-and-dec-sub-locks.patch
+  libmpv/117-0011-sub-render-horizon-for-vo-prefetch.patch
+  libmpv/118-0012-ass-mp-fresh-atlas-when-the-cached-one-is-shared.patch
+  libmpv/119-0013-sd-ass-isolate-event-prefetch-renderer.patch
+  libmpv/120-0014-ass-mp-compact-high-overdraw-atlases.patch
+  libmpv/121-0031-vo-osd-ahead-shared-subtitle-render-pipeline.patch
+  libmpv/122-0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
+  libmpv/123-0207-f-auto-filters-inverse-telecine-deinterlace-mode.patch
+  libmpv/124-0209-av-log-route-ffmpeg-lines-to-their-own-instance.patch
+  libmpv/125-0211-vd-lavc-remove-vulkan-hwdec-from-auto-safe-selection.patch
+  libmpv/126-0212-player-periodic-refreshes-on-playbacks-own-wakeups.patch
+  libmpv/127-0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
+  libmpv/128-0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch
+  libmpv/129-0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
+  libmpv/130-0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
+  libmpv/131-0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
+  libmpv/132-0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
+  libmpv/134-0242-sd-ass-tell-a-packet-without-a-position-by-its-payload.patch
+  libmpv/135-0243-screenshot-correctly-detect-hardware-frame.patch
+  libmpv/136-0244-demux-publish-the-bytes-a-low-level-seek-reads.patch
+  libmpv/137-0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+  libmpv/138-0246-sub-add-sub-fallback-font.patch
+  libmpv/139-0001-player-add-moltenvk-context.patch
+  libmpv/140-0002-revert-build-static.patch
+  libmpv/141-0003-fix-coreaudio-hal-guards-for-non-macos.patch
+  libmpv/142-0004-avfoundation-video-output.patch
+  libmpv/143-0005-audiounit-reject-spdif.patch
+  libmpv/144-0006-avfoundation-avplayer-compressed-passthrough.patch
+  libmpv/145-0015-avfoundation-bound-pcm-lookahead.patch
+  libmpv/146-0019-avfoundation-configurable-compressed-audio.patch
+  libmpv/147-0020-avfoundation-compressed-clock-accounting.patch
+  libmpv/148-0021-avfoundation-configurable-compressed-lead.patch
+  libmpv/149-0022-avfoundation-slow-source-preroll-patience.patch
+  libmpv/150-0023-avfoundation-refuse-reads-past-the-write-head.patch
+  libmpv/151-0025-vd-lavc-recover-hwdec-after-decode-error-burst.patch
+  libmpv/152-0028-ao-coreaudio-uninit-on-init-failure.patch
+  libmpv/153-0037-ao-coreaudio-typed-channel-map.patch
+  libmpv/154-0033-avfoundation-compressed-software-volume.patch
+  libmpv/155-0036-avfoundation-restart-only-a-running-pcm-sink.patch
+  libmpv/156-0039-ao-spatial-render-truehd-atmos-and-dts-x.patch
+  libmpv/157-0040-ao-decode-the-playing-track-to-pcm-when-passthrough-fails.patch
+  libmpv/158-0041-avfoundation-say-when-avplayer-never-asked-for-the-stream.patch
+  libmpv/159-0042-avfoundation-anchor-the-passthrough-clock-to-the-playhead.patch
+  libmpv/160-0043-avfoundation-clear-and-blend-the-osd-canvas-for-less.patch
+  libmpv/161-0044-vo-queue-slack-for-vos-that-present-by-timestamp.patch
+  libmpv/162-0045-vd-lavc-one-hwdec-thread-by-default-on-apple-platforms.patch
+  libmpv/163-0046-player-first-video-frame-before-the-audio-output-opens.patch
+  libmpv/164-0047-avfoundation-one-main-thread-trip-to-set-up.patch
+  libmpv/165-0048-avfoundation-redraw-only-the-canvas-tiles-a-frame-changes.patch
+  libmpv/166-0049-avfoundation-let-osd-changes-wait-as-bitmap-lists.patch
+  libmpv/167-0050-avfoundation-stamp-media-frames-after-every-frame-before.patch
+  libmpv/168-0051-avfoundation-prime-the-osd-layer-before-its-first-subtitle.patch
+  libmpv/169-0052-avfoundation-show-subtitles-in-the-colour-of-their-video.patch
+  libmpv/170-0053-avfoundation-decode-untagged-videotoolbox-frames-as-mpv-does.patch
+  libmpv/171-0054-avfoundation-queue-tvos-frames-four-refreshes-ahead.patch
+  libmpv/172-0055-avfoundation-stamp-tvos-host-frames-30-percent-into-a-refresh.patch
+  libmpv/173-0056-avfoundation-give-tvos-restart-frames-their-subtitles-and-lead.patch
+  libmpv/174-0057-avfoundation-show-a-paused-redraws-subtitles-at-once.patch
+  libmpv/175-0058-avfoundation-start-the-pcm-clock-over-audio-it-holds.patch
+  libmpv/176-0059-avfoundation-log-the-pcm-clock-and-fence-its-observer.patch
+  libmpv/177-0060-audiounit-read-the-channel-layout-only-for-surround.patch
+  libmpv/mpv-dolby-vision-base-layer.patch
+  libmpv/mpv-empty-packet-pool.patch
+  libmpv/mpv-first-line.patch
+  libmpv/mpv-late-change.patch
+  libmpv/mpv-no-fstatfs-on-ios.patch
+  libmpv/mpv-sound-session.patch
+  libmpv/mpv-sub-room.patch
+The libraries of inputs.tsv:
+  openssl-3.3.5
+  libunibreak-0.17.4
+  libfreetype-0.17.4
+  libfribidi-0.17.4
+  libharfbuzz-0.17.4
+  lcms2-2.17.0
+  libplacebo-7.351.0-2512
+  libdav1d-1.5.3-neon
+  libdovi-3.3.2
+  libuchardet-0.0.8-xcode
+  libuavs3d-1.2.1-xcode
+  libass-prebuilt-5eeb94544c02
+Xcode 27.3 Build version 27C47, with the SDKs of iOS 27.3 and macOS 27.3
+
+ios (arm64): 28229528 bytes
+ios simulator (arm64): 28945368 bytes
+macos (arm64, x86_64): 63894160 bytes
+Protocols of its FFmpeg: async cache concat concatf crypto data dtls fd ffrtmpcrypt ffrtmphttp file ftp gopher gophers http httpproxy https icecast ipfs_gateway ipns_gateway md5 mmsh mmst pipe prompeg rtmp rtmpe rtmps rtmpt rtmpte rtmpts rtp srtp subfile tcp tee tls udp udplite unix

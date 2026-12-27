@@ -1,81 +1,42 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:sky_data/sky_data.dart' show SecureStore, SecureStorePress;
 
-import '../logger/app_logger.dart';
-import 'storage_service.dart';
+import '../../common/data/data_providers.dart' show secureStoreProvider;
 
 part 'secure_token_storage.g.dart';
 
-/// Platform-secure storage for OAuth credentials (Trakt/Simkl/MAL/AniList
-/// access + refresh tokens). Backed by Keychain (iOS/macOS), Keystore (Android),
-/// Credentials API (Windows), and libsecret (Linux). Falls back to the
-/// pre-existing Hive-backed [StorageService] on a per-key read if the secure
-/// backend throws — so a missing libsecret install on Linux degrades gracefully
-/// rather than locking the user out.
+/// Secrets for v2's own code: the four trackers' tokens and the subtitle
+/// accounts' passwords.
 ///
-/// On first read of a given key, if the secure backend returns null but the
-/// legacy [StorageService] still has a value (users who installed the app
-/// before this change), the value is migrated into the secure backend and
-/// removed from the legacy box. Existing OAuth sessions therefore survive the
-/// upgrade.
+/// It hands its calls to the app's one place for secrets
+/// ([secureStoreProvider]), whose rules hold here too: a value that the
+/// platform's store refuses goes into a plain copy, so a write never loses
+/// one, and a copy that v2 or the import left is read, and moves into the
+/// store once that takes it.
 class SecureTokenStorage {
-  SecureTokenStorage(this._legacy);
+  SecureTokenStorage(this._secrets);
 
-  final StorageService _legacy;
-  final FlutterSecureStorage _secure = const FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-  );
+  final SecureStore _secrets;
 
+  /// The value of [key], or null when there is none, or when the store won't
+  /// say: the trackers and the player's settings read theirs with nobody to
+  /// catch an error. The store has logged it.
   Future<String?> read(String key) async {
     try {
-      final v = await _secure.read(key: key);
-      if (v != null) return v;
-    } catch (e) {
-      talker.error('SecureTokenStorage.read failed for $key', e);
-    }
-    // Legacy migration (one-shot): if a value exists in plain Hive, move it.
-    final legacy = _legacy.getString(key);
-    if (legacy != null && legacy.isNotEmpty) {
-      try {
-        await _secure.write(key: key, value: legacy);
-        await _legacy.remove(key);
-        talker.debug('SecureTokenStorage: migrated $key from legacy storage');
-      } catch (e) {
-        talker.error('SecureTokenStorage migration failed for $key', e);
-        // Fall through and return the legacy value so the user stays logged in
-        // even if the secure backend is unavailable on this platform.
-        return legacy;
-      }
-      return legacy;
-    }
-    return null;
-  }
-
-  Future<void> write(String key, String value) async {
-    try {
-      await _secure.write(key: key, value: value);
-      // Clear any stale legacy copy.
-      await _legacy.remove(key);
-    } catch (e) {
-      talker.error('SecureTokenStorage.write failed for $key', e);
-      // Last-resort fallback: keep the user logged in even on a broken
-      // secure backend. Less ideal than secure storage but better than
-      // dropping the session entirely.
-      await _legacy.setString(key, value);
+      return await _secrets.read(key);
+    } on Object {
+      return null;
     }
   }
 
-  Future<void> delete(String key) async {
-    try {
-      await _secure.delete(key: key);
-    } catch (e) {
-      talker.error('SecureTokenStorage.delete failed for $key', e);
-    }
-    await _legacy.remove(key);
-  }
+  Future<void> write(String key, String value) => _secrets.write(key, value);
+
+  Future<void> delete(String key) => _secrets.delete(key);
+
+  /// The person has pressed what needs one of them ([SecureStorePress]).
+  void askAgain() => _secrets.askAgain();
 }
 
 @Riverpod(keepAlive: true)
-SecureTokenStorage secureTokenStorage(Ref ref) {
-  return SecureTokenStorage(ref.watch(storageServiceProvider));
-}
+SecureTokenStorage secureTokenStorage(Ref ref) =>
+    SecureTokenStorage(ref.watch(secureStoreProvider));

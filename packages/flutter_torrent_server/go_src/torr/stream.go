@@ -49,9 +49,13 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 	}
 
 	reader := t.NewReader(file)
+	if reader == nil {
+		// Closed: the server stopped, or a settings write ended the engine.
+		return fmt.Errorf("torrent %v has no reader", t.Hash().HexString())
+	}
 
 	host, port, err := net.SplitHostPort(req.RemoteAddr)
-	if sets.BTsets.EnableDebug {
+	if sets.Sets().EnableDebug {
 		if err != nil {
 			log.Println("Connect client")
 		} else {
@@ -77,10 +81,10 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 		}.String())
 	}
 
-	http.ServeContent(resp, req, file.Path(), time.Unix(t.Timestamp, 0), reader)
+	http.ServeContent(resp, req, file.Path(), time.Unix(t.Meta().Timestamp, 0), reader)
 
 	t.CloseReader(reader)
-	if sets.BTsets.EnableDebug {
+	if sets.Sets().EnableDebug {
 		if err != nil {
 			log.Println("Disconnect client")
 		} else {

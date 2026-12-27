@@ -91,6 +91,10 @@ public class WebView extends ViewGroup {
     public void addJavascriptInterface(Object object, String name) { interfaces.put(name, object); }
     public void removeJavascriptInterface(String name) { interfaces.remove(name); }
     public static void setWebContentsDebuggingEnabled(boolean enabled) {}
+
+    /** Where androidx.webkit looks for Chromium's support library: here, whose stand-in has none of its features. */
+    public static ClassLoader getWebViewClassLoader() { return WebView.class.getClassLoader(); }
+
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {}
 
     /** SkyStream's own: the headers its last load asked for. */

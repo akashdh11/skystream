@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] avformat/dashdec: read the time offset of a track that is one
+ file
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1, on top of
+ffmpeg-dash-silent-subtitles.patch.
+
+presentationTimeOffset says at which time of its own a track begins. It was read
+from a SegmentTemplate only. The picture and the sound of a film can be one file
+each, with a SegmentBase, or be listed in a SegmentList, and a piece of something
+longer keeps that one's times. Such a track counted as far ahead of the subtitles.
+So where nobody spoke for ten seconds, or parts of theirs were missing, these went
+to the end of the film at once, and no line came any more.
+
+The timescale of a SegmentBase is read with it.
+
+Its test: 'the lines go on behind ... parts in a film whose times begin later' in
+test/engine/real_dash_subtitles_test.dart, on a real mpv.
+---
+ libavformat/dashdec.c | 40 +++++++++++++++++++++++++++++-----------
+ 1 file changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 6d0fb3e..6fe2bcf 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -909,6 +909,23 @@ end:
+     }
+ 
+ 
++static void parse_presentation_timeoffset(AVFormatContext *s, struct representation *rep,
++                                          xmlNodePtr *nodes, int n_nodes)
++{
++    char *val = get_val_from_nodes_tab(nodes, n_nodes, "presentationTimeOffset");
++
++    if (val) {
++        int64_t presentation_timeoffset = (int64_t) strtoll(val, NULL, 10);
++        if (presentation_timeoffset < 0) {
++            av_log(s, AV_LOG_WARNING, "presentationTimeOffset invalid, autochanged to 0.\n");
++            presentation_timeoffset = 0;
++        }
++        rep->presentation_timeoffset = presentation_timeoffset;
++        av_log(s, AV_LOG_TRACE, "rep->presentation_timeoffset = [%"PRId64"]\n", rep->presentation_timeoffset);
++        xmlFree(val);
++    }
++}
++
+ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+                                          xmlNodePtr node,
+                                          xmlNodePtr adaptionset_node,
+@@ -1037,17 +1054,7 @@ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+                                                 rep_bandwidth_val, val);
+             xmlFree(val);
+         }
+-        val = get_val_from_nodes_tab(fragment_templates_tab, 4, "presentationTimeOffset");
+-        if (val) {
+-            int64_t presentation_timeoffset = (int64_t) strtoll(val, NULL, 10);
+-            if (presentation_timeoffset < 0) {
+-                av_log(s, AV_LOG_WARNING, "presentationTimeOffset invalid, autochanged to 0.\n");
+-                presentation_timeoffset = 0;
+-            }
+-            rep->presentation_timeoffset = presentation_timeoffset;
+-            av_log(s, AV_LOG_TRACE, "rep->presentation_timeoffset = [%"PRId64"]\n", rep->presentation_timeoffset);
+-            xmlFree(val);
+-        }
++        parse_presentation_timeoffset(s, rep, fragment_templates_tab, 4);
+ 
+         SET_REPRESENTATION_SEQUENCE_BASE_INFO(fragment_templates_tab, 4);
+         if (adaptionset_supplementalproperty_node) {
+@@ -1085,6 +1092,16 @@ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+             }
+         }
+     } else if (representation_baseurl_node && !representation_segmentlist_node) {
++        xmlNodePtr segmentbases_tab[] = {
++            find_child_node_by_name(representation_node, "SegmentBase"),
++            find_child_node_by_name(adaptionset_node, "SegmentBase"),
++            find_child_node_by_name(adaptionset_node->parent, "SegmentBase"),
++        };
++
++        /* Where the times in the file begin. */
++        parse_presentation_timeoffset(s, rep, segmentbases_tab, 3);
++        SET_REPRESENTATION_SEQUENCE_BASE_INFO(segmentbases_tab, 3)
++
+         seg = av_mallocz(sizeof(struct fragment));
+         if (!seg)
+             goto enomem;
+@@ -1106,6 +1123,7 @@ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+         segmentlists_tab[1] = adaptionset_segmentlist_node;
+         segmentlists_tab[2] = period_segmentlist_node;
+ 
++        parse_presentation_timeoffset(s, rep, segmentlists_tab, 3);
+         SET_REPRESENTATION_SEQUENCE_BASE_INFO(segmentlists_tab, 3)
+         fragmenturl_node = xmlFirstElementChild(representation_segmentlist_node);
+         while (fragmenturl_node) {

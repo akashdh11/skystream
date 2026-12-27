@@ -11,7 +11,9 @@ import java.io.File
  * What Android does for extensions itself, on the JVM and iOS: links, shares, copies and toasts go to the
  * app as events ([notice]), with the extension whose code asked ([pluginIn] of the stack). The app's
  * restart and an exit end that code with [RestartRequested], which the engine reloads the extension for,
- * as Android's RestartGuard does. A crash of an extension's main-thread code ends its screen.
+ * as Android's RestartGuard does. A crash of an extension's main-thread code ends its screen. A thread an
+ * extension started that dies is logged, as Android's crash guard logs it; on either, the app hears of an
+ * out-of-memory error ([HostHooks.pluginFailed]).
  */
 class JvmPlatform(
     private val pluginIn: (Throwable) -> File?,
@@ -48,8 +50,33 @@ class JvmPlatform(
             HostHooks.log("a main-thread task failed: ${error.stackTraceToString()}")
             return
         }
+        report(error, onMainThread = true)
         HostHooks.log("${plugin.name} crashed on the main thread; its screen ends: ${error.stackTraceToString()}")
         HostHooks.pluginCrashed(error)
+    }
+
+    /**
+     * [thread] ended with [error] (the JVM engines' default handler, which the main thread's tasks never reach: they
+     * come to [uncaught]). An extension's thread is logged, and the app hears of it; its restart reloads it. False when
+     * the thread isn't an extension's, for the JVM to deal with as before.
+     */
+    fun threadDied(thread: Thread, error: Throwable): Boolean {
+        if (error is RestartRequested) {
+            if (!error.reported) HostHooks.restartRequested(error)
+            return true
+        }
+        val plugin = pluginIn(error) ?: return false
+        report(error, onMainThread = false)
+        HostHooks.log("${plugin.name} crashed on thread ${thread.name}; ignored: ${error.stackTraceToString()}")
+        return true
+    }
+
+    /** Tells the engine, first: out of memory, the log after it may fail. Telling it never stops what follows. */
+    private fun report(error: Throwable, onMainThread: Boolean) {
+        try {
+            HostHooks.pluginFailed(error, onMainThread)
+        } catch (_: Throwable) {
+        }
     }
 
     /** As Android's RestartGuard: the app's own component, as a new task that clears the old one. */

@@ -40,11 +40,31 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   /// Message Port for event loop. Close it to stop dispatching event loop.
   ReceivePort port = ReceivePort();
 
+  /// Runtimes built so far on this isolate. Statics are per isolate in Dart.
+  static int _built = 0;
+
+  /// This runtime's key in [JavascriptRuntime.channelFunctionsRegistered]:
+  /// unique among the runtimes of its isolate. A hash code is not, so two live
+  /// runtimes could share one channel table. The prefix keeps it apart from
+  /// the other engines' keys, which are bare numbers.
+  final String _engineId = 'quickjs2:${_built++}';
+
   /// Handler function to manage js module.
   final _JsModuleHandler? moduleHandler;
 
   /// Handler function to manage js module.
   final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
+
+  /// Where the error of a failed pending job goes: a job whose function threw,
+  /// as a throwing `queueMicrotask` callback does, or one a deadline
+  /// interrupted. Its text is whatever the script threw. With no handler it is
+  /// printed with [debugPrint], as it always was.
+  final void Function(String error)? onJobError;
+
+  /// Where the name of a channel nobody registered goes, when a script sends
+  /// to it. A script picks the name, so it is the script's text. With no
+  /// handler it is printed with [debugPrint], as it always was.
+  final void Function(String channelName)? onUnregisteredChannel;
 
   QuickJsRuntime2({
     this.moduleHandler,
@@ -52,6 +72,8 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     this.timeout,
     this.memoryLimit,
     this.hostPromiseRejectionHandler,
+    this.onJobError,
+    this.onUnregisteredChannel,
   }) {
     init();
   }
@@ -124,7 +146,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
         }
         return err;
       }
-    }, timeout ?? 0, port);
+    }, timeout ?? 0);
     final stackSize = this.stackSize;
     if (stackSize > 0) jsSetMaxStackSize(rt, stackSize);
     final memoryLimit = this.memoryLimit ?? 0;
@@ -164,6 +186,70 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     if (_rt != null) jsSetInterrupted(_rt!, 0);
   }
 
+  /// Arms a deadline [fromNow], checked inside QuickJS's interrupt handler, so
+  /// a script that outlives it stops with an uncatchable `interrupted` error.
+  /// Null clears it. Does nothing before the engine exists.
+  void setDeadline(Duration? fromNow) {
+    final rt = _rt;
+    if (rt == null) return;
+    jsSetDeadline(
+      rt,
+      fromNow == null ? 0 : jsMonotonicNowNs() + fromNow.inMicroseconds * 1000,
+    );
+  }
+
+  /// Arms the deadline at [monotonicNs], an instant on [monotonicNowNs]'s
+  /// clock. That clock is one for the whole process, so an instant read on one
+  /// isolate holds in another. An instant already past stops the next check;
+  /// 0 clears the deadline, as `setDeadline(null)` does. Does nothing before
+  /// the engine exists.
+  void setDeadlineAt(int monotonicNs) {
+    final rt = _rt;
+    if (rt == null) return;
+    jsSetDeadline(rt, monotonicNs);
+  }
+
+  /// Now, in nanoseconds, on the clock deadlines are kept on: CLOCK_MONOTONIC
+  /// (QueryPerformanceCounter on Windows). Safe from any isolate, and the same
+  /// clock in each.
+  static int monotonicNowNs() => jsMonotonicNowNs();
+
+  /// QuickJS-ng's own version string (`JS_GetVersion`), such as `0.17.0`. The
+  /// bytecode cache keys on it beside the bytecode's own version byte, so an
+  /// engine upgrade never runs bytecode an older engine wrote.
+  static String engineVersion() => jsEngineVersion();
+
+  /// Allocates [count] zeroed 32-bit words that are never freed, as the
+  /// kill flag's opaque is not, and answers the address of the first. Any
+  /// isolate of the process reads and writes them through
+  /// `Pointer<Int32>.fromAddress`: an aligned 32-bit load or store is atomic
+  /// on every target.
+  static int allocateWords(int count) => calloc<Int32>(count).address;
+
+  /// The address of this runtime's kill flag, for [killAt] from any isolate.
+  /// 0 before the engine exists. Valid for the life of the process, because
+  /// the native opaque holding the flag is never freed.
+  int get killFlagAddress => _rt == null ? 0 : jsKillFlagAddress(_rt!);
+
+  /// Sets the kill flag at [flagAddress] (see [killFlagAddress]). Safe from
+  /// any isolate, and after the runtime is gone. The flag is sticky: abandon
+  /// the runtime afterwards. An address of 0, read before the engine existed or
+  /// after it was closed, is a silent no-op: read the address once the engine
+  /// exists, and check it is not 0.
+  static void killAt(int flagAddress) => jsKillAt(flagAddress);
+
+  /// Bytes QuickJS has allocated for this runtime. 0 before the engine exists.
+  int get memoryUsedBytes => _rt == null ? 0 : jsMemoryUsedBytes(_rt!);
+
+  /// Sets the live engine's memory limit to [bytes], in place. QuickJS keeps
+  /// the limit as a plain field, so it can be raised at any time between
+  /// evaluations. 0 removes the limit. Does nothing before the engine exists.
+  /// [memoryLimit] keeps the value the runtime was built with.
+  void setMemoryLimit(int bytes) {
+    final rt = _rt;
+    if (rt != null) jsSetMemoryLimit(rt, bytes);
+  }
+
   /// Trigger garbage collection to free cyclic references.
   /// Call after batch operations (e.g., search across many plugins) to
   /// reclaim memory from HTML parsing and JSON processing.
@@ -178,7 +264,16 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     while (true) {
       final int err = jsExecutePendingJob(rt);
       if (err <= 0) {
-        if (err < 0) debugPrint(_parseJSException(ctx).toString());
+        if (err < 0) {
+          // Read even when nobody is told: it clears the context's exception.
+          final error = _parseJSException(ctx).toString();
+          final onJobError = this.onJobError;
+          if (onJobError == null) {
+            debugPrint(error);
+          } else {
+            onJobError(error);
+          }
+        }
         break;
       }
     }
@@ -215,7 +310,9 @@ class QuickJsRuntime2 extends JavascriptRuntime {
 
     if (jsIsException(jsval) != 0) {
       jsFreeValue(ctx, jsval);
-      final JSError exception = _parseJSException(ctx);
+      // A script can throw any value, not only an Error: a top-level
+      // `throw "text"` fails with that text.
+      final exception = _parseJSException(ctx);
       return JsEvalResult(exception.toString(), exception, isError: true);
     }
     final result = _jsToDart(ctx, jsval);
@@ -239,7 +336,8 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     final jsval = jsEvalBytes(ctx, bytecode);
     if (jsIsException(jsval) != 0) {
       jsFreeValue(ctx, jsval);
-      final JSError exception = _parseJSException(ctx);
+      // Any value, as in [evaluate].
+      final exception = _parseJSException(ctx);
       return JsEvalResult(exception.toString(), exception, isError: true);
     }
     final result = _jsToDart(ctx, jsval);
@@ -264,6 +362,8 @@ class QuickJsRuntime2 extends JavascriptRuntime {
       close(); // close engine
     } on JSError catch (e) {
       debugPrint(e.toString()); // catch reference leak exception
+    } finally {
+      JavascriptRuntime.channelFunctionsRegistered.remove(getEngineInstanceId());
     }
   }
 
@@ -279,9 +379,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   }
 
   @override
-  String getEngineInstanceId() {
-    return hashCode.toString();
-  }
+  String getEngineInstanceId() => _engineId;
 
   @override
   void initChannelFunctions() {
@@ -298,7 +396,12 @@ class QuickJsRuntime2 extends JavascriptRuntime {
         if (channelFunctions.containsKey(channelName)) {
           return channelFunctions[channelName]!.call(jsonDecode(message));
         } else {
-          debugPrint('No channel $channelName registered');
+          final onUnregistered = onUnregisteredChannel;
+          if (onUnregistered == null) {
+            debugPrint('No channel $channelName registered');
+          } else {
+            onUnregistered(channelName);
+          }
         }
         if (JavascriptRuntime.debugEnabled) {
           debugPrint('CHANNEL: $channelName - Message: $message');

@@ -22,6 +22,6 @@ open class Chillx : ExtractorApi() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ) {
-        HostHooks.log("$name: CloudStream no longer has the Chillx extractor, so $url gives no links")
+        HostHooks.log("$name: CloudStream no longer has the Chillx extractor, so ${HostHooks.siteOf(url)} gives no links")
     }
 }

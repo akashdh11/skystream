@@ -1,28 +1,44 @@
-/// The qualities an HLS stream offers, as the player's Quality tab lists
-/// them, and which of them plays.
+/// The qualities a stream offers, as the player's Quality tab lists them, and
+/// which of them plays.
 ///
-/// Pure, so the arithmetic is tested without an engine: the screen reads the
-/// playlist, and the panel draws the rows.
+/// Pure, so the arithmetic is tested without an engine: the engine lists its
+/// tracks, and the panel draws the rows.
 library;
 
-import '../../../core/network/link_probe_service.dart' show HlsVariant;
+import 'package:sky_player_platform_interface/sky_player_platform_interface.dart'
+    show TrackInfo, TrackRef, TrackType;
 
-/// The heights [variants] offer, tallest first, each once: of several
-/// variants at one height libVLC plays the highest bitrate, so one row says
-/// it. A variant with no RESOLUTION says nothing about its height and is left
-/// out, so a master without them offers no choice.
-List<int> qualityLadderOf(Iterable<HlsVariant> variants) {
-  final heights = <int>{
-    for (final variant in variants)
-      if (variant.height case final height? when height > 0) height,
-  }.toList();
-  heights.sort((a, b) => b.compareTo(a));
-  return heights;
+/// The heights of an engine's video [tracks], tallest first, each once: of
+/// several at one height the one with the highest bitrate plays, so one row
+/// says it. A track that says no height is left out, so a stream without them
+/// offers no choice.
+List<int> videoLadderOf(Iterable<TrackInfo> tracks) => <int>{
+  for (final track in tracks)
+    if (track.ref.type == TrackType.video)
+      if (track.height case final height? when height > 0) height,
+}.toList()..sort((a, b) => b.compareTo(a));
+
+/// What to ask an engine for when the viewer picked [height], or Auto with
+/// null: of the tracks as tall as the one that plays under that pick
+/// ([heightUnderCap]), the one with the highest bitrate. Null when no track
+/// says how tall it is.
+TrackRef? videoTrackFor(int? height, Iterable<TrackInfo> tracks) {
+  if (height == null) return const TrackRef.auto(TrackType.video);
+  final rung = heightUnderCap(height, videoLadderOf(tracks));
+  if (rung == null) return null;
+  TrackInfo? best;
+  for (final track in tracks) {
+    if (track.ref.type != TrackType.video || track.height != rung) continue;
+    if (best == null || (track.bitrate ?? 0) > (best.bitrate ?? 0)) {
+      best = track;
+    }
+  }
+  return best?.ref;
 }
 
 /// The height of [ladder] (tallest first) that plays under a cap of [cap]:
-/// the tallest at or below it, or the lowest when every height is taller -
-/// what libVLC and VLCKit do, measured. Null for an empty ladder.
+/// the tallest at or below it, or the lowest when every height is taller. Null
+/// for an empty ladder.
 int? heightUnderCap(int cap, List<int> ladder) {
   if (ladder.isEmpty) return null;
   for (final height in ladder) {

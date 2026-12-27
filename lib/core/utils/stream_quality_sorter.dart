@@ -1,21 +1,19 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sky_core/sky_core.dart'
+    show
+        StreamQualityTier,
+        StreamResult,
+        detectStreamQualityTier,
+        streamQualityTierForHeight;
+import 'package:sky_extensions/sky_extensions.dart' show HeightOrder;
+import 'package:skystream/common/device/screen_quality.dart'
+    show deviceQualityProvider;
 import 'package:skystream/l10n/generated/app_localizations.dart';
+
 import '../../features/settings/presentation/player_settings_provider.dart';
-import '../domain/entity/multimedia_item.dart';
 
-/// Internal quality tier, derived by parsing a source's label string.
-/// Order matters — higher index = higher quality.
-enum _QualityTier {
-  unknown, // no detectable quality info
-  q360,
-  q480,
-  q720,
-  q1080,
-  q1440,
-  q4k,
-}
-
-extension on _QualityTier {
+extension on StreamQualityTier {
   int get rank => index; // unknown=0, q360=1 … q1440=5, q4k=6
 }
 
@@ -24,17 +22,18 @@ extension on QualityPreference {
   int get rank {
     switch (this) {
       case QualityPreference.any:
+      case QualityPreference.automatic:
         return -1;
       case QualityPreference.q360:
-        return _QualityTier.q360.rank;
+        return StreamQualityTier.q360.rank;
       case QualityPreference.q480:
-        return _QualityTier.q480.rank;
+        return StreamQualityTier.q480.rank;
       case QualityPreference.q720:
-        return _QualityTier.q720.rank;
+        return StreamQualityTier.q720.rank;
       case QualityPreference.q1080:
-        return _QualityTier.q1080.rank;
+        return StreamQualityTier.q1080.rank;
       case QualityPreference.q4k:
-        return _QualityTier.q4k.rank;
+        return StreamQualityTier.q4k.rank;
     }
   }
 
@@ -52,6 +51,8 @@ extension on QualityPreference {
         return '1080p (FHD)';
       case QualityPreference.q4k:
         return '4K (UHD)';
+      case QualityPreference.automatic:
+        return l10n.playerQualityAuto;
     }
   }
 }
@@ -59,120 +60,21 @@ extension on QualityPreference {
 String qualityPreferenceLabel(QualityPreference q, AppLocalizations l10n) =>
     q.getLabel(l10n);
 
-/// A file size anywhere in the label, in the shapes indexers write it:
-/// `2.1 GB`, `2,1GiB`, `700 mb`.
-final RegExp _sizeNoise = RegExp(
-  r'\d+(?:[.,]\d+)?\s*[KMGT]i?B\b',
-  caseSensitive: false,
-);
-
-/// Seeder, peer and leecher counts, which carry numbers that read like
-/// resolutions — `1360 seeds` is not 360p.
-final RegExp _peerNoise = RegExp(
-  r'(?:\u{1F464}|\u{1F465}|\u{1F331})\s*\d+'
-  r'|\d+\s*(?:seed(?:er)?s?|leech(?:er)?s?|peers?)\b'
-  r'|\b(?:seed(?:er)?s?|leech(?:er)?s?|peers?)\s*[:=]?\s*\d+'
-  r'|\bS\s*[:=]\s*\d+',
-  caseSensitive: false,
-  unicode: true,
-);
-
-/// `1920x1080`, `3840 × 2160`. The height is what names the tier.
-final RegExp _dimensions = RegExp(
-  r'\b\d{3,5}\s*[x×]\s*(\d{3,5})\b',
-  caseSensitive: false,
-);
-
-/// `1080p`, `576i`, `720 p`.
-final RegExp _scanlines = RegExp(r'\b(\d{3,4})\s*[pi]\b', caseSensitive: false);
-
-/// A bare height, allow-listed rather than "any three-digit number": what is
-/// left of a label after the size and the seeders still holds years, bitrates
-/// and episode numbers.
-final RegExp _bareHeight = RegExp(r'\b(2160|1440|1080|720|576|480|360|240)\b');
-
-final RegExp _uhdWords = RegExp(
-  r'\b(?:4k|uhd|ultra[\s-]?hd|4096)\b',
-  caseSensitive: false,
-);
-final RegExp _qhdWords = RegExp(r'\b(?:2k|qhd)\b', caseSensitive: false);
-final RegExp _fhdWords = RegExp(
-  r'\b(?:fhd|full[\s-]?hd)\b',
-  caseSensitive: false,
-);
-
-/// IPTV portals grade their channels `Low HD` / `Mid HD` / `HD+`, and the low
-/// one is an SD stream however it is spelled.
-final RegExp _lowHdWords = RegExp(r'\blow[\s-]?hd\b', caseSensitive: false);
-final RegExp _hdWords = RegExp(r'\bhd\b', caseSensitive: false);
-final RegExp _sdWords = RegExp(r'\bsd\b', caseSensitive: false);
-final RegExp _lowWords = RegExp(r'\blow(?:est)?\b', caseSensitive: false);
-
-/// Detects the quality tier from a source label string.
-///
-/// The label is not a resolution: plugins compose it as
-/// `quality · size · language · N seeds`, so the size and the peer counts are
-/// dropped first and what is left is matched on whole tokens. Both halves
-/// matter — an unanchored search reads `1360 seeds` as 360p, `Streamflow` as
-/// "low" and `HDRezka` as HD.
-///
-/// A number beats a word, so `HD 1080p` is 1080p rather than 720p.
-_QualityTier _detectTier(String sourceLabel) {
-  final s = sourceLabel
-      .replaceAll(_sizeNoise, ' ')
-      .replaceAll(_peerNoise, ' ');
-
-  final height = _labelledHeight(s);
-  if (height != null) return _tierForHeight(height);
-
-  if (_uhdWords.hasMatch(s)) return _QualityTier.q4k;
-  if (_qhdWords.hasMatch(s)) return _QualityTier.q1440;
-  if (_fhdWords.hasMatch(s)) return _QualityTier.q1080;
-  if (_lowHdWords.hasMatch(s)) return _QualityTier.q480;
-  if (_hdWords.hasMatch(s)) return _QualityTier.q720;
-  if (_sdWords.hasMatch(s)) return _QualityTier.q480;
-  if (_lowWords.hasMatch(s)) return _QualityTier.q360;
-  return _QualityTier.unknown;
-}
-
-/// Whether [label] states a quality the sorter ranks by: a height, or a word
-/// such as HD or 4K.
-bool labelStatesQuality(String label) =>
-    _detectTier(label) != _QualityTier.unknown;
-
-/// The height [label] states outright, in the three ways it can state it.
-int? _labelledHeight(String label) {
-  for (final pattern in [_dimensions, _scanlines, _bareHeight]) {
-    final match = pattern.firstMatch(label);
-    if (match != null) return int.tryParse(match.group(1)!);
-  }
-  return null;
-}
-
-/// Buckets an odd height into the nearest tier — `576i` is SD, `900p` is
-/// closer to 1080 than to 720.
-_QualityTier _tierForHeight(int height) {
-  if (height >= 1800) return _QualityTier.q4k;
-  if (height >= 1260) return _QualityTier.q1440;
-  if (height >= 900) return _QualityTier.q1080;
-  if (height >= 600) return _QualityTier.q720;
-  if (height >= 420) return _QualityTier.q480;
-  return _QualityTier.q360;
-}
-
 /// What the sorter knows of [stream]'s quality: its own `quality` first,
 /// then its label. An adaptive stream with neither is unknown with
 /// `adaptive` set: it plays at whatever the viewer prefers, so it ranks
 /// there.
-({_QualityTier tier, bool adaptive}) _qualityOf(StreamResult stream) {
+({StreamQualityTier tier, bool adaptive}) _qualityOf(StreamResult stream) {
   final quality = stream.quality;
   if (quality != null && quality > 0) {
-    return (tier: _tierForHeight(quality), adaptive: false);
+    return (tier: streamQualityTierForHeight(quality), adaptive: false);
   }
-  final tier = quality == 0 ? _QualityTier.unknown : _detectTier(stream.source);
+  final tier = quality == 0
+      ? StreamQualityTier.unknown
+      : detectStreamQualityTier(stream.source);
   return (
     tier: tier,
-    adaptive: tier == _QualityTier.unknown && _isAdaptive(stream),
+    adaptive: tier == StreamQualityTier.unknown && _isAdaptive(stream),
   );
 }
 
@@ -188,12 +90,29 @@ bool _isAdaptive(StreamResult stream) =>
 /// - Lower tiers     → 1, 2, … (closer lower = smaller key)
 /// - Higher tiers    → rank (always > any lower-tier key)
 /// - Unknown/auto    → 100 (always last)
-int _sortKey(_QualityTier tier, int prefRank) {
-  if (tier == _QualityTier.unknown) return 100;
+int _sortKey(StreamQualityTier tier, int prefRank) {
+  if (tier == StreamQualityTier.unknown) return 100;
   final r = tier.rank;
   if (r == prefRank) return 0;
   if (r < prefRank) return prefRank - r; // 1 … prefRank
   return r; // r > prefRank; always > any lower-tier key
+}
+
+/// [_sortKey] for [QualityPreference.automatic]:
+/// - the lowest tier that covers the screen, [covering] → 0
+/// - Higher tiers    → 1, 2, … (closer higher = smaller key)
+/// - Lower tiers     → 10, 11, … (closer lower = smaller key)
+/// - Unknown/auto    → 100
+/// - More than the [highest] that the device decodes → 200, … (closer = smaller)
+int _automaticKey(
+  StreamQualityTier tier,
+  StreamQualityTier covering,
+  StreamQualityTier? highest,
+) {
+  if (tier == StreamQualityTier.unknown) return 100;
+  if (highest != null && tier.rank > highest.rank) return 200 + tier.rank;
+  final above = tier.rank - covering.rank;
+  return above >= 0 ? above : 9 - above;
 }
 
 /// Whether the link the device is on is one the viewer pays for by the byte.
@@ -219,11 +138,11 @@ Future<bool> isOnMeteredNetwork() async {
   }
 }
 
-/// The height [preference] stands for, or null for [QualityPreference.any],
-/// which asks for none.
+/// The height [preference] stands for, or null for [QualityPreference.any] and
+/// [QualityPreference.automatic], which hold no stream to one.
 int? qualityPreferenceHeight(QualityPreference preference) =>
     switch (preference) {
-      QualityPreference.any => null,
+      QualityPreference.any || QualityPreference.automatic => null,
       QualityPreference.q360 => 360,
       QualityPreference.q480 => 480,
       QualityPreference.q720 => 720,
@@ -238,6 +157,63 @@ Future<QualityPreference> qualityPreferenceInForce(
 ) async =>
     await isOnMeteredNetwork() ? settings.mobileQuality : settings.wifiQuality;
 
+/// What another episode's links are compared with ([closestFirst]) when
+/// [playing] was playing before it.
+///
+/// [playing] says which source the viewer is at home with, and which height.
+/// But that height was right for the network it was opened on. On mobile data
+/// it is never more than the setting for mobile data, whatever was playing.
+/// Elsewhere the setting's own takes its place once the setting in force isn't
+/// the one [playing] was opened under: somebody who comes home from 480p on
+/// the train isn't kept there.
+///
+/// An adaptive link finds its height by itself, and one that names none says
+/// nothing about it. Beside such a link none counts as too high, so on mobile
+/// data it takes the setting's height; elsewhere it stays as it is.
+///
+/// [askedThen] is the height the setting asked for when [playing] was opened,
+/// and [askedNow] what it asks for now; null for no preference. Where it leaves
+/// that to the device, [covering] is the quality that covers its screen.
+StreamResult playingOnThisNetwork(
+  StreamResult playing, {
+  required int? askedThen,
+  required int? askedNow,
+  required bool metered,
+  StreamQualityTier? covering,
+}) {
+  final tier = _qualityOf(playing).tier;
+  if (tier == StreamQualityTier.unknown) {
+    return metered && askedNow != null
+        ? playing.copyWith(quality: askedNow)
+        : playing;
+  }
+  final asked = askedNow == null
+      ? covering ?? StreamQualityTier.unknown
+      : streamQualityTierForHeight(askedNow);
+  final stays = metered
+      ? askedNow == null || tier.rank <= asked.rank
+      : askedNow == askedThen || tier == asked;
+  if (stays) return playing;
+  // Without its label and its release, which both stand for the old height.
+  return StreamResult(
+    url: playing.url,
+    source: '',
+    providerName: playing.providerName,
+    finder: playing.finder,
+    // With no preference as high as there is: then none is too high, and the
+    // source's links keep their order. An unknown height would put those of
+    // unknown height first.
+    quality:
+        askedNow ??
+        switch (covering) {
+          StreamQualityTier.q720 => 720,
+          StreamQualityTier.q1080 => 1080,
+          StreamQualityTier.q1440 => 1440,
+          _ => 2160,
+        },
+  );
+}
+
 /// Sorts [streams] by quality preference without changing the original list.
 ///
 /// If [preference] is [QualityPreference.any] the list is returned unchanged.
@@ -246,10 +222,18 @@ Future<QualityPreference> qualityPreferenceInForce(
 ///
 /// Sort order for a given preference P (example: 1080p):
 ///   1080p → adaptive (HLS) → 720p → 480p → 360p → 2K → 4K → unknown
+///
+/// [QualityPreference.automatic] goes by the lowest quality that covers the
+/// device's screen, [covering]. Of a 1080p screen:
+///   1080p → adaptive (HLS) → 2K → 4K → 720p → 480p → 360p → unknown
+/// Where the device says plainly that it decodes no more than [highest], what is
+/// above that comes behind all of these.
 List<StreamResult> sortStreamsByQuality(
   List<StreamResult> streams,
-  QualityPreference preference,
-) {
+  QualityPreference preference, {
+  StreamQualityTier covering = StreamQualityTier.q1080,
+  StreamQualityTier? highest,
+}) {
   if (preference == QualityPreference.any || streams.length <= 1) {
     return streams;
   }
@@ -262,7 +246,15 @@ List<StreamResult> sortStreamsByQuality(
       stream: e.value,
       // An adaptive stream plays at the preference, so it ranks with the
       // links labelled with it, after them.
-      key: quality.adaptive ? 0 : _sortKey(quality.tier, prefRank),
+      key: switch (preference) {
+        _ when quality.adaptive => 0,
+        QualityPreference.automatic => _automaticKey(
+          quality.tier,
+          covering,
+          highest,
+        ),
+        _ => _sortKey(quality.tier, prefRank),
+      },
       behind: quality.adaptive ? 1 : 0,
     );
   }).toList();
@@ -276,11 +268,85 @@ List<StreamResult> sortStreamsByQuality(
   return indexed.map((e) => e.stream).toList();
 }
 
+/// How long the settings, the network and the screen may keep a list of links
+/// waiting for its order.
+const Duration _kOrderWait = Duration(seconds: 2);
+
+/// The order of the qualities under [preference], as [sortStreamsByQuality] has
+/// it for a provider's links, for whoever ranks links by more than their
+/// quality. Null for [QualityPreference.any]: then the highest is the best.
+///
+/// On a [metered] network a quality that the person set is a limit on what a
+/// film may cost them: what is higher comes behind everything else.
+HeightOrder? heightOrderOf(
+  QualityPreference preference, {
+  StreamQualityTier covering = StreamQualityTier.q1080,
+  StreamQualityTier? highest,
+  bool metered = false,
+}) {
+  if (preference == QualityPreference.any) return null;
+  final isAutomatic = preference == QualityPreference.automatic;
+  int keyOf(StreamQualityTier tier) => isAutomatic
+      ? _automaticKey(tier, covering, highest)
+      : _sortKey(tier, preference.rank);
+  final tiers = [
+    for (final tier in StreamQualityTier.values)
+      if (tier != StreamQualityTier.unknown) tier,
+  ]..sort((a, b) => keyOf(a).compareTo(keyOf(b)));
+  final most = isAutomatic
+      ? highest?.rank
+      : metered
+      ? preference.rank
+      : null;
+  return HeightOrder(
+    tiers,
+    beyond: {
+      if (most != null)
+        for (final tier in tiers)
+          if (tier.rank > most) tier,
+    },
+  );
+}
+
+/// Asks which quality suits this device on the network that it is on now: the
+/// links of add-ons, scrapers and TMDB titles are ranked by it. Ask before each
+/// list, and never wait for it before asking for the links. It never throws and
+/// takes at most [_kOrderWait].
+final heightOrderProvider = Provider<Future<HeightOrder?> Function()>(
+  (ref) => () async {
+    Future<HeightOrder?> read() async {
+      final settings = await ref.read(playerSettingsProvider.future);
+      final metered = await isOnMeteredNetwork();
+      final preference = metered
+          ? settings.mobileQuality
+          : settings.wifiQuality;
+      if (preference != QualityPreference.automatic) {
+        return heightOrderOf(preference, metered: metered);
+      }
+      final device = await ref.read(deviceQualityProvider)();
+      return heightOrderOf(
+        preference,
+        covering: device.covering,
+        highest: device.highest,
+      );
+    }
+
+    try {
+      return await read().timeout(_kOrderWait);
+    } on Object {
+      return heightOrderOf(QualityPreference.automatic);
+    }
+  },
+);
+
 /// Filters [streams] to only those satisfying [mode] relative to [preference].
 ///
 /// - [QualityFilterMode.atOrAbove]: keeps streams at or above the preferred tier.
 /// - [QualityFilterMode.atOrBelow]: keeps streams at or below the preferred tier.
 /// - [QualityFilterMode.any]: returns [streams] unchanged.
+///
+/// Under [QualityPreference.automatic] the line is at 1080p, where it was for
+/// everybody who set a filter and never a quality.
 ///
 /// If the filter would produce an empty list the original [streams] list is
 /// returned unchanged and [didFallback] (if provided) is set to `true`. This
@@ -299,12 +365,16 @@ List<StreamResult> filterStreamsByQuality(
     return streams;
   }
 
-  final prefRank = preference.rank;
+  final prefRank = preference == QualityPreference.automatic
+      ? StreamQualityTier.q1080.rank
+      : preference.rank;
 
   final filtered = streams.where((s) {
     final quality = _qualityOf(s);
     // An adaptive stream plays at the preference; unknown is always kept.
-    if (quality.adaptive || quality.tier == _QualityTier.unknown) return true;
+    if (quality.adaptive || quality.tier == StreamQualityTier.unknown) {
+      return true;
+    }
     final r = quality.tier.rank;
     if (mode == QualityFilterMode.atOrAbove) return r >= prefRank;
     if (mode == QualityFilterMode.atOrBelow) return r <= prefRank;
@@ -324,19 +394,19 @@ List<StreamResult> filterStreamsByQuality(
 /// display as a badge in the Sources tab (e.g. "1080p", "720p", "Auto").
 String qualityBadgeLabel(StreamResult stream) {
   switch (_qualityOf(stream).tier) {
-    case _QualityTier.q4k:
+    case StreamQualityTier.q4k:
       return '4K';
-    case _QualityTier.q1440:
+    case StreamQualityTier.q1440:
       return '2K';
-    case _QualityTier.q1080:
+    case StreamQualityTier.q1080:
       return '1080p';
-    case _QualityTier.q720:
+    case StreamQualityTier.q720:
       return '720p';
-    case _QualityTier.q480:
+    case StreamQualityTier.q480:
       return '480p';
-    case _QualityTier.q360:
+    case StreamQualityTier.q360:
       return '360p';
-    case _QualityTier.unknown:
+    case StreamQualityTier.unknown:
       return 'Auto';
   }
 }

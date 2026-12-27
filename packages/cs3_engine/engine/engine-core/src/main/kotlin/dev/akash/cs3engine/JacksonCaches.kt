@@ -9,14 +9,20 @@ import com.fasterxml.jackson.databind.util.LRUMap
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.reflect.jvm.internal.ReflectionFactoryImpl
 
 /**
  * Jackson caches serializers, deserializers, types and Kotlin reflection data per class, some
  * without a size limit. An entry for one class of an unloaded plugin keeps the plugin's whole
  * class loader, and so all its classes and static data, in memory. Unloading clears them.
  *
- * Reaches into Jackson internals (the library pins 2.13); if a field is missing, that cache
- * is simply left alone.
+ * So does Kotlin's reflection itself, which Jackson asks about every data class. It lets go of a
+ * class by itself only where Java has `ClassValue`: not on Android before 14, and in no shrunk
+ * Android build.
+ *
+ * Reaches into Jackson internals (the library pins 2.13) and Kotlin's; if a field is missing, that
+ * cache is simply left alone. What is cleared is looked up again at the next use, so a plugin in
+ * the middle of a call loses nothing but that moment.
  */
 internal object JacksonCaches {
     fun clear(mapper: ObjectMapper) {
@@ -34,6 +40,8 @@ internal object JacksonCaches {
             (field(SerializerCache::class.java, "_readOnlyMap", serializers) as AtomicReference<*>).set(null)
         }
         runCatching { clearKotlinReflectionCaches(mapper) }
+        // Kotlin's own table of the classes it has looked at, which that module asks about.
+        runCatching { ReflectionFactoryImpl.clearCaches() }
     }
 
     /** jackson-module-kotlin keeps a ReflectionCache per registration, held by its introspectors. */

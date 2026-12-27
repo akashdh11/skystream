@@ -23,7 +23,7 @@ class PageResolverTest {
         val loaded = mutableListOf<Pair<String, Map<String, String>>>()
         val offered = mutableListOf<String>()
 
-        override fun solveCloudflare(url: String, failed: WebClearance?): WebClearance? = null
+        override fun solveCloudflare(url: String, failed: WebClearance?, isPage: Boolean): WebClearance? = null
 
         override suspend fun resolvePage(
             url: String,

@@ -41,11 +41,11 @@ class UiTreeStructureTest {
     fun `a tappable group stays, with its tap`() {
         val card = LinearLayout(context).apply {
             setOnClickListener {}
-            addView(text("Febbox Login"))
+            addView(text("Fernbox Login"))
         }
         val node = tree.node(card)!!
         assertEquals(true, node["tappable"])
-        assertEquals("Febbox Login", node.children().single()["text"])
+        assertEquals("Fernbox Login", node.children().single()["text"])
     }
 
     @Test

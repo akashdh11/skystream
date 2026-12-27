@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and later, when the OS's Dark Mode setting is on: values-v31/styles.xml for Dark Mode. A phone in
+         Dark Mode never reads that file, because the night qualifier outranks the API level, so without this one its
+         splash would come from values-night/styles.xml's LaunchTheme, which has no splash background. Otherwise this
+         is that LaunchTheme: the same parent and window background. -->
+    <style name="LaunchTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+    </style>
+</resources>

@@ -73,6 +73,15 @@ internal class PageContainer(context: Context, private val exit: (FocusDirection
     var dpadInTabOrder = false
 
     /**
+     * Flutter marks the view it shows "auto" for screen readers. Android doesn't count a plain
+     * container on "auto" as important, and TalkBack then goes past it and the page in it.
+     */
+    override fun setImportantForAccessibility(mode: Int) =
+        super.setImportantForAccessibility(
+            if (mode == IMPORTANT_FOR_ACCESSIBILITY_AUTO) IMPORTANT_FOR_ACCESSIBILITY_YES else mode,
+        )
+
+    /**
      * Flutter's focus left the page. Not when Flutter hides the view for a frame, which clears
      * Android's focus too: focus comes back after the next layout, once the view shows again.
      */

@@ -94,6 +94,25 @@ public class Dialog implements DialogInterface {
     /** Whether Back closes it: the engine publishes it as the window's "cancelable". */
     public boolean cs3Cancelable() { return cancelable; }
 
+    /** Whether Back is its page's own now, which goes back a step by it: the engine publishes it as the window's "takesBack". */
+    public boolean cs3TakesBack() { return false; }
+
+    /** Whether it has a key listener, which hears Back before it does ({@link #cs3Back}): many a page goes back by one. */
+    public boolean cs3HearsKeys() { return onKey != null; }
+
+    /**
+     * Whether it is of a class of the extension's with a Back of its own ({@link #onBackPressed}), which may turn a page by
+     * it. The platform's and the libraries' own only close.
+     */
+    public boolean cs3OverridesBack() {
+        try {
+            String declaredBy = getClass().getMethod("onBackPressed").getDeclaringClass().getName();
+            return !declaredBy.startsWith("android.") && !declaredBy.startsWith("androidx.") && !declaredBy.startsWith("com.google.android.material.");
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
     /** Whether it asks for the whole screen: a full-screen theme, or FLAG_FULLSCREEN on its window (Phase 7c's §1). */
     public boolean cs3FullScreen() {
         return FULL_SCREEN_THEMES.contains(theme) || (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0;
@@ -110,7 +129,11 @@ public class Dialog implements DialogInterface {
     public void setOnShowListener(OnShowListener listener) { onShow = listener; }
     public void setOnDismissListener(OnDismissListener listener) { onDismiss = listener; }
     public void setOnCancelListener(OnCancelListener listener) { onCancel = listener; }
-    public void setOnKeyListener(OnKeyListener listener) { onKey = listener; }
+    public void setOnKeyListener(OnKeyListener listener) {
+        onKey = listener;
+        Ui.changed();
+    }
+
     public final void setOwnerActivity(Activity activity) { ownerActivity = activity; }
     public final Activity getOwnerActivity() { return ownerActivity; }
     public boolean isShowing() { return showing; }

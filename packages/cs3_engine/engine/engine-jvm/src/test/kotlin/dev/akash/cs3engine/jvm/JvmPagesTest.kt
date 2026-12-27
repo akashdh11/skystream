@@ -109,6 +109,7 @@ class JvmPagesTest {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             heard += "request ${request.method} ${request.url} ${request.requestHeaders["Authorization"]} main=${MainThread.isMainThread()}"
+            check(request.url.host != "bad.test") { "no ${request.url}" }
             return null
         }
     }
@@ -205,14 +206,15 @@ class JvmPagesTest {
         waitFor { bridge.opened.isNotEmpty() }
         val rid = 101L
         pages.event(rid, event("""{"type": "started", "url": "https://site.test/login"}"""))
-        pages.event(rid, event("""{"type": "finished", "url": "https://site.test/login", "title": "Sign in", "cookies": [{"name": "session", "value": "ok", "domain": ".site.test"}]}"""))
+        pages.event(rid, event("""{"type": "finished", "url": "https://site.test/login", "title": "Sign in", "cookies": [{"name": "session", "value": "ok", "domain": ".site.test"}, {"name": "token", "value": "t", "domain": ".site.test", "secure": true}]}"""))
         pages.event(rid, event("""{"type": "failed", "url": "https://site.test/img.png", "code": -2, "text": "net::ERR_FAILED", "mainFrame": false}"""))
         waitFor { heard.any { it.startsWith("error") } }
         assertEquals(
             listOf("started https://site.test/login", "progress 10", "progress 100", "finished https://site.test/login main=true", "error -2 net::ERR_FAILED"),
             heard.toList(),
         )
-        assertEquals("session=ok", CookieManager.getInstance().getCookie("https://www.site.test/"))
+        assertEquals("session=ok; token=t", CookieManager.getInstance().getCookie("https://www.site.test/"))
+        assertEquals("session=ok", CookieManager.getInstance().getCookie("http://www.site.test/"))
     }
 
     @Test
@@ -297,6 +299,17 @@ class JvmPagesTest {
     }
 
     @Test
+    fun `a request the extension fails on is logged with its site, not with the address or the error's words`() {
+        screenWith { pageView() }
+        waitFor { bridge.opened.isNotEmpty() }
+        val lines = logged { soFar ->
+            pages.event(101, event("""{"type": "request", "url": "https://bad.test/live.m3u8?token=abc", "method": "GET", "headers": {}}"""))
+            waitFor { soFar.isNotEmpty() }
+        }
+        assertEquals(listOf("shouldInterceptRequest failed for a request to bad.test (IllegalStateException)"), lines)
+    }
+
+    @Test
     fun `evaluateJavascript goes to the page and answers on the main thread`() {
         lateinit var view: WebView
         screenWith { pageView().also { view = it } }
@@ -359,7 +372,7 @@ class JvmPagesTest {
         assertTrue(onMain { host.isFullScreen(view) })
     }
 
-    /** A game's web view, made as Ayu's launchers make theirs: its page in the extension's own files, file access on. */
+    /** A game's web view, made as Aro's launchers make theirs: its page in the extension's own files, file access on. */
     private fun gameView(page: File, allowFiles: Boolean = true): WebView = WebView(Context()).apply {
         settings.javaScriptEnabled = true
         settings.allowFileAccess = allowFiles
@@ -405,7 +418,7 @@ class JvmPagesTest {
 
     @Test
     fun `file addresses are read in Android's forms and the desktops' - a raw space, escapes, localhost, Windows' backslashes`() {
-        // Ayu's launchers write "file://" + the absolute path: on Windows that's file://C:\Users\…, and macOS's data
+        // Aro's launchers write "file://" + the absolute path: on Windows that's file://C:\Users\…, and macOS's data
         // folder has a space in it (Application Support).
         assertEquals(File("/a b/c.html") to "?x=1#y", fileOf("file:///a b/c.html?x=1#y"))
         assertEquals(File("/a b/ü.html") to "", fileOf("file:/a%20b/%C3%BC.html"))
@@ -460,13 +473,13 @@ class JvmPagesTest {
         pages.event(101, mapper.valueToTree(mapOf("type" to "message", "message" to message)))
     }
 
-    /** Collects what the engine logs while [block] runs. */
-    private fun logged(block: () -> Unit): List<String> {
+    /** Collects what the engine logs while [block] runs, which can look at the lines so far. */
+    private fun logged(block: (List<String>) -> Unit): List<String> {
         val logs = CopyOnWriteArrayList<String>()
         val log = HostHooks.log
         HostHooks.log = { logs += it }
         try {
-            block()
+            block(logs)
         } finally {
             HostHooks.log = log
         }
@@ -524,7 +537,7 @@ class JvmPagesTest {
 
     @Test
     fun `a one-way call the page posted just before its window went still reaches the extension - a game's last save`() {
-        // Ayu's games save on their second Back and close 250 ms later. On the JVM a one-way call is posted, and can
+        // Aro's games save on their second Back and close 250 ms later. On the JVM a one-way call is posted, and can
         // reach the engine after the window went: the save must still land.
         val session = gameScreen()
         waitFor { bridge.opened.isNotEmpty() }

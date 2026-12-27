@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" minimumUpdatePeriod="PT4S" minBufferTime="PT2S">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L120.90">
+      <SegmentTemplate timescale="1000" initialization="p0-init.mp4" media="p0-$Time$.m4s">
+        <SegmentTimeline><S t="0" d="4000" r="14"/></SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="v" height="1080" bandwidth="6000000"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="p1" start="PT60S">
+    <AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L120.90">
+      <SegmentTemplate timescale="1000" initialization="p1-init.mp4" media="p1-$Time$.m4s">
+        <SegmentTimeline><S t="0" d="4000" r="14"/></SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="v" height="1080" bandwidth="6000000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>

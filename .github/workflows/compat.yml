@@ -1,0 +1,219 @@
+# The compatibility suite's network run (plan 2K, Ruling 2K-7; spec §11).
+# Both legs fetch the pinned set fresh with tool/compat/fetch.dart, into
+# build/compat, and then:
+#
+#   host     runs the live host tests, tagged compat-live: the live Stremio
+#            add-ons and the pinned Nuvio template, on the real runtimes
+#            (Ruling 2K-8);
+#   desktop  runs the device suite (integration_test/compat/) on Linux under
+#            xvfb, with COMPAT_E2E and the fetched set: CloudStream's fixture
+#            and the pinned plugins on the bundled Java runtime, and the
+#            template's, the Nuvio template's and the Stremio built-ins' rows
+#            over the app's own providers.
+#
+# Each row prints a COMPAT line, so a run's findings are in each job's log.
+# The rows reach other people's hosts and run their code: the workflow never
+# runs on a pull request or a push, only weekly and by hand, and nothing
+# gates on it. Its token reads the repository and nothing more, and no secret
+# reaches it. Nothing fetched is uploaded or cached (the go and the libmpv job
+# upload only TorrServer and libmpv, built from this commit): the set stays in
+# build/compat, which git ignores (Ruling 2K-5).
+
+name: Compat
+
+on:
+  schedule:
+    # 05:00 UTC on Mondays, on the default branch.
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time on a branch. A new run waits for the one in progress
+# rather than cancelling it, so every row of a run reports.
+concurrency: compat-${{ github.ref }}
+
+env:
+  # The version ci.yml pins, which test/platform/compat_workflow_test.dart
+  # holds this file to.
+  FLUTTER_VERSION: 3.50.4
+  # No app for Windows or Linux is built without the libmpv made for it
+  # (packages/sky_player_mpv/cmake/bundled_libmpv.cmake). Nothing else reads it.
+  SKY_PLAYER_MPV_REQUIRE_BUNDLED: '1'
+
+jobs:
+  # TorrServer's artifacts for this commit (go-artifacts.yml), as perf.yml
+  # calls it: they are not committed, and the desktop leg's app is not built
+  # without its TorrServer (plan 2A).
+  go:
+    name: Go
+    uses: ./.github/workflows/go-artifacts.yml
+
+  # libmpv for the desktop leg's app, as ci.yml has it (libmpv.yml).
+  libmpv:
+    name: libmpv
+    uses: ./.github/workflows/libmpv.yml
+
+  host:
+    name: Compat on the Host
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The token stays out of .git/config, where the code the legs run could
+      # read it: no step after the checkout uses git's credentials.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # No cache: this job runs fetched third-party plugins, so it saves no
+      # cache that other workflows restore.
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      # tool/codegen.dart runs gen-l10n, then build_runner for the app and
+      # every workspace member.
+      - name: Install Flutter Dependencies
+        run: |
+          flutter pub get
+          dart run tool/codegen.dart
+
+      # The live Nuvio test runs the template on QuickJS over FFI, and under
+      # FLUTTER_TEST the vendored fork opens the library LIBQUICKJSC_TEST_PATH
+      # names, as in ci.yml's gate.
+      - name: Build QuickJS Test Bridge
+        run: |
+          set -euo pipefail
+          lib="$(tool/quickjs/build_host_lib.sh)"
+          echo "LIBQUICKJSC_TEST_PATH=$lib" >> "$GITHUB_ENV"
+
+      # The set, with fetched.json giving each pin's state. It exits 1 when a
+      # plugin moved on, went missing or failed, and the step after it runs
+      # all the same, so every row reports its own fate (Ruling 2K-30, M5).
+      # After a failed set-up step the fetch is skipped, and so is that step,
+      # so nothing fails a second time (Ruling 2K-45).
+      - name: Fetch the Compatibility Set
+        id: fetch
+        run: dart run tool/compat/fetch.dart fetch
+
+      # --run-skipped compiles and loads every file under test/ before the
+      # tags choose its tests. --exclude-tags manual keeps out a test that is
+      # run by hand, tagged manual on its library, before it loads (Ruling
+      # 2K-36). No line selects the live tag: no test carries it now (Ruling
+      # 2K-8).
+      - name: Run the Live Host Tests
+        if: ${{ !cancelled() && steps.fetch.outcome != 'skipped' }}
+        run: flutter test --run-skipped --tags compat-live --exclude-tags manual
+
+  # On the runner itself, not in ci.yml's Ubuntu 22.04 container: this leg
+  # proves compatibility, not the release's glibc floor (Ruling 2K-7). So its
+  # copy of ci.yml's Linux dependency step runs sudo apt-get, and its Java
+  # step names its architecture, where ci.yml's reads its matrix (Ruling
+  # 2K-30, M5).
+  desktop:
+    name: Compat on Linux
+    needs: [go, libmpv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # As the host leg's: no token in .git/config, and no cache.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      # ci.yml's set for its Linux legs, whose comment says what each is for,
+      # and python3 for the two servers below.
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libasound2-dev libsecret-1-dev \
+            libwebkit2gtk-4.1-dev \
+            xvfb xauth python3
+
+      - name: Enable Desktop Targets
+        run: flutter config --enable-linux-desktop
+
+      - name: Install Flutter Dependencies
+        run: |
+          flutter pub get
+          dart run tool/codegen.dart
+
+      # No QuickJS test bridge: a device run never reads LIBQUICKJSC_TEST_PATH.
+
+      # TorrServer as go-artifacts.yml built it for this commit: the x64 Linux
+      # binary, and no other TorrServer file.
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-linux-amd64
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/TorrServer-linux-amd64
+
+      # The player's libmpv, as libmpv.yml built and checked it for this commit.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: linux
+          arch: x64
+          key: ${{ needs.libmpv.outputs.linux }}
+
+      # CloudStream's plugins run on Java on the desktop, on the trimmed
+      # runtime the app carries, made from this JDK
+      # (packages/cs3_engine/tool/build_runtime.dart), as ci.yml makes it.
+      - name: Set Up Java For CloudStream's Runtime
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: x64
+
+      - name: Bundle CloudStream's Java Runtime
+        run: dart run packages/cs3_engine/tool/build_runtime.dart --java-home "$JAVA_HOME"
+
+      # As the host leg's: the steps after it run whatever it exits, unless it
+      # never ran.
+      - name: Fetch the Compatibility Set
+        id: fetch
+        run: dart run tool/compat/fetch.dart fetch
+
+      # The fixture's folder on 8765 and the fetched set on 8766, each bound
+      # to 127.0.0.1, as the Mac serves them to macOS (Ruling 2K-4; "Running
+      # it" in integration_test/compat/compat_test.dart). They serve until the
+      # job ends. After a fetch that wrote no fetched.json, the set's server
+      # answers 404, and the suite skips the pinned rows "no fetched set".
+      - name: Serve the Fixture and the Set
+        if: ${{ !cancelled() && steps.fetch.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 \
+            --directory packages/cs3_engine/engine/test-fixtures \
+            > "$RUNNER_TEMP/server-8765.log" 2>&1 &
+          nohup python3 -m http.server 8766 --bind 127.0.0.1 \
+            --directory build/compat \
+            > "$RUNNER_TEMP/server-8766.log" 2>&1 &
+          for port in 8765 8766; do
+            tries=0
+            until curl -s -o /dev/null "http://127.0.0.1:$port/"; do
+              tries=$((tries + 1))
+              if [ "$tries" -ge 30 ]; then
+                cat "$RUNNER_TEMP/server-$port.log"
+                echo "::error::nothing answers on 127.0.0.1:$port"
+                exit 1
+              fi
+              sleep 1
+            done
+          done
+
+      # The suite's own COMPAT lines and its summary are the report (Ruling
+      # 2K-4).
+      - name: Run the Device Suite
+        if: ${{ !cancelled() && steps.fetch.outcome != 'skipped' }}
+        run: |
+          xvfb-run -a flutter test --no-pub --dart-define=SKYSTREAM_CHANNEL=preview --dart-define=COMPAT_E2E=true --dart-define=CS3_TEST_EXTENSION=http://127.0.0.1:8765/SkyStreamTest.cs3 --dart-define=COMPAT_SET=http://127.0.0.1:8766 integration_test/compat/compat_test.dart -d linux

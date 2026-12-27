@@ -5,9 +5,43 @@ project(runner LANGUAGES CXX)
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "skystream")
+
+# The channel (overview §3.1), read the way AppChannel.resolve() reads it: --dart-define=SKYSTREAM_CHANNEL
+# decides, and without it --flavor. flutter_tools writes both into flutter/ephemeral/generated_config.cmake:
+# DART_DEFINES, one base64 entry per define (flutter_tools/lib/src/build_info.dart:1140-1156), and
+# set(FLUTTER_APP_FLAVOR "<flavor>" PARENT_SCOPE) (flutter_tools/lib/src/cmake.dart:115-117).
+# base64("SKYSTREAM_CHANNEL=") is the first token below: it is 18 bytes, so every such define with a value
+# starts with it. base64("SKYSTREAM_CHANNEL=preview") is the second.
+# A config that names neither stops the build, so that no build takes production's identity and data unasked:
+# every desktop build names its channel, as Android, iOS and macOS builds name their flavor. With no config yet,
+# as before flutter_tools has written one, the build stays production.
+set(SKYSTREAM_PREVIEW FALSE)
+set(_flutter_config "${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
+if(EXISTS "${_flutter_config}")
+  file(READ "${_flutter_config}" _flutter_config_text)
+  if(_flutter_config_text MATCHES "[=,]U0tZU1RSRUFNX0NIQU5ORUw9[A-Za-z0-9+/]")
+    if(_flutter_config_text MATCHES "[=,]U0tZU1RSRUFNX0NIQU5ORUw9cHJldmlldw==[,\"]")
+      set(SKYSTREAM_PREVIEW TRUE)
+    endif()
+  elseif(_flutter_config_text MATCHES "set\\(FLUTTER_APP_FLAVOR \"preview\"")
+    set(SKYSTREAM_PREVIEW TRUE)
+  elseif(NOT _flutter_config_text MATCHES "set\\(FLUTTER_APP_FLAVOR ")
+    message(FATAL_ERROR "SkyStream desktop builds name their channel: --flavor preview for development, or --dart-define=SKYSTREAM_CHANNEL=production for a release.")
+  endif()
+endif()
+
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
+# It names the app's data and cache folders and its keyring entries, so a
+# preview build has its own and never touches production's. Production's
+# comes first: flutter_tools reads the first set(APPLICATION_ID …) line of this
+# file, and BINARY_NAME above stays one literal line for the same reason.
 set(APPLICATION_ID "dev.akash.skystream")
+set(SKYSTREAM_TITLE "SkyStream")
+if(SKYSTREAM_PREVIEW)
+  set(APPLICATION_ID "dev.akash.skystream.preview")
+  set(SKYSTREAM_TITLE "SkyStream Preview")
+endif()
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -53,6 +87,8 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+# GTK 3 brings it along, to build with and on every computer that runs the app.
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
@@ -99,6 +135,12 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
+
+# The app's pictures for its windows under X11 (runner/my_application.cc).
+foreach(size 32 48 64 128)
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/${size}.png"
+    DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/icons" COMPONENT Runtime)
+endforeach()
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"

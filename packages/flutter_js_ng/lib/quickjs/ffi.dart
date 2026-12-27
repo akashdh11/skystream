@@ -7,7 +7,6 @@
  */
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
@@ -128,7 +127,11 @@ final DynamicLibrary _qjsLib = Platform.environment['FLUTTER_TEST'] == 'true'
     ? (Platform.isWindows
         ? DynamicLibrary.open('quickjs_c_bridge.dll')
         : Platform.isMacOS
-            ? DynamicLibrary.process()
+          ? (Platform.environment['LIBQUICKJSC_TEST_PATH'] != null
+                ? DynamicLibrary.open(
+                    Platform.environment['LIBQUICKJSC_TEST_PATH']!,
+                  )
+                : DynamicLibrary.process())
             : DynamicLibrary.open(
                 Platform.environment['LIBQUICKJSC_TEST_PATH'] ??
                     'libquickjs_c_bridge_plugin.so'))
@@ -184,9 +187,8 @@ final Pointer<JSRuntime> Function(
 class _RuntimeOpaque {
   final _JSChannel _channel;
   final List<JSRef> _ref = [];
-  final ReceivePort _port;
   int? _dartObjectClassId;
-  _RuntimeOpaque(this._channel, this._port);
+  _RuntimeOpaque(this._channel);
 
   int? get dartObjectClassId => _dartObjectClassId;
 
@@ -215,10 +217,9 @@ Pointer<JSValue> channelDispacher(
 Pointer<JSRuntime> jsNewRuntime(
   _JSChannel callback,
   int timeout,
-  ReceivePort port,
 ) {
   final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
-  runtimeOpaques[rt] = _RuntimeOpaque(callback, port);
+  runtimeOpaques[rt] = _RuntimeOpaque(callback);
   return rt;
 }
 
@@ -259,6 +260,38 @@ final void Function(
               Pointer<JSRuntime>,
               Int32,
             )>>('jsSetInterrupted')
+    .asFunction();
+
+/// DLLEXPORT int64_t jsMonotonicNowNs();
+final int Function() jsMonotonicNowNs = _qjsLib
+    .lookup<NativeFunction<Int64 Function()>>('jsMonotonicNowNs')
+    .asFunction();
+
+/// DLLEXPORT void jsSetDeadline(JSRuntime *rt, int64_t deadlineNs);
+/// 0 clears the deadline.
+final void Function(Pointer<JSRuntime>, int) jsSetDeadline = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<JSRuntime>, Int64)>>(
+      'jsSetDeadline',
+    )
+    .asFunction();
+
+/// DLLEXPORT intptr_t jsKillFlagAddress(JSRuntime *rt);
+final int Function(Pointer<JSRuntime>) jsKillFlagAddress = _qjsLib
+    .lookup<NativeFunction<IntPtr Function(Pointer<JSRuntime>)>>(
+      'jsKillFlagAddress',
+    )
+    .asFunction();
+
+/// DLLEXPORT void jsKillAt(intptr_t flagAddress);
+final void Function(int) jsKillAt = _qjsLib
+    .lookup<NativeFunction<Void Function(IntPtr)>>('jsKillAt')
+    .asFunction();
+
+/// DLLEXPORT int64_t jsMemoryUsedBytes(JSRuntime *rt);
+final int Function(Pointer<JSRuntime>) jsMemoryUsedBytes = _qjsLib
+    .lookup<NativeFunction<Int64 Function(Pointer<JSRuntime>)>>(
+      'jsMemoryUsedBytes',
+    )
     .asFunction();
 
 /// DLLEXPORT int32_t jsGetInterrupted(JSRuntime *rt);
@@ -327,7 +360,12 @@ void jsFreeRuntime(
       ref.destroy();
     }
   }
-  _jsFreeRuntime(rt);
+  try {
+    _jsFreeRuntime(rt);
+  } finally {
+    // After the free, which still dispatches FREE_OBJECT through the opaque.
+    runtimeOpaques.remove(rt);
+  }
   if (referenceleak.isNotEmpty) {
     throw ('reference leak:\n    ADDR\tREF\tTYPE\tPROP\n${referenceleak.join('\n')}');
   }
@@ -424,7 +462,6 @@ Pointer<JSValue> jsEval(
   );
   malloc.free(utf8input);
   malloc.free(utf8filename);
-  runtimeOpaques[jsGetRuntime(ctx)]?._port.sendPort.send(#eval);
   return val;
 }
 
@@ -1008,7 +1045,6 @@ Pointer<JSValue> jsCall(
   final jsRet = _jsCall(ctx, funcObj, thisObj0, argv.length, jsArgs);
   jsFreeValue(ctx, func1);
   malloc.free(jsArgs);
-  runtimeOpaques[jsGetRuntime(ctx)]?._port.sendPort.send(#call);
   return jsRet;
 }
 
@@ -1119,6 +1155,15 @@ Uint8List? jsCompileToBytes(
   }
 }
 
+/// DLLEXPORT const char *jsEngineVersion();
+/// QuickJS-ng's own version string, static: it is never freed.
+final Pointer<Utf8> Function() _jsEngineVersion = _qjsLib
+    .lookup<NativeFunction<Pointer<Utf8> Function()>>('jsEngineVersion')
+    .asFunction();
+
+/// QuickJS-ng's own version string, such as `0.17.0`.
+String jsEngineVersion() => _jsEngineVersion().toDartString();
+
 /// void jsFreeBytecode(JSContext *ctx, uint8_t *buf)
 final void Function(
   Pointer<JSContext> ctx,
@@ -1156,7 +1201,6 @@ Pointer<JSValue> jsEvalBytes(
   try {
     buf.asTypedList(bytecode.length).setAll(0, bytecode);
     final result = _jsEvalBytes(ctx, buf, bytecode.length);
-    runtimeOpaques[jsGetRuntime(ctx)]?._port.sendPort.send(#eval);
     return result;
   } finally {
     calloc.free(buf);

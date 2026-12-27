@@ -10,16 +10,31 @@ section: utils
 dependencies:
   - libgtk-3-0
   - liblzma5
-  - libvlc5
-  - vlc-plugin-base
-  - libasound2
+  # From Ubuntu 24.04 and Debian 13 on ALSA's library has the first name. There
+  # the old one is also what a stand-in for another sound system goes by.
+  - libasound2t64 | libasound2
   - libwebkit2gtk-4.1-0
   - libsecret-1-0
+  # What the player's own libmpv takes from the system beyond what GTK 3 brings
+  # (packages/sky_player_mpv/tool/check_libmpv_linux.sh).
+  - libegl1
+  - libpulse0
+  - libva2
+  - libva-drm2
+  - libva-wayland2
+  - libva-x11-2
+  - libxpresent1
+  - libxss1
 installed_size: 0
-icon: ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon~ios-marketing.png
+# fastforge puts this one file, as it is, into the folders for icons of 128 and
+# of 256 pixels. Made by tool/app_icons.swift.
+icon: linux/packaging/icons/256.png
 # The window's app ID (APPLICATION_ID in linux/CMakeLists.txt), so the desktop
 # shows a running SkyStream with this entry's name and icon.
 startup_wm_class: dev.akash.skystream
+# Without it a second start gets no token from the desktop, and the running app
+# can't come to the front (lib/app/desktop/single_instance.dart).
+startup_notify: true
 categories:
   - Video
   - AudioVideo

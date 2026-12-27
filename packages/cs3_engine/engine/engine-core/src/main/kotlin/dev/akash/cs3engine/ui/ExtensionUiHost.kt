@@ -25,8 +25,10 @@ interface ExtensionUiHost {
 
     /**
      * Closes [session]'s windows, top first: as Back, then dismissed if one stays. [force] dismisses at once. A
-     * screen Support opened ([openKept]) puts the windows it took back behind Support instead, the extension never
-     * told (the spec's §7); a window that joined it meanwhile closes as above.
+     * window that the extension shows meanwhile is its question ("Save first?"): then all that is left stays, until
+     * the person has answered in there, or this is asked once more before that, which ends all of it: an extension
+     * never keeps a person in. A screen Support opened ([openKept]) puts the windows it took back behind Support
+     * instead, the extension never told (the spec's §7); a window that joined it meanwhile closes as above.
      */
     suspend fun close(session: UiSession, force: Boolean)
 

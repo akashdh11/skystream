@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/http: keep Authorization from other servers
+
+Written for SkyStream, 2026-12-22 and 23, and under the LGPL, version 2.1 or later,
+like the files it changes.
+
+The headers a caller gives went to every server a redirect leads to. An
+Authorization header is for the server first asked, so it stays behind once
+the scheme, the host or the port is another one, as in curl and in browsers.
+All other headers go along, Cookie too: a film's address often redirects to
+another host, and that host wants them.
+
+Once it has stayed behind, `secret_home` names the server it is for. HLS and
+DASH hand that on with the headers, so what a redirected playlist names gets
+it on that server alone: a live manifest is asked for there again. A playlist
+that wasn't redirected may name other servers, and those do get it.
+---
+ libavformat/avio_internal.h |  6 ++++
+ libavformat/aviobuf.c       | 12 +++++++-
+ libavformat/dashdec.c       |  5 ++++
+ libavformat/hls.c           |  2 ++
+ libavformat/http.c          | 53 ++++++++++++++++++++++++++++++++++--
+ 5 files changed, 75 insertions(+), 3 deletions(-)
+
+diff --git a/libavformat/aviobuf.c b/libavformat/aviobuf.c
+index 9fbaa6f..b548b3f 100644
+--- a/libavformat/aviobuf.c
++++ b/libavformat/aviobuf.c
+@@ -1003,7 +1003,7 @@ void ffio_write_lines(AVIOContext *s, const unsigned char *buf, int size,
+ int ffio_copy_url_options(AVIOContext* pb, AVDictionary** avio_opts)
+ {
+     const char *opts[] = {
+-        "headers", "user_agent", "cookies", "http_proxy", "referer", "rw_timeout", "icy", NULL };
++        "headers", "secret_home", "user_agent", "cookies", "http_proxy", "referer", "rw_timeout", "icy", NULL };
+     const char **opt = opts;
+     uint8_t *buf = NULL;
+     int ret = 0;
+@@ -1024,6 +1024,16 @@ int ffio_copy_url_options(AVIOContext* pb, AVDictionary** avio_opts)
+     return ret;
+ }
+ 
++int ffio_copy_secret_home(AVIOContext *pb, AVDictionary **avio_opts)
++{
++    uint8_t *home = NULL;
++
++    if (av_opt_get(pb, "secret_home", AV_OPT_SEARCH_CHILDREN, &home) >= 0 && home[0])
++        return av_dict_set(avio_opts, "secret_home", home, AV_DICT_DONT_STRDUP_VAL);
++    av_free(home);
++    return 0;
++}
++
+ static void update_checksum(AVIOContext *s)
+ {
+     if (s->update_checksum && s->buf_ptr > s->checksum_ptr) {
+diff --git a/libavformat/avio_internal.h b/libavformat/avio_internal.h
+index fadf19d..256e30f 100644
+--- a/libavformat/avio_internal.h
++++ b/libavformat/avio_internal.h
+@@ -241,6 +241,12 @@ int ffio_fdopen(AVIOContext **s, struct URLContext *h);
+  */
+ int ffio_copy_url_options(AVIOContext* pb, AVDictionary** avio_opts);
+ 
++/**
++ * Notes in avio_opts which server alone gets an Authorization header, once a
++ * redirect of pb has led away from it: secret_home in http.c.
++ */
++int ffio_copy_secret_home(AVIOContext *pb, AVDictionary **avio_opts);
++
+ /**
+  * Open a write-only fake memory stream. The written data is not stored
+  * anywhere - this is only used for measuring the amount of data
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 1b9f145..f3d7d32 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -1340,6 +1340,11 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+         return AVERROR(ENOMEM);
+     }
+     url = c->base_url;
++    if ((ret = ffio_copy_secret_home(in, &c->avio_opts)) < 0) {
++        if (close_in)
++            ff_format_io_close(s, &in);
++        return ret;
++    }
+ 
+     av_bprint_init(&buf, 0, INT_MAX); // xmlReadMemory uses integer bufsize
+ 
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 96c9ef3..34160e9 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1022,6 +1022,8 @@ static int parse_playlist(HLSContext *c, const char *url,
+ 
+     if (av_opt_get(in, "location", AV_OPT_SEARCH_CHILDREN, &new_url) >= 0)
+         url = new_url;
++    if ((ret = ffio_copy_secret_home(in, &c->avio_opts)) < 0)
++        goto fail;
+ 
+     ff_get_chomp_line(in, line, sizeof(line));
+     if (strcmp(line, "#EXTM3U")) {
+diff --git a/libavformat/http.c b/libavformat/http.c
+index dc90291..635a1f8 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -85,6 +85,7 @@ typedef struct HTTPContext {
+     HTTPAuthState proxy_auth_state;
+     char *http_proxy;
+     char *headers;
++    char *secret_home;
+     char *mime_type;
+     char *http_version;
+     char *user_agent;
+@@ -171,6 +172,7 @@ static const AVOption options[] = {
+     { "chunked_post", "use chunked transfer-encoding for posts", OFFSET(chunked_post), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, E },
+     { "http_proxy", "set HTTP proxy to tunnel through", OFFSET(http_proxy), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
+     { "headers", "set custom HTTP headers, can override built in default headers", OFFSET(headers), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
++    { "secret_home", "the only server that gets an Authorization header out of 'headers', by an address of it", OFFSET(secret_home), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+     { "content_type", "set a specific content type for the POST messages", OFFSET(content_type), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
+     { "user_agent", "override User-Agent header", OFFSET(user_agent), AV_OPT_TYPE_STRING, { .str = DEFAULT_USER_AGENT }, 0, 0, D },
+     { "referer", "override referer header", OFFSET(referer), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+@@ -1642,6 +1644,53 @@ static void bprint_escaped_path(AVBPrint *bp, const char *path)
+     }
+ }
+ 
++/* Whether two addresses lead to the same server: scheme, host and port. */
++static int same_server(const char *a, const char *b)
++{
++    char proto[2][10], host[2][1024];
++    int port[2];
++
++    for (int i = 0; i < 2; i++) {
++        av_url_split(proto[i], sizeof(proto[i]), NULL, 0, host[i], sizeof(host[i]),
++                     &port[i], NULL, 0, i ? b : a);
++        if (port[i] < 0)
++            port[i] = strcmp(proto[i], "https") ? 80 : 443;
++    }
++    return !strcmp(proto[0], proto[1]) && !av_strcasecmp(host[0], host[1]) &&
++           port[0] == port[1];
++}
++
++/* Adds the caller's headers to a request. An Authorization header is for the
++ * server first asked: it stays behind once a redirect has led to another one.
++ * From then on secret_home says which server that was. Whoever asks for what a
++ * playlist names hands it on with the headers, so that they stay behind too.
++ * (Changed for SkyStream, 2026-12-22 and 23.) */
++static int add_custom_headers(HTTPContext *s, AVBPrint *request)
++{
++    int elsewhere = !same_server(s->uri, s->location) ||
++                    (s->secret_home && !same_server(s->secret_home, s->location));
++    int secret = 0, has_secret = 0;
++
++    for (const char *line = s->headers, *end; *line; line = end) {
++        const char *rest, *name = line + strspn(line, " \t");
++        end  = name + strcspn(name, "\r\n");
++        end += strspn(end, "\r\n");
++        /* a line that begins with a space goes on with the header before it */
++        secret = (secret && name > line) ||
++                 (av_stristart(name, "Authorization", &rest) &&
++                  rest[strspn(rest, " \t")] == ':');
++        has_secret |= secret;
++        if (!secret || !elsewhere)
++            av_bprint_append_data(request, line, end - line);
++    }
++    if (has_secret && elsewhere && !s->secret_home) {
++        s->secret_home = av_strdup(s->uri);
++        if (!s->secret_home)
++            return AVERROR(ENOMEM);
++    }
++    return 0;
++}
++
+ static int http_connect(URLContext *h, const char *path, const char *local_path,
+                         const char *hoststr, const char *auth,
+                         const char *proxyauth)
+@@ -1750,8 +1799,8 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+         av_bprintf(&request, "Icy-MetaData: 1\r\n");
+ 
+     /* now add in custom headers */
+-    if (s->headers)
+-        av_bprintf(&request, "%s", s->headers);
++    if (s->headers && (err = add_custom_headers(s, &request)) < 0)
++        goto done;
+ 
+     if (authstr)
+         av_bprintf(&request, "%s", authstr);

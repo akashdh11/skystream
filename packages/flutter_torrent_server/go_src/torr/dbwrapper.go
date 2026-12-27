@@ -19,23 +19,24 @@ type tsFiles struct {
 }
 
 func AddTorrentDB(torr *Torrent) {
+	meta := torr.Meta()
 	t := new(settings.TorrentDB)
 	t.TorrentSpec = torr.TorrentSpec
-	t.Title = torr.Title
-	if torr.Data == "" {
+	t.Title = meta.Title
+	if meta.Data == "" {
 		files := new(tsFiles)
 		files.TorrServer.Files = torr.Status().FileStats
 		buf, _ := json.Marshal(files)
 		t.Data = string(buf)
-		torr.Data = t.Data
+		torr.Update(func(torr *Torrent) { torr.Data = t.Data })
 	} else {
-		t.Data = torr.Data
+		t.Data = meta.Data
 	}
-	if utils.CheckImgUrl(torr.Poster) {
-		t.Poster = torr.Poster
+	if utils.CheckImgUrl(meta.Poster) {
+		t.Poster = meta.Poster
 	}
-	t.Size = torr.Size
-	if t.Size == 0 && torr.Torrent != nil {
+	t.Size = meta.Size
+	if t.Size == 0 && torr.live() {
 		t.Size = torr.Torrent.Length()
 	}
 	t.Timestamp = time.Now().Unix()
@@ -53,7 +54,7 @@ func GetTorrentDB(hash metainfo.Hash) *Torrent {
 			torr.Timestamp = db.Timestamp
 			torr.Size = db.Size
 			torr.Data = db.Data
-			torr.Stat = state.TorrentInDB
+			torr.SetState(state.TorrentInDB)
 			return torr
 		}
 	}
@@ -75,7 +76,7 @@ func ListTorrentsDB() map[metainfo.Hash]*Torrent {
 		torr.Timestamp = db.Timestamp
 		torr.Size = db.Size
 		torr.Data = db.Data
-		torr.Stat = state.TorrentInDB
+		torr.SetState(state.TorrentInDB)
 		ret[torr.TorrentSpec.InfoHash] = torr
 	}
 	return ret

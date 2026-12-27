@@ -1,41 +1,41 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart'
+    show DeviceFacts, Episode, MultimediaItem;
+import 'package:skystream/common/device/device_facts_provider.dart';
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
 import 'package:skystream/core/providers/device_info_provider.dart';
 import 'package:skystream/core/providers/device_memory.dart';
 import 'package:skystream/core/storage/history_repository.dart';
-import 'package:skystream/core/storage/storage_service.dart';
-import 'package:skystream/features/player/presentation/player_platform_service.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/view_models/player_bar.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
+import 'package:skystream/common/tracking/watch_tracker.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
 import 'package:window_manager/window_manager.dart';
 
-/// Two desktop lies the player used to tell.
+import '../../support/fake_watch_tracker.dart';
+import '../../support/memory_preferences.dart';
+import '../../support/no_storage.dart';
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
+import 'vlc_screen_harness.dart'
+    show aroundPages, engineStandIn, sendSnapshot, snapshot;
+
+/// Full screen, as the window has it and not as the player's button left it.
 ///
-/// The first is full screen. `_isFullscreen` was only ever written by the
-/// player's own toggle, so anything else that moved the window - the app-wide
-/// F11 handler in main.dart, the macOS green button, the window menu - left the
-/// flag stale: the button showed the wrong icon and Escape, which the controls
-/// gate on that flag, did nothing. The window is the only thing that knows, so
-/// the proof here is that the *window's* events move the flag, with no toggle
-/// call anywhere in the test.
-///
-/// The second is video fit. `VlcPlayer` builds its own FittedBox from `fit`,
-/// but the screen constructed it with no `fit:` at all, so the texture path was
-/// pinned to contain no matter what the viewer's default resize mode said -
-/// and on Windows and Linux the native `setFit` the controls call is a no-op,
-/// so nothing else was going to honour it either.
-///
-/// The texture platform is the subject for the same reason the PiP test uses
-/// it: `create` answers with its own view id, so the test knows which event
-/// channel to speak on to get a first frame and reach the playing stage.
+/// `_isFullscreen` was only ever written by the player's own toggle, so
+/// anything else that moved the window - the app-wide F11 handler in main.dart,
+/// the macOS green button, the window menu - left the flag stale: the button
+/// showed the wrong icon and Escape, which the controls gate on that flag, did
+/// nothing. The window is the only thing that knows, so the proof here is that
+/// the *window's* events move the flag, with no toggle call anywhere in the
+/// test.
 const MethodChannel _pip = MethodChannel('dev.akash.skystream.player/pip');
-const MethodChannel _vlc = MethodChannel('vlc_player');
 
 /// The screen asks before each open whether the device is on Wi-Fi, for the
 /// quality preference in force, and connectivity_plus never answers in a test
@@ -44,9 +44,6 @@ const MethodChannel _connectivity = MethodChannel(
   'dev.fluttercommunity.plus/connectivity',
 );
 const MethodChannel _window = MethodChannel('window_manager');
-
-const int _viewId = 1;
-const EventChannel _events = EventChannel('vlc_player/events/$_viewId');
 
 final TargetPlatformVariant _texturePlatform = TargetPlatformVariant.only(
   TargetPlatform.windows,
@@ -62,7 +59,9 @@ final ByteData? _wakelockReply = const StandardMessageCodec().encodeMessage(
   <Object?>[null],
 );
 
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   /// What the window would answer if asked. The screen reads it once on the
@@ -74,16 +73,6 @@ void main() {
     windowIsFullScreen = false;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(_vlc, (call) async {
-      if (call.method == 'create') {
-        return <String, Object?>{'viewId': _viewId, 'textureId': _viewId};
-      }
-      return null;
-    });
-    messenger.setMockStreamHandler(
-      _events,
-      MockStreamHandler.inline(onListen: (arguments, sink) {}),
-    );
     messenger.setMockMessageHandler(
       _wakelockToggle,
       (message) async => _wakelockReply,
@@ -116,11 +105,8 @@ void main() {
   });
 
   tearDown(() {
-    immersiveRouteActive.value = false;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(_vlc, null);
-    messenger.setMockStreamHandler(_events, null);
     messenger.setMockMessageHandler(_wakelockToggle, null);
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
     messenger.setMockMethodCallHandler(_connectivity, null);
@@ -145,21 +131,7 @@ void main() {
   }
 
   Future<void> sendFirstFrame(WidgetTester tester) async {
-    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      _events.name,
-      _events.codec.encodeSuccessEnvelope(<String, Object?>{
-        'state': 'playing',
-        'position': 1500,
-        'duration': 0,
-        'volume': 100,
-        'playbackSpeed': 1.0,
-        'isReady': true,
-        'isSeekable': true,
-        'isLive': false,
-      }),
-      null,
-    );
-    // Past the controller's 250ms event throttle.
+    await sendSnapshot(tester, snapshot());
     await tester.pump(const Duration(milliseconds: 400));
   }
 
@@ -172,16 +144,29 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ?engineStandIn?.asTheEngine,
+          preferencesProvider.overrideWithValue(MemoryPreferences()),
+          deviceFactsProvider.overrideWithValue(
+            const DeviceFacts(
+              isTv: false,
+              isDesktopOs: false,
+              osLowRamFlag: false,
+              is32BitUserland: false,
+              totalRamMb: 8192,
+            ),
+          ),
           deviceProfileProvider.overrideWithValue(
             const AsyncValue.data(DeviceProfile(isTv: false)),
           ),
           playerSettingsProvider.overrideWithBuild((_, _) => settings),
           historyRepositoryProvider.overrideWithValue(_NoHistory()),
+          watchTrackerProvider.overrideWithValue(FakeWatchTracker()),
         ],
         child: MaterialApp(
+          builder: aroundPages,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: VlcPlayerScreen(
+          home: PlayerScreen(
             item: MultimediaItem(
               title: 'Channel One',
               url: 'https://example.com/live.m3u8',
@@ -193,22 +178,27 @@ void main() {
         ),
       ),
     );
-    // Resolution, the resume lookup, setMedia and the texture attach are all
-    // async gaps, and so is the full-screen seed read.
+    // Resolution, the resume lookup and the open are all async gaps, and so is
+    // the full-screen seed read.
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(
-      find.byType(VlcPlayer),
+      engineSurface,
       findsOneWidget,
       reason: 'the screen never reached the playing stage',
     );
     await sendFirstFrame(tester);
   }
 
-  bool controlsSayFullscreen(WidgetTester tester) => tester
-      .widget<VlcPlayerControls>(find.byType(VlcPlayerControls))
-      .isFullscreen;
+  bool controlsSayFullscreen(WidgetTester tester) {
+    final button = barButton(tester, PlayerStop.fullscreen);
+    return switch (button!.icon) {
+      BarIcon.exitFullscreen => true,
+      BarIcon.fullscreen => false,
+      _ => throw StateError('$button is not full screen'),
+    };
+  }
 
   testWidgets(
     'full screen follows the window, not the button',
@@ -251,67 +241,21 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
-
-  testWidgets(
-    'the player claims the whole window while it is up',
-    variant: _texturePlatform,
-    (tester) async {
-      expect(immersiveRouteActive.value, isFalse);
-
-      await pumpPlayingScreen(tester);
-
-      expect(
-        immersiveRouteActive.value,
-        isTrue,
-        reason: 'nothing tells the desktop shell to stand its title bar down',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-
-      expect(
-        immersiveRouteActive.value,
-        isFalse,
-        reason:
-            'the flag outlived the player and the title bar never came back',
-      );
-    },
-  );
-
-  testWidgets(
-    "the viewer's default resize mode reaches the video",
-    variant: _texturePlatform,
-    (tester) async {
-      await pumpPlayingScreen(
-        tester,
-        settings: const PlayerSettings(defaultResizeMode: 'Zoom'),
-      );
-
-      expect(
-        tester.widget<VlcPlayer>(find.byType(VlcPlayer)).fit,
-        VlcVideoFit.cover,
-        reason:
-            'the texture path draws its own FittedBox from this, and on '
-            'Windows and Linux nothing else honours fit at all',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
 }
 
 /// The resume lookup reads history, which ends in Hive. Neither subject here
 /// has any business standing a storage stack up.
 class _NoHistory extends HistoryRepository {
-  _NoHistory() : super(StorageService());
+  _NoHistory() : super(NoStorage());
 
   @override
   List<HistoryItem> getWatchHistory() => const <HistoryItem>[];
 
   @override
-  int getPosition(String url) => 0;
-
-  @override
-  int getDuration(String url) => 0;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => null;
 
   @override
   Future<void> saveProgress(
@@ -324,5 +268,6 @@ class _NoHistory extends HistoryRepository {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {}
 }

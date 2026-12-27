@@ -1,5 +1,6 @@
 /// What the CloudStream integration tests share: starting the app, waiting on the screen,
-/// moving between screens, screenshots, and setting CloudStream up.
+/// moving between screens, screenshots, and setting CloudStream up. The player's device suites share its waits on
+/// the extension runtime and its CloudStream lookups too (plan 2I, Ruling 2I-35).
 library;
 
 import 'dart:async';
@@ -8,17 +9,32 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:skystream/core/cloudstream/cloudstream_models.dart';
-import 'package:skystream/core/cloudstream/cloudstream_repository.dart';
+import 'package:sky_core/sky_core.dart' show ExtensionId, ExtensionSystem;
+import 'package:sky_data/sky_data.dart' show ExtensionIds, PrefKeys;
+import 'package:sky_extensions/sky_extensions.dart'
+    show CallPriority, CallScope, CloudStreamProvider, RegistryChanges, cloudStreamRepositoryAddress;
+import 'package:sky_net/sky_net.dart' show DohProvider, DohSettings;
+import 'package:skystream/app/bootstrap/bootstrap.dart' show BootstrapDeps, bootstrap;
+import 'package:skystream/app/diagnostics/diagnostics_directory.dart' show diagnosticsDirectory;
+import 'package:skystream/app/diagnostics/safe_start.dart' show SafeStart;
+import 'package:skystream/common/data/data_providers.dart'
+    show dataReadyProvider, extensionPluginStoreProvider, preferencesProvider;
+import 'package:skystream/common/extensions/catalog_providers.dart'
+    show catalogShortcodesProvider, cloudStreamCatalogProvider;
+import 'package:skystream/common/extensions/cloudstream_providers.dart' show cloudStreamRuntimeProvider;
+import 'package:skystream/common/net/net_providers.dart' show dohResolverProvider;
+import 'package:skystream/features/player/data/registry/base_provider.dart' show SkyStreamProvider;
+import 'package:skystream/features/player/data/registry/extension_manager.dart' show extensionManagerProvider;
 import 'package:skystream/main.dart' as app;
 
+import '../support/plain_app.dart' show withPlainOrigins;
+import '../support/test_undo.dart';
 import 'frame_watch.dart';
 
 /// These tests reach real repositories and sites, and install extensions, so they only run when
@@ -33,11 +49,34 @@ const englishRepository = 'https://raw.githubusercontent.com/recloudstream/exten
 
 /// Starts the app, runs [body] with its provider container, and puts back the error widget
 /// SkyStream's main() installs: the test framework checks it was, failure or not.
-Future<void> withApp(WidgetTester tester, Future<void> Function(ProviderContainer container) body) async {
+///
+/// Each start begins at a safe-start count of 0, as after a launch that finished starting: the app's own counter on
+/// the folder bootstrap counts in writes it (`SafeStart.markStartupComplete` on `diagnosticsDirectory()`, whose
+/// support folder is bootstrap's, `getApplicationSupportDirectory`), before this start's own counter exists. Every
+/// start here is the harness's, in one process, and none of them crashed, so a row's start must not count against the
+/// next (plan 2I, Ruling 2I-50). Without it a row that ends before its app's first idle, as a quick row ends before
+/// the 20 s cap, counts as a failed start, and the start after two of them leaves extensions out: the exit's iOS QoE
+/// found nothing registered for the smoke's local sources after the warm-up and start-hls-8M. A real crash loop still
+/// shows in the app's own log.
+///
+/// CloudStream's catalog fetches over https alone. The origins (`host:port`) in [plain] it reaches over http
+/// ([withPlainOrigins]); the set is read at each request, so [body] may add a server's once it is up.
+Future<void> withApp(
+  WidgetTester tester,
+  Future<void> Function(ProviderContainer container) body, {
+  Set<String>? plain,
+}) async {
   final errorWidgetBuilder = ErrorWidget.builder;
   keepFramesComing();
+  await runAsyncOrThrow(tester, () async => SafeStart(await diagnosticsDirectory()).markStartupComplete());
   try {
-    app.main();
+    if (plain == null) {
+      app.main();
+    } else {
+      // The root is bootstrap()'s ProviderScope with one more override.
+      // ignore: riverpod_lint/missing_provider_scope
+      unawaited(bootstrap(BootstrapDeps(run: (root) => runApp(withPlainOrigins(root, plain)))));
+    }
     await waitFor(tester, find.byType(Scaffold), timeout: const Duration(minutes: 3));
     await body(ProviderScope.containerOf(tester.element(find.byType(Scaffold).first)));
   } finally {
@@ -87,11 +126,16 @@ void _say(String? line) {
   if (line != null) print(line);
 }
 
-/// Pumps frames for [duration] of real time: the app does real network and engine work.
-Future<void> pumpFor(WidgetTester tester, Duration duration) async {
+/// Pumps frames for [duration] of real time: the app does real network and engine work. Each pump
+/// waits [step] for its frame: shorter, to see a change sooner.
+Future<void> pumpFor(
+  WidgetTester tester,
+  Duration duration, {
+  Duration step = const Duration(milliseconds: 200),
+}) async {
   final end = DateTime.now().add(duration);
   while (DateTime.now().isBefore(end)) {
-    await _pump(tester, const Duration(milliseconds: 200));
+    await _pump(tester, step);
   }
 }
 
@@ -104,6 +148,30 @@ Future<T> whilePumping<T>(WidgetTester tester, Future<T> future) async {
     await _pump(tester, const Duration(milliseconds: 100));
   }
   return future;
+}
+
+/// [body], while the app asks the DNS over HTTPS service at [address] for names; [body] can turn that off and on
+/// again. Afterwards the app is set as it was.
+Future<T> withDnsService<T>(
+  WidgetTester tester,
+  ProviderContainer container,
+  String address,
+  Future<T> Function(void Function({required bool on}) use) body,
+) async {
+  final resolver = container.read(dohResolverProvider);
+  await whilePumping(tester, resolver.ready);
+  final before = resolver.settings;
+  void use({required bool on}) => resolver.apply(
+    on
+        ? DohSettings(enabled: true, provider: DohProvider.custom, customUrl: address)
+        : const DohSettings(),
+  );
+  use(on: true);
+  try {
+    return await body(use);
+  } finally {
+    resolver.apply(before);
+  }
 }
 
 /// Pumps until [done], or fails with what was on screen instead.
@@ -120,6 +188,16 @@ Future<void> pumpUntil(
   }
   final texts = find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().take(60).join(' | ');
   throw TestFailure('Timed out waiting for $what. On screen: $texts');
+}
+
+/// Whether a Back would still reach the page that [finder]'s first widget is on, or a panel or dialog over it:
+/// that page's route is still on its navigator, not popped (`Route.isActive`). A page whose route has popped stays
+/// in the tree while it animates out, and a Back sent then reaches the page under it; at the shell's root, that Back
+/// leaves the app (plan 2A). False when nothing is found; true for a widget that is on no route.
+bool routeTakesBack(Finder finder) {
+  final found = finder.evaluate();
+  if (found.isEmpty) return false;
+  return ModalRoute.of(found.first)?.isActive ?? true;
 }
 
 /// [finder] is described, not printed: printing a finder lists its last results, and for one kept across tests
@@ -196,63 +274,218 @@ Future<String> screenshot(WidgetTester tester, String name, {Finder? of}) async 
   return file.path;
 }
 
-/// Makes sure [internalName] from [repository] is installed, through CloudStream's API rather
-/// than its screen. Returns what this added, for [undo].
+/// Makes sure [internalName] from [repository] is installed, through CloudStream's catalog rather than its screen,
+/// and served: it waits ([untilServed]) up to 2 minutes for the runtime to list the plugin's providers, which a fresh
+/// install's first load learns. It fails at once, naming the switch, while CloudStream is switched off, or the plugin
+/// is, installed or not (an uninstall keeps its switch): the runtime never serves it then. Returns what this added, for
+/// [CloudStreamChanges.undo]. A failure takes back what was added before it, then throws.
 Future<CloudStreamChanges> ensureInstalled(
   WidgetTester tester,
   ProviderContainer container, {
   String repository = englishRepository,
   required String internalName,
 }) async {
-  final notifier = container.read(cloudStreamRepositoryProvider.notifier);
+  _expectCloudStreamOn(container);
   final changes = await CloudStreamChanges.note(tester, container);
-  await tester.runAsync(() async {
-    final repo = await notifier.addRepository(repository);
-    final plugin = repo.plugins.firstWhere((p) => p.internalName == internalName);
-    if (container.read(cloudStreamRepositoryProvider).installedFor(plugin) == null) await notifier.install(plugin);
-  });
+  try {
+    await runAsyncOrThrow(tester, () async {
+      final catalog = container.read(cloudStreamCatalogProvider);
+      final (:address, :plugin) = await _cloudStreamPluginOf(container, repository, internalName);
+      final view =
+          (await catalog.repositories()).where((r) => r.url == address).firstOrNull ??
+          await catalog.addRepository(repository, scope: CallScope());
+      final package = view.packages.where((p) => p.id == plugin).firstOrNull;
+      if (package == null) throw StateError('$internalName is not in ${view.name ?? 'the repository'}');
+      // CloudStream's join registers the plugins switched on alone. The switch is the plugin row's, installed or not:
+      // an uninstall keeps it, so a plugin the device uninstalled while it was off would come back off (Ruling 2I-37).
+      if (!package.enabled) throw StateError('$internalName is switched off, so CloudStream never serves it');
+      if (package.installedVersion == null) await catalog.install(plugin, repositoryUrl: view.url, scope: CallScope());
+      final runtime = container.read(cloudStreamRuntimeProvider);
+      await untilServed(
+        runtime,
+        () => runtime.providers().where((p) => p.plugin == plugin).firstOrNull,
+        what: '$internalName to be served',
+        within: const Duration(minutes: 2),
+      );
+    });
+  } on Object {
+    await changes.undo(tester, container);
+    rethrow;
+  }
   return changes;
 }
 
-/// CloudStream's repositories, installed plugins and removed repositories at one moment, to put
-/// a device's own setup back after a test changed it.
-class CloudStreamChanges {
-  CloudStreamChanges._(this._repositories, this._installed, this._removed);
+/// CloudStream's plugin [internalName] from [repository], once served ([ensureInstalled]), as the device suites ask
+/// it: the runtime's first provider of it, which searches and loads, and the registry's entry under that provider's
+/// id, which gives the links as the player asks for them ([registryEntryOf]). It fails at once, naming the switch,
+/// while CloudStream is switched off: the registry lists none of its providers then.
+Future<({CloudStreamProvider provider, SkyStreamProvider entry})> servedCloudStream(
+  ProviderContainer container, {
+  String repository = englishRepository,
+  required String internalName,
+}) async {
+  _expectCloudStreamOn(container);
+  final (address: _, :plugin) = await _cloudStreamPluginOf(container, repository, internalName);
+  final provider = container.read(cloudStreamRuntimeProvider).providers().where((p) => p.plugin == plugin).firstOrNull;
+  if (provider == null) throw StateError('$internalName serves no provider');
+  return (provider: provider, entry: registryEntryOf(container, provider.id));
+}
 
-  /// The device's setup, once CloudStream has read it: noted while it is still loading, the setup
-  /// looks empty, and [undo] would remove what the device had.
-  static Future<CloudStreamChanges> note(WidgetTester tester, ProviderContainer container) async {
-    while (container.read(cloudStreamRepositoryProvider).isLoading) {
-      await tester.pump(const Duration(milliseconds: 100));
+/// The provider the player's registry lists under [stamp]: the one the player asks for the links of a title that
+/// carries it, a SkyStream plugin's package or `<package>::<sub-provider id>`, or a CloudStream provider's id.
+SkyStreamProvider registryEntryOf(ProviderContainer container, String stamp) {
+  final entry = container
+      .read(extensionManagerProvider.notifier)
+      .getAllProviders()
+      .where((p) => p.packageName == stamp)
+      .firstOrNull;
+  if (entry == null) throw StateError('the registry lists no $stamp');
+  return entry;
+}
+
+/// What [served] finds once [runtime] serves it: asked as soon as the wait listens, then at each change of the
+/// runtime's registry, for up to [within].
+///
+/// It subscribes to the runtime's `registryChanged` itself, as `RegistryChanges` asks of a reader (Ruling 2J-23, B2):
+/// every event is the same, so a provider of it would tell once, and Riverpod 3 pauses a stream provider that nothing
+/// listens to, so a wait that polled one with a read would never move. A [served] that throws, or a runtime that
+/// closes meanwhile, as one built again does, ends the wait with that failure, as its bound ends it with one that
+/// names [what] it waited for.
+Future<T> untilServed<T extends Object>(
+  RegistryChanges runtime,
+  T? Function() served, {
+  required String what,
+  Duration within = const Duration(seconds: 30),
+}) async {
+  final found = Completer<T>();
+  void look() {
+    if (found.isCompleted) return;
+    try {
+      if (served() case final T value) found.complete(value);
+    } on Object catch (error, stack) {
+      found.completeError(error, stack);
     }
-    final state = container.read(cloudStreamRepositoryProvider);
-    final prefs = await SharedPreferences.getInstance();
-    return CloudStreamChanges._(
-      {for (final r in state.repositories) r.url},
-      {for (final p in state.installed) CloudStreamRepository.keyOf(p.info)},
-      // None counts too: removing a repository marks it as removed by the user, and undo removes.
-      prefs.getStringList(CloudStreamRepository.removedReposKey) ?? const [],
-    );
   }
 
+  final changes = runtime.registryChanged.listen(
+    (_) => look(),
+    onDone: () {
+      if (!found.isCompleted) found.completeError(StateError('the runtime closed before $what'));
+    },
+  );
+  try {
+    look();
+    return await found.future.timeout(
+      within,
+      onTimeout: () => throw TimeoutException('$what took over ${within.inSeconds} s'),
+    );
+  } finally {
+    await changes.cancel();
+  }
+}
+
+/// [body]'s value, run as real async work ([WidgetTester.runAsync]), as the device suites run such work. What [body]
+/// throws is thrown here, with its stack: runAsync alone would report it and give null.
+Future<T> runAsyncOrThrow<T>(WidgetTester tester, Future<T> Function() body) async {
+  late final T value;
+  (Object, StackTrace)? failure;
+  await tester.runAsync(() async {
+    try {
+      value = await body();
+    } on Object catch (error, stack) {
+      failure = (error, stack);
+    }
+  });
+  if (failure case (final error, final stack)) Error.throwWithStackTrace(error, stack);
+  return value;
+}
+
+/// The CloudStream plugin [internalName] of the repository at [repository], named as CloudStream's catalog names it:
+/// the address the catalog stores for the repository ([cloudStreamRepositoryAddress], which looks a short code up),
+/// and the plugin's id under that address.
+Future<({String address, ExtensionId plugin})> _cloudStreamPluginOf(
+  ProviderContainer container,
+  String repository,
+  String internalName,
+) async {
+  final address = await cloudStreamRepositoryAddress(
+    repository,
+    container.read(catalogShortcodesProvider),
+    priority: CallPriority.onScreen,
+    scope: CallScope(),
+  );
+  return (address: address, plugin: ExtensionIds.cloudStream(address, internalName));
+}
+
+/// Fails at once, naming the switch, while CloudStream is switched off (`PrefKeys.cloudStreamEnabled`): its catalog
+/// installs nothing then, and the registry lists none of its providers.
+void _expectCloudStreamOn(ProviderContainer container) {
+  if (container.read(preferencesProvider).peek(PrefKeys.cloudStreamEnabled)) return;
+  throw StateError(
+    'CloudStream is switched off: its catalog installs nothing, and the registry lists none of its providers',
+  );
+}
+
+/// CloudStream's active repositories, as its catalog lists them, and its plugin rows, as its store holds them, at one
+/// moment, to put a device's own setup back after a test changed it.
+class CloudStreamChanges {
+  CloudStreamChanges._(this._repositories, this._rows, this._installed);
+
+  /// The device's setup, once the data layer is ready: noted before the v2 import has written its rows, the setup
+  /// looks empty, and [undo] would remove what the device had.
+  static Future<CloudStreamChanges> note(WidgetTester tester, ProviderContainer container) =>
+      runAsyncOrThrow(tester, () async {
+        await container.read(dataReadyProvider.future);
+        final repositories = {
+          for (final repository in await container.read(cloudStreamCatalogProvider).repositories()) repository.url,
+        };
+        final rows = await container.read(extensionPluginStoreProvider).list(ExtensionSystem.cloudstream);
+        return CloudStreamChanges._(
+          repositories,
+          {for (final row in rows) row.id},
+          {
+            for (final row in rows)
+              if (row.installed) row.id,
+          },
+        );
+      });
+
   final Set<String> _repositories;
-  final Set<String> _installed;
-  final List<String> _removed;
+
+  /// The plugin rows noted, and those of them installed then.
+  final Set<ExtensionId> _rows;
+  final Set<ExtensionId> _installed;
 
   bool hadRepository(String url) => _repositories.contains(url);
 
-  /// Uninstalls the plugins and removes the repositories added since, and puts the removed list
-  /// back.
+  /// Takes back what was added since [note] through [takeBack] (Rulings 2K-19 and 2K-33), leaving what the device had:
+  /// - each plugin row written since, an install's or the seen row a first look writes for every plugin a repository
+  ///   lists: its plugin uninstalled through CloudStream's catalog when installed, its files with it, then its row and
+  ///   its failure rows deleted;
+  /// - each plugin installed since over a row the device had: only uninstalled, its row kept;
+  /// - then each repository added since: its row deleted with its listing.
+  ///
+  /// Each step is taken whatever came of the others, and the first failure is then reported.
   Future<void> undo(WidgetTester tester, ProviderContainer container) => tester.runAsync(() async {
-    final notifier = container.read(cloudStreamRepositoryProvider.notifier);
-    final state = container.read(cloudStreamRepositoryProvider);
-    for (final plugin in [...state.installed]) {
-      if (!_installed.contains(CloudStreamRepository.keyOf(plugin.info))) await notifier.uninstall(plugin);
-    }
-    for (final CsRepository repo in [...state.repositories]) {
-      if (!_repositories.contains(repo.url)) await notifier.removeRepository(repo.url);
-    }
-    await (await SharedPreferences.getInstance()).setStringList(CloudStreamRepository.removedReposKey, _removed);
+    final catalog = container.read(cloudStreamCatalogProvider);
+    final now = await catalog.repositories();
+    final rows = await container.read(extensionPluginStoreProvider).list(ExtensionSystem.cloudstream);
+    await takeBack(
+      container,
+      catalog,
+      plugins: [
+        for (final row in rows)
+          if (!_rows.contains(row.id)) row.id,
+      ],
+      uninstallOnly: [
+        for (final row in rows)
+          if (row.installed && _rows.contains(row.id) && !_installed.contains(row.id)) row.id,
+      ],
+      repositories: [
+        for (final repository in now)
+          if (!_repositories.contains(repository.url)) repository.url,
+      ],
+    );
   });
 }
 

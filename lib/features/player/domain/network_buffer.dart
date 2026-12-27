@@ -38,10 +38,8 @@ const int kMaxTorrentBehindMb = 64;
 /// The share of a torrent cache kept *ahead* of the read point, as the
 /// percentage TorrServer's `readerReadAHead` wants.
 ///
-/// TorrServer splits one cache between read-ahead and history, and the split
-/// is the only backward-buffer control anywhere in this player: libVLC 3's
-/// prefetch filter takes a size and decides the rest itself. So this is where
-/// "a ten second step back should not re-download" is actually answered.
+/// TorrServer splits one cache between read-ahead and history. The engine keeps
+/// some of what has played too, and a step back past that comes from here.
 ///
 /// A quarter of the cache, capped by [kMaxTorrentBehindMb]. At the 95 % this
 /// replaces, a 64 MB cache kept about 3 MB behind the playhead - under four
@@ -59,10 +57,8 @@ int torrentReadAheadPercent(int cacheMb) {
   return ahead.clamp(60, 99);
 }
 
-/// libVLC's own read-ahead floor: its ring is never smaller than
-/// `prefetch-read-size`, 16 MiB, so asking for less does nothing. Torrents get
-/// exactly this: TorrServer holds the film.
-const int kRingFloorMb = 16;
+/// The least a file's plan comes to.
+const int _kFileFloorMb = 16;
 
 /// The smallest torrent cache handed to TorrServer: its own default.
 const int kTorrentCacheFloorMb = 64;
@@ -79,13 +75,13 @@ enum BufferMedia {
   /// HLS or DASH on demand.
   adaptive,
 
-  /// A live stream: TS, UDP, RTP, RTSP, or live HLS. libVLC's defaults.
+  /// A live stream: TS, UDP, RTP, RTSP, or live HLS.
   live,
 
   /// A torrent, through TorrServer.
   torrent,
 
-  /// A file on this device, which libVLC doesn't read through its ring.
+  /// A file on this device.
   local,
 }
 
@@ -120,11 +116,12 @@ class BufferPlan {
 
   final BufferMedia media;
 
-  /// libVLC's read-ahead for this media (`:prefetch-buffer-size`), or null
-  /// for libVLC's own.
+  /// What a file's read-ahead comes to within the cap, or null for other media.
+  /// The engine's own budget is worked out from the rest of the plan; the
+  /// suite's memory rows measure an open against this.
   final int? ringMb;
 
-  /// The HLS/DASH buffer (`:adaptive-maxbuffer`), in seconds, or null.
+  /// The HLS/DASH buffer, in seconds, or null.
   final int? adaptiveSeconds;
 
   /// TorrServer's cache for this stream, or null.
@@ -164,10 +161,10 @@ class BufferPlan {
 /// A file gets target × bitrate, between 16 MiB and the cap; HLS and DASH get
 /// the target, but no more than the cap holds at the guessed bitrate of the
 /// highest height allowed ([maxHeight]), and no less than 20 s; a torrent gets
-/// libVLC's 16 MiB ring and a TorrServer cache of target × bitrate rounded up
-/// to a step of [kNetworkBufferChoicesMb], between 64 MB and the cap; live and
-/// local media get nothing. [overrideMb], the viewer's own size, replaces the
-/// rule: HLS gets it as seconds at its guess, a torrent as TorrServer's cache.
+/// a TorrServer cache of target × bitrate rounded up to a step of
+/// [kNetworkBufferChoicesMb], between 64 MB and the cap; live and local media
+/// get nothing. [overrideMb], the viewer's own size, replaces the rule: HLS
+/// gets it as seconds at its guess, a torrent as TorrServer's cache.
 BufferPlan bufferPlanFor({
   required BufferMedia media,
   required DeviceMemory memory,
@@ -194,10 +191,8 @@ BufferPlan bufferPlanFor({
   int? torrentCacheMb;
   switch (media) {
     case BufferMedia.httpFile:
-      ringMb = overrideMb ?? _within(wantMb, kRingFloorMb, capMb);
+      ringMb = overrideMb ?? _within(wantMb, _kFileFloorMb, capMb);
     case BufferMedia.torrent:
-      // TorrServer holds the film; libVLC reads it through loopback.
-      ringMb = kRingFloorMb;
       torrentCacheMb = overrideMb ?? _torrentStep(wantMb, capMb);
     case BufferMedia.adaptive:
       final topKbps = labelGuessKbps(height: maxHeight ?? 2160)!;
@@ -288,8 +283,9 @@ int? _heightIn(String text) {
   return match == null ? null : int.parse(match.group(1)!);
 }
 
+// From the first of a run of digits only: a label can have thousands.
 final RegExp _sizeLabel = RegExp(
-  r'(\d+(?:[.,]\d+)?)\s*(gb|mb|gib|mib)\b',
+  r'(?<!\d)(\d+(?:[.,]\d+)?)\s*(gb|mb|gib|mib)\b',
   caseSensitive: false,
 );
 
@@ -302,7 +298,8 @@ int? sizeFromLabel(String label) {
   final value = double.tryParse(match.group(1)!.replaceAll(',', '.'));
   if (value == null || value <= 0) return null;
   final giga = match.group(2)!.toLowerCase().startsWith('g');
-  return (value * (giga ? 1 << 30 : 1 << 20)).round();
+  final bytes = value * (giga ? 1 << 30 : 1 << 20);
+  return bytes.isInfinite ? null : bytes.round();
 }
 
 /// The runtime to divide a file's size by, in the spec's order: the length
@@ -330,9 +327,9 @@ int _within(int mb, int floor, int cap) =>
     mb.clamp(floor, math.max(floor, cap));
 
 /// A torrent cache on one of [kNetworkBufferChoicesMb]: the smallest that
-/// holds [mb], within the cap. TorrServer's write costs over two seconds and
-/// drops every torrent, so it runs only when a value differs from the one the
-/// server holds - and values on steps repeat.
+/// holds [mb], within the cap. A write runs only when a value differs from
+/// the one the server holds, and values on steps repeat; TorrServer applies
+/// it to the running engine, the torrents it holds kept.
 int _torrentStep(int mb, int cap) => _within(
   kNetworkBufferChoicesMb.firstWhere(
     (choice) => choice >= mb,

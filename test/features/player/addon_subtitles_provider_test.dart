@@ -5,17 +5,20 @@ library;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/addons/data/addon_client.dart';
-import 'package:skystream/core/addons/data/addon_subtitle_service.dart';
-import 'package:skystream/core/addons/models/addon_manifest.dart';
-import 'package:skystream/core/addons/models/addon_stream_source.dart';
+import 'package:sky_data/sky_data.dart' show ExtensionIds;
+import 'package:sky_extensions/sky_extensions.dart'
+    show StremioManifest, StremioResource;
 import 'package:skystream/features/player/data/addon_subtitles_provider.dart';
-import 'package:skystream/features/player/presentation/subtitle_search_provider.dart';
+import 'package:skystream/features/player/data/registry/addon_manifest.dart';
+import 'package:skystream/features/player/data/registry/addon_stream_source.dart';
+import 'package:skystream/features/player/data/registry/addon_subtitle_service.dart';
+import 'package:skystream/features/player/application/subtitle_search_provider.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
 
-/// Answers every add-on with [tracks] and notes what it was asked.
+/// Answers every add-on with [tracks] and notes what it was asked. It asks no
+/// runtime: one read of it fails the test.
 class _Service extends AddonSubtitleService {
-  _Service([this.tracks = const []]) : super(AddonClient(Dio()));
+  _Service([this.tracks = const []]) : super(() => throw UnimplementedError());
 
   final List<AddonSubtitleTrack> tracks;
   final asked = <({String type, String id})>[];
@@ -35,18 +38,21 @@ class _Service extends AddonSubtitleService {
 ManagedAddon _addon(
   String name, {
   List<String> resources = const ['subtitles'],
-}) => ManagedAddon(
-  manifestUrl: 'https://${name.toLowerCase()}.example/manifest.json',
-  addedAt: DateTime(2026),
-  manifest: AddonManifest(
-    id: 'org.example.${name.toLowerCase()}',
-    name: name,
-    version: '1.0.0',
-    types: const ['movie', 'series'],
-    idPrefixes: const ['tt'],
-    resources: [for (final r in resources) AddonResource(name: r)],
-  ),
-);
+}) {
+  final url = 'https://${name.toLowerCase()}.example/manifest.json';
+  return ManagedAddon(
+    id: ExtensionIds.stremio(url),
+    manifestUrl: url,
+    manifest: StremioManifest(
+      id: 'org.example.${name.toLowerCase()}',
+      name: name,
+      version: '1.0.0',
+      types: const ['movie', 'series'],
+      idPrefixes: const ['tt'],
+      resources: [for (final r in resources) StremioResource(name: r)],
+    ),
+  );
+}
 
 AddonSubtitleTrack _track(String id, String lang, {String? release}) =>
     AddonSubtitleTrack(
@@ -172,7 +178,7 @@ void main() {
         final sources = subtitleSources(
           dio: Dio(),
           settings: const PlayerSettings(),
-          addons: AddonSubtitleService(AddonClient(Dio())),
+          addons: AddonSubtitleService(() => throw UnimplementedError()),
           installed: [
             _addon('Subs'),
             _addon('Catalog', resources: const ['catalog']),
@@ -192,7 +198,7 @@ void main() {
       final sources = subtitleSources(
         dio: Dio(),
         settings: const PlayerSettings(),
-        addons: AddonSubtitleService(AddonClient(Dio())),
+        addons: AddonSubtitleService(() => throw UnimplementedError()),
         installed: [_addon('SubDL')],
       );
       expect(sources.map((s) => s.name), [

@@ -1,18 +1,19 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/core/extensions/base_provider.dart';
-import 'package:skystream/core/extensions/extension_manager.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_extensions/sky_extensions.dart' show CallScope;
 import 'package:skystream/core/network/clearance/clearance.dart';
 import 'package:skystream/core/network/clearance/clearance_solver.dart';
 import 'package:skystream/core/network/clearance/clearance_store.dart';
 import 'package:skystream/core/network/clearance/site_checks.dart';
 import 'package:skystream/core/network/clearance/site_keys.dart';
+import 'package:skystream/features/player/data/registry/base_provider.dart';
+import 'package:skystream/features/player/data/registry/extension_manager.dart';
 
+import 'support/engine_driver.dart';
 import 'vlc_screen_harness.dart';
 
 /// While the plugin's links wait on a bot check, the startup view says which
@@ -29,23 +30,10 @@ class _Plugin extends SkyStreamProvider {
   @override
   String? get checkSource => 'js:a';
   @override
-  String get mainUrl => '';
-  @override
-  String get version => '1';
-  @override
-  List<String> get languages => const ['en'];
-  @override
-  Set<ProviderType> get supportedTypes => const {ProviderType.movie};
-  @override
-  Future<List<StreamResult>> loadStreams(String url) => links();
-  @override
-  Future<List<MultimediaItem>> search(String q, {CancelToken? cancelToken}) =>
-      throw UnimplementedError();
-  @override
-  Future<Map<String, List<MultimediaItem>>> getHome() =>
-      throw UnimplementedError();
-  @override
-  Future<MultimediaItem> getDetails(String url) => throw UnimplementedError();
+  Future<List<StreamResult>> loadStreams(
+    String url, {
+    required CallScope scope,
+  }) => links();
 }
 
 class _Manager extends ExtensionManager {
@@ -57,7 +45,9 @@ class _Manager extends ExtensionManager {
   List<SkyStreamProvider> build() => plugins;
 }
 
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 

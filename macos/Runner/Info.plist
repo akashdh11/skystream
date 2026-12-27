@@ -4,8 +4,6 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
-	<key>FLTEnableImpeller</key>
-	<true/>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
@@ -26,6 +24,18 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_skystream-rc._tcp</string>
+	</array>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>SkyStream keeps your downloads here, and looks which of them are still there.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This lets you play films and channels from a server, a tuner or an add-on in your home, and use a phone as the remote for this Mac.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>This lets you save downloads on a network drive, and play them from there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>This lets you save downloads on an external drive, and play them from there.</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

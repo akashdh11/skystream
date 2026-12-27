@@ -424,10 +424,19 @@ class PageHostApi {
   virtual std::optional<FlutterError> SetFrame(
     int64_t page_id,
     const PageFrame* frame) = 0;
+  // What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+  // only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+  // out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+  // over it.
+  virtual std::optional<FlutterError> SetGround(
+    int64_t page_id,
+    const int64_t* color) = 0;
   // Moves keyboard focus into the page: to its first focusable element when [forward], else its last.
   virtual std::optional<FlutterError> Focus(
     int64_t page_id,
     bool forward) = 0;
+  // Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only.
+  virtual std::optional<FlutterError> Refocus(int64_t page_id) = 0;
   // Moves keyboard focus out of the page, back to Flutter's view, if the page has it.
   virtual std::optional<FlutterError> Blur(int64_t page_id) = 0;
   // Stops the main frame from going to any URL that starts with one of [prefixes], redirects

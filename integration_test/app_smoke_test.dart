@@ -28,6 +28,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:skystream/common/net/sign_in_probe.dart'
+    show signInSourceOfThisDevice;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -65,16 +68,13 @@ void main() {
     // msedgewebview2.exe in CI. The failure mode being pinned is the folder:
     // WebView2 could not create its store because the app had pointed it at an
     // unwritable directory. challenge_browser keeps it at
-    // %LOCALAPPDATA%\<executable name>\WebView2 (UserDataFolder() in
-    // packages/challenge_browser/windows/challenge_browser_plugin.cpp).
+    // %LOCALAPPDATA%\<product name>\WebView2 (UserDataFolder() in
+    // packages/challenge_browser/windows/challenge_browser_plugin.cpp), and the
+    // product name is the channel's (windows/runner/Runner.rc).
     final local = Platform.environment['LOCALAPPDATA'];
     expect(local, isNotNull, reason: 'no LOCALAPPDATA');
     final folder = Directory(
-      p.join(
-        local!,
-        p.basenameWithoutExtension(Platform.resolvedExecutable),
-        'WebView2',
-      ),
+      p.join(local!, AppChannel.current.displayName, 'WebView2'),
     );
 
     // The same folder a shipped app uses, so this is a real user's live
@@ -104,5 +104,14 @@ void main() {
           'WebView2 must keep its store under the user\'s local app data, '
           'never inside the installation directory',
     );
+  });
+
+  testWidgets('the runner tells whether the Wi-Fi first wants a sign-in', (
+    tester,
+  ) async {
+    // The app takes every error there for a no, so a runner that doesn't answer
+    // would never be noticed. The other systems ask no runner.
+    if (kIsWeb || !(Platform.isAndroid || Platform.isWindows)) return;
+    await expectLater(signInSourceOfThisDevice().isWanted(), completes);
   });
 }

@@ -1,6 +1,7 @@
 package dev.akash.cs3engine.jvm
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import dev.akash.cs3engine.Engine
 import dev.akash.cs3engine.host.HostHooks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,12 @@ private fun serveStdio(dataDir: File, protocol: PrintStream) {
     System.`in`.bufferedReader(Charsets.UTF_8).forEachLine { line ->
         if (line.isBlank()) return@forEachLine
         scope.launch {
-            val response = engine.respond(line)
+            // Even a request whose error couldn't be written answers: the app is waiting on its id.
+            val response = try {
+                engine.respond(line)
+            } catch (t: Throwable) {
+                Engine.answerFailure(line, t)
+            }
             synchronized(protocol) { protocol.println(response) }
         }
     }

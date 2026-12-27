@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] win32/smtc: don't offer a seek where there is none
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+The media controls of Windows let the viewer move every film, also one that a
+server sends only from its start. Their range is now the place where the film is,
+and a move that comes all the same is dropped. A program can say so itself in
+user-data/media-controls/can-seek, for what only it knows.
+
+At the end of a film that stays open they went on saying "Playing". With
+user-data/media-controls/is-over they say that it has stopped.
+
+Not proposed to mpv yet: there the name of the property is theirs to choose.
+---
+ osdep/win32/smtc.cpp | 35 ++++++++++++++++++++++++++++++-----
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/osdep/win32/smtc.cpp b/osdep/win32/smtc.cpp
+index d6fe324..c3fbb61 100644
+--- a/osdep/win32/smtc.cpp
++++ b/osdep/win32/smtc.cpp
+@@ -126,12 +126,29 @@ struct smtc_ctx {
+     }
+ };
+ 
++// Changed for SkyStream, 2026-12-23: whether the controls may move the position.
++// The program can say so itself; without a word from it mpv's own counts.
++static bool can_seek(mpv_handle *mpv)
++{
++    auto said = mp_get_property<MPV_FORMAT_FLAG>(mpv, "user-data/media-controls/can-seek");
++    return said.value_or(mp_get_property<MPV_FORMAT_FLAG>(mpv, "seekable").value_or(0));
++}
++
++// Changed for SkyStream, 2026-12-28: whether the film is over, and only its last
++// picture is still there. mpv itself plays something else then.
++static bool is_over(mpv_handle *mpv)
++{
++    auto said = mp_get_property<MPV_FORMAT_FLAG>(mpv, "user-data/media-controls/is-over");
++    return said.value_or(0);
++}
++
+ static void update_state(SystemMediaTransportControls &smtc, mpv_handle *mpv)
+ {
+     auto closed = mp_get_property<MPV_FORMAT_FLAG>(mpv, "idle-active");
+     if (!closed.value_or(false)) {
+         auto paused = mp_get_property<MPV_FORMAT_FLAG>(mpv, "pause");
+-        smtc.PlaybackStatus(paused.value_or(true) ? MediaPlaybackStatus::Paused : MediaPlaybackStatus::Playing);
++        smtc.PlaybackStatus(is_over(mpv) ? MediaPlaybackStatus::Stopped :
++                            paused.value_or(true) ? MediaPlaybackStatus::Paused : MediaPlaybackStatus::Playing);
+         smtc.IsPlayEnabled(true);
+         smtc.IsPauseEnabled(true);
+         smtc.IsStopEnabled(true);
+@@ -175,12 +192,15 @@ static void update_state(SystemMediaTransportControls &smtc, mpv_handle *mpv)
+     if (!pos || !duration)
+         return;
+ 
++    auto position = std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(*pos));
++    auto end = std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(*duration));
++    bool seeks = can_seek(mpv);
+     SystemMediaTransportControlsTimelineProperties tl;
+     tl.StartTime(0s);
+-    tl.MinSeekTime(0s);
+-    tl.Position(std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(*pos)));
+-    tl.MaxSeekTime(std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(*duration)));
+-    tl.EndTime(std::chrono::duration_cast<TimeSpan>(std::chrono::duration<double>(*duration)));
++    tl.MinSeekTime(seeks ? TimeSpan(0s) : position);
++    tl.Position(position);
++    tl.MaxSeekTime(seeks ? end : position);
++    tl.EndTime(end);
+     smtc.UpdateTimelineProperties(tl);
+ }
+ 
+@@ -441,6 +461,8 @@ static MP_THREAD_VOID win_event_loop_fn(void *arg)
+         });
+         smtc.PlaybackPositionChangeRequested([&](const SystemMediaTransportControls &,
+                                                  const PlaybackPositionChangeRequestedEventArgs &args) {
++            if (!can_seek(mpv))
++                return;
+             auto position = args.RequestedPlaybackPosition();
+             auto pos = std::chrono::duration_cast<std::chrono::duration<double>>(position).count();
+             mp_set_property(mpv, "time-pos", pos);
+@@ -540,10 +562,13 @@ static MP_THREAD_VOID mpv_event_loop_fn(void *arg)
+     mpv_observe_property(mpv, 0, "media-title", MPV_FORMAT_STRING);
+     mpv_observe_property(mpv, 0, "metadata", MPV_FORMAT_NODE_MAP);
+     mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
++    mpv_observe_property(mpv, 0, "seekable", MPV_FORMAT_FLAG);
+     mpv_observe_property(mpv, 0, "shuffle", MPV_FORMAT_DOUBLE);
+     mpv_observe_property(mpv, 0, "speed", MPV_FORMAT_DOUBLE);
+     mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_INT64);
+     mpv_observe_property(mpv, 0, "track-list", MPV_FORMAT_NODE);
++    mpv_observe_property(mpv, 0, "user-data/media-controls/can-seek", MPV_FORMAT_FLAG);
++    mpv_observe_property(mpv, 0, "user-data/media-controls/is-over", MPV_FORMAT_FLAG);
+     // TODO: Options are not observable, fix me!
+     mpv_observe_property(mpv, 0, "loop-file", MPV_FORMAT_DOUBLE);
+     mpv_observe_property(mpv, 0, "loop-playlist", MPV_FORMAT_DOUBLE);

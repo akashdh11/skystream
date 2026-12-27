@@ -72,6 +72,8 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   flutter
   flutter_wrapper_plugin
   comctl32
+  # GetFileVersionInfoW and VerQueryValueW, which read the app's ProductName.
+  version
   "${WEBVIEW2_DIR}/build/native/${WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
 )
 

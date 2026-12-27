@@ -49,5 +49,6 @@ assets/runtime/runtime-*
 # The test extension's build output and Gradle state.
 test_extension/build/
 test_extension/extension/build/
+test_extension/compose/build/
 test_extension/.gradle/
 test_extension/local.properties

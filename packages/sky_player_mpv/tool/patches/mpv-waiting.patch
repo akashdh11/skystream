@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] stream_curl: wait for the right server, and for as long as it
+ says
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, on top of mpv-busy.patch.
+
+What --curl-patience still got wrong:
+
+- Some servers send each request on to another of their machines, and one of those
+  can be down. That counted as a lost line, so a segment was given up at once at the
+  opening, and later it was the same machine that was waited for. Now the server that
+  answered is asked again, as if it had cut the connection.
+- A segment that the manifest of a live DASH names is there, and is asked for again
+  like one of a live HLS. Only where the clock alone names it does a refusal count at
+  once, as before. For that lavf says "may_be_early"
+  (patches/ffmpeg-dash-early.patch).
+- When the last segment that came is asked for, to see whether a server has time for
+  anything, its Retry-After counts, and not only that of the segment that waits.
+- The longest pause that ended by itself counts for five minutes. One at the start of
+  a film made its server look slow to its end.
+- A film that is opened again doesn't leave out what the last open had given up.
+
+Its tests: test/engine/real_busy_parts_test.dart, real_channel_test.dart and
+real_refusal_test.dart, on a real mpv.
+---
+ stream/stream_curl.c | 95 ++++++++++++++++++++++++++++++++------------
+ 1 file changed, 70 insertions(+), 25 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 2ae5ff1..cbda3c8 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -88,6 +88,7 @@ struct curl_open_args {
+     bool opening;            // the demuxer isn't open yet
+     bool no_wait;            // see take_reply()
+     bool may_be_early;       // the segment may not be there yet
++    bool is_live;            // of a live DASH
+ };
+ 
+ struct curl_opts {
+@@ -196,7 +197,8 @@ struct curl_ctx {
+     uint64_t num_used;
+     int64_t next_look;         // when to look for silent servers again
+     int64_t slowest;           // the longest that a first byte has taken so far
+-    int64_t longest_pause;     // and the longest pause that ended by itself
++    int64_t longest_pause;     // and the longest pause that ended by itself,
++    int64_t paused_at;         // of the last minutes
+     bool refuses_all;          // one that had come was refused, too, when asked for
+     bool left_out;             // the last segment got no time, the next gets more
+ 
+@@ -285,6 +287,7 @@ struct priv {
+ 
+     struct demuxer *demuxer; // reads this nested stream, else NULL, immutable
+     int most_refused;        // refusals that a segment is asked again for, immutable
++    bool is_live_dash;       // immutable
+     atomic_bool opened;  // the demuxer of a stream that isn't nested is open
+     // Only touched by the reader.
+     bool gives_way;      // a wait may be given up for a seek of the demuxer
+@@ -418,6 +421,9 @@ static void run_cmd(void *arg)
+             // Another file, not one that is added to the file that waits.
+             if (!c->p->demuxer && !is_awaited(ctx)) {
+                 ctx->hold = ctx->is_ahead;
++                // It may be the same one, opened again for a segment that was late.
++                for (int n = 0; !ctx->is_ahead && n < MP_ARRAY_SIZE(ctx->given_up); n++)
++                    ctx->given_up[n].until = 0;
+                 ctx->refuses_all = ctx->left_out = false;
+                 ctx->curt_until = 0;
+                 TA_FREEP(&ctx->ipv4_host);
+@@ -700,6 +706,11 @@ static struct list *find_live_list(struct priv *p)
+     return best;
+ }
+ 
++static bool is_of_live(struct priv *p)
++{
++    return p->is_live_dash || find_live_list(p);
++}
++
+ // What the server had for us a moment ago, and must still have. Of a film that is
+ // a segment, from the same folder or else from the nearest one. The segments of a
+ // live stream go, and some servers say 403 then: only its playlist stays.
+@@ -777,16 +788,31 @@ static bstr current_host(struct priv *p)
+     return url_host(url);
+ }
+ 
+-static bool is_known_host(struct priv *p)
++static bool has_answered(struct curl_ctx *ctx, bstr host)
+ {
+-    bstr host = current_host(p);
+-    for (int n = 0; n < p->ctx->num_hosts; n++) {
+-        if (bstrcasecmp0(host, p->ctx->hosts[n]) == 0)
++    for (int n = 0; n < ctx->num_hosts; n++) {
++        if (bstrcasecmp0(host, ctx->hosts[n]) == 0)
+             return true;
+     }
+     return false;
+ }
+ 
++// Has a server just sent the last request on to another address?
++static bool is_sent_on(struct priv *p)
++{
++    long redirects = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_REDIRECT_COUNT, &redirects);
++    return redirects > 0;
++}
++
++// So has one that nobody has heard of yet, if one that has answered sends us there:
++// some send each request to another of their machines, and one of those can be down.
++static bool is_known_host(struct priv *p)
++{
++    return has_answered(p->ctx, current_host(p)) ||
++           (is_sent_on(p) && has_answered(p->ctx, url_host(p->url)));
++}
++
+ // Is this about opening the file, not about playing it?
+ static bool is_opening(struct priv *p)
+ {
+@@ -877,7 +903,14 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+     end_wait(p, true);
+     int64_t now = mp_time_ns();
+     if (p->came) {
+-        p->ctx->longest_pause = MPMAX(p->ctx->longest_pause, now - p->last_news);
++        struct curl_ctx *ctx = p->ctx;
++        // It says nothing of the server any more after five minutes.
++        if (now - p->last_news >= ctx->longest_pause ||
++            now - ctx->paused_at > MP_TIME_S_TO_NS(300))
++        {
++            ctx->longest_pause = now - p->last_news;
++            ctx->paused_at = now;
++        }
+     } else {
+         p->ctx->slowest = MPMAX(p->ctx->slowest, now - p->last_try);
+     }
+@@ -1057,7 +1090,7 @@ static void on_http_header(struct priv *p, struct bstr line)
+     long resp = 0;
+     curl_easy_getinfo(p->curl, CURLINFO_RESPONSE_CODE, &resp);
+     // What a proxy says to CONNECT comes here too, and has no response code.
+-    if (resp >= 200 && p->opts->patience && !is_known_host(p)) {
++    if (resp >= 200 && p->opts->patience && !has_answered(p->ctx, current_host(p))) {
+         MP_TARRAY_APPEND(p->ctx, p->ctx->hosts, p->ctx->num_hosts,
+                          bstrdup0(p->ctx, current_host(p)));
+     }
+@@ -1279,9 +1312,9 @@ static bool is_offline(struct priv *p, CURLcode code)
+ // help: somebody in between has kept it. So the segment behind one that was given
+ // up gets more time, once.
+ //
+-// A live DASH has no list of what is there: lavf/dashdec.c goes by the clock, asks
+-// too early if that is wrong, and has a pace of its own for that. A segment that
+-// it can't get yet has to fail at once.
++// A live DASH may have no list of what is there: lavf/dashdec.c goes by the clock,
++// asks too early if that is wrong, and has a pace of its own for that. A segment that
++// it can't get yet has to fail at once: "may_be_early".
+ #define PATIENCE_LIMIT MP_TIME_S_TO_NS(20)
+ #define PATIENCE_LIMIT_SILENT MP_TIME_S_TO_NS(45)
+ #define PATIENCE_LIMIT_NEXT MP_TIME_S_TO_NS(35)
+@@ -1359,17 +1392,21 @@ static bool begin_check(struct priv *p)
+ // lose is lost by waiting, too. And a film can do without some subtitles.
+ static bool is_worth_it(struct priv *p)
+ {
+-    return p->demuxer && p->most_refused && !find_live_list(p) &&
++    return p->demuxer && !is_of_live(p) &&
+            !is_type(p, "text/vtt", ".vtt");
+ }
+ 
+-// A busy server gets its time, and more if it says so.
+-static void leave_alone(struct priv *p, int64_t now)
++static int64_t retry_after(CURL *c)
+ {
+     curl_off_t after = 0;
+-    curl_easy_getinfo(p->curl, CURLINFO_RETRY_AFTER, &after);
+-    after = MPMIN(after, LONGEST_RETRY_AFTER);
+-    p->next_try = MPMAX(p->next_try, now + MP_TIME_S_TO_NS(after));
++    curl_easy_getinfo(c, CURLINFO_RETRY_AFTER, &after);
++    return MP_TIME_S_TO_NS(MPMIN(after, LONGEST_RETRY_AFTER));
++}
++
++// A busy server gets its time, and more if it says so.
++static void leave_alone(struct priv *p, int64_t now, int64_t after)
++{
++    p->next_try = MPMAX(p->next_try, now + after);
+ }
+ 
+ // The server has others, but no time for this one. The next one gets more, but only
+@@ -1465,7 +1502,7 @@ static void on_doubt(struct priv *p, bool came, long resp, int64_t from)
+ }
+ 
+ // This segment got no time for long. Has the last one that came got some?
+-static void on_checked_busy(struct priv *p, long resp)
++static void on_checked_busy(struct priv *p, long resp, int64_t after)
+ {
+     // One that got no answer was asked for long ago, and waited longer each time.
+     bool silent = p->num_silent > 0;
+@@ -1488,7 +1525,7 @@ static void on_checked_busy(struct priv *p, long resp)
+     p->next_try = now + (p->busy_status ? PAUSE(pauses_busy, p->num_tries)
+                                         : PAUSE(pauses_lost, p->num_tries));
+     if (p->busy_status)
+-        leave_alone(p, now);
++        leave_alone(p, now, after);
+     begin_wait(p, "no time for anything", false, false);
+ }
+ 
+@@ -1500,6 +1537,7 @@ static void on_checked(struct priv *p, CURLcode code)
+     parse_content_range(p->check, &from, &to, &total);
+     bool first = p->checks_first;
+     bool doubts = p->doubts;
++    int64_t after = retry_after(p->check);
+     end_check(p);
+     if (doubts) {
+         // drop_callback() ends the transfer at the first byte.
+@@ -1514,7 +1552,7 @@ static void on_checked(struct priv *p, CURLcode code)
+     if (code != CURLE_OK && code != CURLE_WRITE_ERROR)
+         resp = 0;
+     if (!is_refusal(p->busy_status)) {
+-        on_checked_busy(p, resp);
++        on_checked_busy(p, resp, after);
+         return;
+     }
+     // Where nobody answers, or a busy server, nothing is known of this one.
+@@ -1555,6 +1593,12 @@ static bool put_off(struct priv *p, CURLcode code)
+         cut = true;
+         line = false;
+     }
++    if (line && code != CURLE_OPERATION_TIMEDOUT && is_sent_on(p)) {
++        // The line is good: a server has answered, and only the one that it sent us
++        // to is not there. The next request may be sent to another.
++        cut = true;
++        line = false;
++    }
+     if (!busy && !cut && !line)
+         return false;
+ 
+@@ -1597,7 +1641,7 @@ static bool put_off(struct priv *p, CURLcode code)
+     // What has come in part is there: in DASH a whole track can be such a file. But
+     // a segment of a live stream may have gone since: look again each time.
+     bool is_there = is_refusal(p->busy_status) && p->request_start > p->start_offset;
+-    bool all = refused && p->demuxer && is_there && !find_live_list(p);
++    bool all = refused && p->demuxer && is_there && !is_of_live(p);
+     int most = p->ctx->refuses_all || now < p->ctx->curt_until ? 0 : p->most_refused;
+     if (p->demuxer && !all && p->num_refused > most) {
+         if (is_refusal(p->busy_status) && begin_check(p))
+@@ -1626,7 +1670,7 @@ static bool put_off(struct priv *p, CURLcode code)
+     if (p->refused_since)
+         p->next_try = MPMIN(p->next_try, p->refused_since + limit);
+     if (busy && !refused)
+-        leave_alone(p, now);
++        leave_alone(p, now, retry_after(p->curl));
+ 
+     char reason[80];
+     if (busy) {
+@@ -2476,6 +2520,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         p->gives_way = p->opts->patience && !oa->opening;
+         p->no_wait = oa->no_wait;
+         p->most_refused = oa->may_be_early ? 0 : MOST_REFUSED;
++        p->is_live_dash = oa->is_live;
+     }
+ 
+     mp_mutex_init(&p->mtx);
+@@ -2682,11 +2727,11 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+         if ((e = av_dict_get(*options, "end_offset", NULL, 0)))
+             oa.end_offset = strtoll(e->value, NULL, 10);
+         oa.no_wait = av_dict_get(*options, "no_wait", NULL, 0);
++        oa.may_be_early = av_dict_get(*options, "may_be_early", NULL, 0);
+         // lavf/dashdec.c says this of each segment of a live stream, and only then.
+-        oa.may_be_early = demuxer->filetype &&
+-                          strcmp(demuxer->filetype, "dash") == 0 &&
+-                          (e = av_dict_get(*options, "seekable", NULL, 0)) &&
+-                          strcmp(e->value, "0") == 0;
++        oa.is_live = demuxer->filetype && strcmp(demuxer->filetype, "dash") == 0 &&
++                     (e = av_dict_get(*options, "seekable", NULL, 0)) &&
++                     strcmp(e->value, "0") == 0;
+     }
+ 
+     if (!is_protocol_allowed(demuxer->log, cs->scheme, whitelist, blacklist))

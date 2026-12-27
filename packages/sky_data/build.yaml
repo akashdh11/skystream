@@ -1,0 +1,12 @@
+# drift_dev's options. The generator itself needs none; `databases`,
+# `schema_dir` and `test_dir` tell `dart run drift_dev make-migrations` which
+# database to snapshot and where the schema files and migration tests go.
+targets:
+  $default:
+    builders:
+      drift_dev:
+        options:
+          databases:
+            app_database: lib/src/db/app_database.dart
+          schema_dir: drift_schemas/
+          test_dir: test/drift/

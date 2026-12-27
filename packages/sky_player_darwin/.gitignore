@@ -1,0 +1,5 @@
+/pubspec.lock
+.build/
+.swiftpm/
+# The versions of the example's Swift packages, which the root .gitignore would leave out.
+!/example/ios/Runner.xcworkspace/xcshareddata/

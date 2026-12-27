@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Thu, 29 Oct 2026 01:55:19 +0100
+Subject: [PATCH] avformat/hls: don't retry a failed prefetch on every read
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When opening the next segment ahead of time failed, input_next_requested
+stayed unset, so the open was attempted again, with a new request, on
+every read of the current segment. Mark the attempt also when it fails
+and open the segment the normal way when it is reached.
+
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 as it is: FFmpeg's commit
+ba6d6af9b, made after n9.1.
+---
+ libavformat/hls.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 88f7112..831d39b 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1926,12 +1926,13 @@ restart:
+         if (ret)
+             return ret;
+ 
+-        if (c->http_multiple == 1 && v->input_next_requested) {
++        if (c->http_multiple == 1 && v->input_next_requested && v->input_next) {
+             FFSWAP(AVIOContext *, v->input, v->input_next);
+             FFSWAP(int64_t, v->input_end, v->input_next_end);
+             v->input_next_requested = 0;
+             ret = 0;
+         } else {
++            v->input_next_requested = 0;
+             ret = open_input(c, v, seg, &v->input, &v->input_end);
+         }
+         if (ret < 0) {
+@@ -1979,9 +1980,10 @@ restart:
+             av_log(v->parent, AV_LOG_WARNING, "Failed to open segment %"PRId64" of playlist %d\n",
+                    v->cur_seq_no + 1,
+                    v->index);
+-        } else {
+-            v->input_next_requested = 1;
++            ff_format_io_close(v->parent, &v->input_next);
+         }
++        /* After a failure the segment is opened when it is reached. */
++        v->input_next_requested = 1;
+     }
+ 
+     if (v->init_sec_buf_read_offset < v->init_sec_data_len) {

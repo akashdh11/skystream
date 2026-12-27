@@ -70,7 +70,7 @@ class ExtensionUi(
      */
     suspend fun openSettings(plugin: File, settings: (() -> Unit)?): Map<String, Any?> {
         val host = host()
-        settings ?: throw IllegalStateException("${plugin.name} has no settings screen")
+        settings ?: throw EngineRefusal("${plugin.name} has no settings screen")
         for (open in sessions.values.toList()) {
             // Ended first: the platform's own end, once the windows are gone, would say "closed".
             open.end("replaced")
@@ -87,7 +87,7 @@ class ExtensionUi(
         } catch (e: TimeoutCancellationException) {
             session.end("nothing")
             host.close(session, force = true)
-            throw IllegalStateException("${plugin.name} showed no settings screen")
+            throw EngineRefusal("${plugin.name} showed no settings screen")
         } catch (t: Throwable) {
             session.end("error")
             throw t
@@ -100,7 +100,7 @@ class ExtensionUi(
     /** Applies the person's [action] to [node] of screen [id]. */
     suspend fun act(id: Int, node: Int, action: String, value: Any?): Map<String, Any?> {
         val host = host()
-        val session = sessions[id] ?: throw IllegalArgumentException("no open screen $id")
+        val session = sessions[id] ?: throw EngineRefusal("no open screen $id")
         if (action !in UNCOUNTED) session.actions++
         try {
             host.act(session, node, action, value)
@@ -164,6 +164,16 @@ class ExtensionUi(
     /** Whether a call of [plugin]'s runs now ([call]). */
     fun callRunning(plugin: File): Boolean = (calls[plugin.absolutePath] ?: 0) > 0
 
+    /**
+     * Of two copies with classes of the same names, the one a stack is likelier from comes first: one the person waits
+     * on, or whose screen is open, then one with a call running ([PluginRegistry.pluginIn]).
+     */
+    fun rank(plugin: File): Int = when {
+        personWaiting(plugin) || sessionOf(plugin) != null -> 0
+        callRunning(plugin) -> 1
+        else -> 2
+    }
+
     /** Now, by the clock the rules keep: what [fullScreenEndedWith] compares with. */
     fun now(): Long = clock()
 
@@ -184,7 +194,7 @@ class ExtensionUi(
 
     override fun sort(plugin: File, holdsPage: Boolean, unseen: Boolean): Sorting {
         // One screen at a time: with another open, the window is the background's. So is one its extension made
-        // invisible, the person waiting or not: Faselhd's link resolver and MyCima's cookie fetch show their scraper
+        // invisible, the person waiting or not: Fernelhd's link resolver and MyCora's cookie fetch show their scraper
         // page in a 1×1 dialog (the final review, 2026-10-07).
         if (!unseen && personWaiting(plugin) && sessions.values.none { !it.ended }) {
             val session = UiSession(nextId.getAndIncrement(), plugin, this)
@@ -237,12 +247,12 @@ class ExtensionUi(
         sessions[session.id] = session
         shown[session.id] = first
         try {
-            if (!host.openKept(session, plugin)) throw IllegalStateException("${plugin.name} has no pop-ups kept")
+            if (!host.openKept(session, plugin)) throw EngineRefusal("${plugin.name} has no pop-ups kept")
             withTimeout(openTimeoutMs) { first.await() }
         } catch (e: TimeoutCancellationException) {
             session.end("nothing")
             host.close(session, force = true)
-            throw IllegalStateException("${plugin.name}'s pop-ups didn't show")
+            throw EngineRefusal("${plugin.name}'s pop-ups didn't show")
         } catch (t: Throwable) {
             session.end("error")
             throw t
@@ -305,7 +315,7 @@ class ExtensionUi(
         if (fullScreen.remove(session.plugin.absolutePath)) fullScreenSeen[session.plugin.absolutePath] = clock()
         release(session.id)
         sessions.remove(session.id)
-        shown.remove(session.id)?.completeExceptionally(IllegalStateException("${session.plugin.name}'s screen closed at once"))
+        shown.remove(session.id)?.completeExceptionally(EngineRefusal("${session.plugin.name}'s screen closed at once"))
         val fields = mutableMapOf<String, Any?>(
             "session" to session.id,
             "plugin" to session.plugin.absolutePath,

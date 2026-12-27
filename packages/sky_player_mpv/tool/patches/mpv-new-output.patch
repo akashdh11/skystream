@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] player/audio: don't wait for old audio of a new output
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+When the audio's format changes, the new output is started at once, with nothing
+in it. If the timestamps are reset at the same place, playback begins anew and
+waits first until the old audio has been played. An output that is written to
+(PulseAudio, ALSA) signals an underrun only after it has had something to play:
+the new one counts as playing for good, and playback stands still without a word.
+
+That is a cut in an HLS stream (EXT-X-DISCONTINUITY) before or behind an
+advertisement with another sample rate or another number of channels.
+---
+ player/audio.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/player/audio.c b/player/audio.c
+index 553873b..4b86dd8 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -916,6 +916,10 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+     {
+         MP_WARN(mpctx, "Reset playback due to audio timestamp reset.\n");
+         reset_playback_state(mpctx);
++        // Changed for SkyStream, 2026-12-23: a new output was started with
++        // nothing in it. It would count as still playing old audio for good.
++        if (ao_c->ao && !mp_async_queue_get_frames(ao_c->ao_queue))
++            ao_reset(ao_c->ao);
+         mp_wakeup_core(mpctx);
+     }
+ 

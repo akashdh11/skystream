@@ -146,6 +146,13 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
+  // The fine line round the window, as the film's window has it
+  // (lib/common/desktop/window_strip.dart: white at 18 % on black). Windows 11
+  // draws it along its round corners; older ones refuse, and the app draws it.
+  constexpr DWORD kBorderColor = 34;  // DWMWA_BORDER_COLOR
+  const COLORREF edge = RGB(0x2E, 0x2E, 0x2E);
+  DwmSetWindowAttribute(window, kBorderColor, &edge, sizeof(edge));
+
   return OnCreate();
 }
 

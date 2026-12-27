@@ -1,0 +1,44 @@
+# The TorrServer this job's target ships, as .github/workflows/go-artifacts.yml
+# built it for this commit, put into packages/flutter_torrent_server after its
+# sums are checked; every other desktop TorrServer binary is removed first, so
+# the build carries exactly what ships. A missing artifact fails the job: no
+# app is built without its TorrServer.
+name: TorrServer
+description: Puts one go-artifacts.yml artifact in place and removes the other TorrServer binaries.
+inputs:
+  artifact:
+    description: torrserver-<os>-<arch>, torrserver-android or torrserver-ios
+    required: true
+  key:
+    description: go-artifacts.yml's key output
+    required: true
+  expect:
+    description: The path under the package that must be there afterwards
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact }}-${{ inputs.key }}
+        path: ${{ runner.temp }}/torrserver
+    - name: Put TorrServer in Place
+      shell: bash
+      env:
+        NAME: ${{ inputs.artifact }}-${{ inputs.key }}
+        EXPECT: ${{ inputs.expect }}
+      run: |
+        set -euo pipefail
+        pkg=packages/flutter_torrent_server
+        # On Windows (Git Bash) a POSIX path, and the archive by a relative name:
+        # GNU tar takes "D:\..." for a remote host:path.
+        dir=$(cygpath -u "$RUNNER_TEMP" 2> /dev/null || echo "$RUNNER_TEMP")/torrserver
+        mkdir -p "$dir/files"
+        (cd "$dir" && tar -xf "$NAME.tar" -C files)
+        if command -v sha256sum > /dev/null; then check='sha256sum -c --quiet'; else check='shasum -a 256 -c --quiet'; fi
+        (cd "$dir/files" && $check ../SHA256SUMS)
+        rm -f "$pkg"/assets/torrserver/TorrServer-*
+        rm -rf "${pkg:?}/${EXPECT:?}"
+        tar -cf - -C "$dir/files" . | tar -xf - -C "$pkg"
+        test -e "$pkg/$EXPECT" || { echo "::error::$EXPECT is not in $NAME"; exit 1; }
+        ls -l "$pkg/assets/torrserver"

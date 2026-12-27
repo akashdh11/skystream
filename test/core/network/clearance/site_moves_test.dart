@@ -21,22 +21,22 @@ void main() {
       'is a move', () {
     expect(
       moved(
-        'https://www.5movierulz.pictures/search_movies?s=x',
-        'https://www.5movierulz.works/search_movies?s=x',
+        'https://www.films.example/search_movies?s=x',
+        'https://www.films.test/search_movies?s=x',
         [301],
       ),
-      Uri.parse('https://www.5movierulz.works'),
+      Uri.parse('https://www.films.test'),
     );
   });
 
   test('308s, and chains of permanent redirects, are too', () {
     expect(
       moved(
-        'https://www.1tamilblasters.pro/?s=x',
-        'https://www.1tamilblasters.tech/?s=x',
+        'https://www.old-site.example/?s=x',
+        'https://www.new-site.example/?s=x',
         [301, 308],
       ),
-      Uri.parse('https://www.1tamilblasters.tech'),
+      Uri.parse('https://www.new-site.example'),
     );
   });
 

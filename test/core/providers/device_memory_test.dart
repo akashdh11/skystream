@@ -30,6 +30,28 @@ void main() {
     expect(fields(memory), (7680, 2048, false));
   });
 
+  // The QoE suite's memory rows on iOS (P2 Part 2, Task 8): the footprint
+  // iOS's memory limit counts, which the free figure doesn't show.
+  test('physFootprintMb is read when the channel answers it', () async {
+    answer(
+      (call) async => <String, Object?>{
+        'totalMb': 6144,
+        'freeMb': 2900,
+        'physFootprintMb': 412,
+      },
+    );
+
+    final memory = await readDeviceMemory(platform: TargetPlatform.iOS);
+
+    expect(memory.physFootprintMb, 412);
+    answer((call) async => <String, Object?>{'totalMb': 6144});
+    expect(
+      (await readDeviceMemory(platform: TargetPlatform.android))
+          .physFootprintMb,
+      isNull,
+    );
+  });
+
   test("Android's low-RAM verdict comes through", () async {
     answer(
       (_) async => <String, Object?>{
@@ -99,6 +121,12 @@ void main() {
     final memory = await readDeviceMemory(platform: TargetPlatform.linux);
 
     expect(fields(memory), (4096, 2048, false));
+  });
+
+  test('the real file is read too, where there is one', () async {
+    final memory = await readDeviceMemory(platform: TargetPlatform.linux);
+
+    expect(memory.totalMb, Platform.isLinux ? greaterThan(0) : isNull);
   });
 
   test('an unreadable /proc/meminfo reads as unknown', () async {

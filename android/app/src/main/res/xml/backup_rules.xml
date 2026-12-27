@@ -5,8 +5,8 @@
      Everything else in the app's data directory is still backed up: the Hive
      boxes carry the user's library, watch history, installed plugin list and
      settings, and losing those on a device transfer would be a real
-     regression. What is excluded here is the flutter_secure_storage pair, and
-     it is excluded for two reasons that point the same way:
+     regression. What is excluded here is the flutter_secure_storage pair, for
+     two reasons that point the same way:
 
        * FlutterSecureStorage.xml holds the ciphertext of the account
          credentials — OpenSubtitles and SubDL passwords, and the OAuth tokens
@@ -16,8 +16,23 @@
          onto a new handset the ciphertext is undecryptable, every read throws
          BadPaddingException, SecureTokenStorage.read swallows it and returns
          null, and the user arrives silently signed out with no explanation.
-         Not restoring it at all reaches the same end state honestly. -->
+         Not restoring it at all reaches the same end state honestly.
+
+     Android keeps the last good state of such a file beside it, as .xml.bak,
+     while it writes, and leaves it there when the write fails. The rules go by
+     exact names, so each file has two lines.
+
+     On a device whose Keystore refuses the credentials they lie in the clear in
+     no_backup/skystream_plain_copies (SecretCopies in packages/sky_data).
+     Android takes nothing from that folder, so it needs no rule.
+
+     The index of the player's disk cache isn't backed up either: it names the
+     addresses of what was played, and the cached films it tells of stay behind
+     anyway. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml.bak" />
     <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml.bak" />
+    <exclude domain="database" path="exoplayer_internal.db" />
 </full-backup-content>

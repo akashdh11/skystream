@@ -24,6 +24,9 @@
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
+            <!-- Let's Encrypt, which Android 7.0 doesn't know: res/xml-v26 has the same file without it. Dart's part is
+                 sky_net's trustNewerRoots. -->
+            <certificates src="@raw/lets_encrypt_roots" />
         </trust-anchors>
     </base-config>
 

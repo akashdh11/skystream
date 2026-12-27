@@ -1,0 +1,3 @@
+# The CMake files count the sums of these, and a shell reads them: they are the
+# same on a Windows where git changes the ends of lines.
+/tool/** text eol=lf

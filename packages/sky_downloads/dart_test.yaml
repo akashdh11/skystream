@@ -1,0 +1,4 @@
+# Some tests play a download again behind every single step of it, a few hundred
+# times. Alone that takes 10 to 30 seconds, and on a computer that runs other
+# checks meanwhile several times as long: the usual 30 seconds aren't enough.
+timeout: 5m

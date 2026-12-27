@@ -8,6 +8,17 @@ private let authTokenHeader = "X-TorrServer-Token"
 public class FlutterTorrentServerPlugin: NSObject, FlutterPlugin {
   private var serverPort: Int = 0
   private var authToken: String = ""
+  /// Starts and stops run one at a time, in the order they were asked for: a
+  /// start during a stop waits for it, and two starts can't mint two tokens.
+  private let startQueue = DispatchQueue(label: "flutter_torrent_server.start", qos: .userInitiated)
+  /// What asks TorrServer. The shared session opens four connections to a host,
+  /// and an add waits minutes for a dead magnet: four would hold up every
+  /// status.
+  private let session: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpMaximumConnectionsPerHost = 16
+    return URLSession(configuration: configuration)
+  }()
 
   /// Per-launch secret for the embedded server's privileged endpoints.
   ///
@@ -35,8 +46,10 @@ public class FlutterTorrentServerPlugin: NSObject, FlutterPlugin {
     case "start":
         startServer(result: result)
     case "stop":
-        // TorrServer doesn't expose a clean stop in this binding typically.
-        // We rely on OS cleanup or simple ignore.
+        stopServer(result: result)
+    case "externalPlayer":
+        // The Flutter engine lives as long as the app here, so Dart always
+        // stops the server itself.
         result(nil)
     case "addTorrent":
         if let args = call.arguments as? [String: Any], let link = args["link"] as? String {
@@ -57,32 +70,58 @@ public class FlutterTorrentServerPlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// Every start asks the Go server: it returns the running server's port, or
+  /// starts one again after a stop. It takes its usual port when that is
+  /// free and another when it isn't (another app's TorrServer). A second
+  /// engine in this process gets the running port with its own token.
   private func startServer(result: @escaping FlutterResult) {
-    DispatchQueue.global(qos: .userInitiated).async {
-        if self.serverPort == 0 {
-            let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!.path + "/torrent_tmp"
-            do {
-                try FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true, attributes: nil)
-                // Call the Go binding: ServerStart(pathdb, port, authToken, roSets, searchWA)
-                let token = self.newAuthToken()
-                ServerStart(cacheDir, "8090", token, false, false)
-                self.authToken = token
-                self.serverPort = 8090 // Keep consistent
-
-                DispatchQueue.main.async {
-                    result(["port": self.serverPort, "token": token])
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    result(FlutterError(code: "START_ERROR", message: error.localizedDescription, details: nil))
-                }
+    startQueue.async {
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!.path + "/torrent_tmp"
+        do {
+            try FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true, attributes: nil)
+            if self.authToken.isEmpty {
+                self.authToken = self.newAuthToken()
             }
-        } else {
+            let token = self.authToken
+            // gobind's (int, error): a BOOL, the port through a pointer, the
+            // failure as an NSError (not a Swift throw).
+            var port = 0
+            var err: NSError?
+            if !TorrServerStartTorrentServer(cacheDir, token, &port, &err) {
+                let message = err?.localizedDescription ?? "TorrServer did not start"
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "START_ERROR", message: message, details: nil))
+                }
+                return
+            }
+            self.serverPort = port
+
             DispatchQueue.main.async {
-                result(["port": self.serverPort, "token": self.authToken])
+                result(["port": port, "token": token])
+            }
+        } catch {
+            DispatchQueue.main.async {
+                result(FlutterError(code: "START_ERROR", message: error.localizedDescription, details: nil))
             }
         }
     }
+  }
+
+  /// Stops TorrServer and forgets its port. Answers when Go is through, or
+  /// after 10 s: as long as Dart gives a shutdown (`shutDownLimit`).
+  private func stopServer(result: @escaping FlutterResult) {
+    // Both answers come on the main thread; the first one counts.
+    var answered = false
+    let answer: () -> Void = {
+        if !answered { result(nil) }
+        answered = true
+    }
+    startQueue.async {
+        self.serverPort = 0
+        TorrServerStopTorrentServer()
+        DispatchQueue.main.async(execute: answer)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: answer)
   }
 
   private func addTorrent(link: String, result: @escaping FlutterResult) {
@@ -97,15 +136,16 @@ public class FlutterTorrentServerPlugin: NSObject, FlutterPlugin {
       request.setValue(authToken, forHTTPHeaderField: authTokenHeader)
 
       // TorrServer answers an add once the torrent's metadata has come, which
-      // takes minutes on a cold magnet: its own limit is 5 (torr/torrent.go).
+      // takes minutes on a cold magnet, or with a 504 when its own 5 minutes
+      // (torr/torrent.go) run out: 310 s lets that answer come first.
       // URLRequest's 60 s default gave up first, inside the player's
       // 3-minute rule for torrents.
-      request.timeoutInterval = 300
+      request.timeoutInterval = 310
 
       let body: [String: Any] = ["action": "add", "link": link]
       request.httpBody = try? JSONSerialization.data(withJSONObject: body)
       
-      let task = URLSession.shared.dataTask(with: request) { data, response, error in
+      let task = session.dataTask(with: request) { data, response, error in
           if let error = error {
               DispatchQueue.main.async {
                   result(FlutterError(code: "ADD_ERROR", message: error.localizedDescription, details: nil))
@@ -148,10 +188,13 @@ public class FlutterTorrentServerPlugin: NSObject, FlutterPlugin {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue(authToken, forHTTPHeaderField: authTokenHeader)
 
+      // Only an add may take minutes.
+      request.timeoutInterval = 5
+
       let body: [String: Any] = ["action": "get", "hash": hash]
       request.httpBody = try? JSONSerialization.data(withJSONObject: body)
       
-      let task = URLSession.shared.dataTask(with: request) { data, response, error in
+      let task = session.dataTask(with: request) { data, response, error in
           if let error = error {
               DispatchQueue.main.async {
                   result(FlutterError(code: "STATUS_ERROR", message: error.localizedDescription, details: nil))

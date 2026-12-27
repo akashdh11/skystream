@@ -1,0 +1,282 @@
+# TorrServer's artifacts, built from the commit being built: the six desktop
+# binaries, the Android library and (when asked) the iOS xcframework, each
+# uploaded as torrserver-<part>-<key> (a tarball and its SHA256SUMS), where
+# <key> is scripts/go_artifacts_key.sh's. Nothing built is committed: ci.yml,
+# preview.yml and release.yml call this workflow and their build jobs put the
+# one artifact their target uses in place (.github/actions/torrserver), and a
+# local tree builds them (packages/flutter_torrent_server/build_libs.sh) or
+# fetches master's (scripts/fetch_go_artifacts.sh).
+#
+# A caller's jobs `need` this whole call: a gate or a build that fails stops
+# every app build, so no app ships without its TorrServer. A skipped iOS job
+# (ios: false) leaves the call green.
+name: Go Artifacts
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit or branch to build; empty for the caller's own.
+        type: string
+        default: ''
+      ios:
+        description: Build the iOS xcframework too, on a macOS runner.
+        type: boolean
+        default: false
+    outputs:
+      key:
+        description: The artifacts' key; every artifact's name ends in -<key>.
+        value: ${{ jobs.artifacts.outputs.key }}
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: go1.26.10
+
+jobs:
+  # The Go module's own checks. go_src vendors its dependencies; go_src/mobile
+  # (the phones' build) does not, and both go.sum files are verified.
+  gates:
+    name: Go Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/flutter_torrent_server/go_src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: packages/flutter_torrent_server/go_src/go.mod
+          cache-dependency-path: |
+            packages/flutter_torrent_server/go_src/go.sum
+            packages/flutter_torrent_server/go_src/mobile/go.sum
+
+      - name: Modules
+        run: |
+          set -euo pipefail
+          go mod verify
+          go mod tidy -diff
+          (cd mobile && go mod tidy -diff)
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # With the race detector: a race in TorrServer is a fatal error in the
+      # app's own process on Android and iOS.
+      - name: Test (race)
+        run: go test -race ./...
+
+      # Only advisories the code reaches fail the job.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+      # The phones and the desktops link the same modules at the same
+      # versions: go_src/mobile/go.mod's engine `replace` must follow go.mod's.
+      - name: One Dependency Set
+        run: |
+          set -euo pipefail
+          list='{{with .Module}}{{if and (not .Main) (ne .Path "server")}}{{.Path}} {{.Version}}{{end}}{{end}}'
+          go list -deps -f "$list" ./bindings | sort -u > "$RUNNER_TEMP/desktop.txt"
+          (cd mobile && go list -deps -f "$list" server/bindings) | sort -u > "$RUNNER_TEMP/mobile.txt"
+          diff "$RUNNER_TEMP/desktop.txt" "$RUNNER_TEMP/mobile.txt"
+
+  artifacts:
+    name: Go Artifacts (desktop, Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: packages/flutter_torrent_server/go_src/go.mod
+          cache-dependency-path: |
+            packages/flutter_torrent_server/go_src/go.sum
+            packages/flutter_torrent_server/go_src/mobile/go.sum
+      # gomobile compiles the Android library's Java with javac; the key
+      # (go_artifacts_key.sh) names this JDK.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install the Pinned NDK
+        run: |
+          set -euo pipefail
+          ndk=$(sed -n 's/^NDK_VERSION=//p' packages/flutter_torrent_server/build_libs.sh)
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: Key
+        id: key
+        run: echo "key=$(bash scripts/go_artifacts_key.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: bash packages/flutter_torrent_server/build_libs.sh desktop android
+
+      # One tarball per part, with the sums of the files in it: tar keeps the
+      # executable bit that an artifact upload drops.
+      - name: Pack
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          pkg=packages/flutter_torrent_server
+          out=$RUNNER_TEMP/out
+          pack() { # NAME PATH...
+            mkdir -p "$out/$1"
+            tar -cf "$out/$1/$1.tar" -C "$pkg" "${@:2}"
+            (cd "$pkg" && find "${@:2}" -type f | LC_ALL=C sort | while read -r f; do sha256sum "$f"; done) \
+              > "$out/$1/SHA256SUMS"
+          }
+          for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
+            bin=TorrServer-$t
+            [ "${t%%-*}" = windows ] && bin=$bin.exe
+            pack "torrserver-$t-$KEY" "assets/torrserver/$bin"
+          done
+          pack "torrserver-android-$KEY" android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar
+          mkdir -p "$out/torrserver-sums-$KEY"
+          cp "$pkg/build/go-artifacts/SHA256SUMS" "$pkg/build/go-artifacts/BUILDINFO" "$out/torrserver-sums-$KEY/"
+          cat "$pkg/build/go-artifacts/BUILDINFO"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-darwin-amd64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-darwin-amd64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-darwin-arm64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-darwin-arm64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-linux-amd64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-linux-amd64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-linux-arm64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-linux-arm64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-windows-amd64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-windows-amd64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      # Built though nothing ships it yet (no libmpv for Windows on ARM64): cheap,
+      # and ready when that changes.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-windows-arm64-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-windows-arm64-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-android-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-android-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-sums-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-sums-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+
+  # The xcframework needs Xcode. The desktop binaries are built here too, so
+  # the reproducible job can compare two hosts' bytes.
+  ios:
+    name: Go Artifacts (iOS)
+    if: inputs.ios
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: packages/flutter_torrent_server/go_src/go.mod
+          cache-dependency-path: |
+            packages/flutter_torrent_server/go_src/go.sum
+            packages/flutter_torrent_server/go_src/mobile/go.sum
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.3'
+
+      - name: Key
+        id: key
+        run: echo "key=$(bash scripts/go_artifacts_key.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: bash packages/flutter_torrent_server/build_libs.sh desktop ios
+
+      - name: Pack
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          pkg=packages/flutter_torrent_server
+          out=$RUNNER_TEMP/out
+          name=torrserver-ios-$KEY
+          mkdir -p "$out/$name" "$out/torrserver-macos-sums-$KEY"
+          tar -cf "$out/$name/$name.tar" -C "$pkg" ios/TorrServer.xcframework
+          (cd "$pkg" && find ios/TorrServer.xcframework -type f | LC_ALL=C sort |
+            while read -r f; do shasum -a 256 "$f"; done) > "$out/$name/SHA256SUMS"
+          cp "$pkg/build/go-artifacts/SHA256SUMS" "$pkg/build/go-artifacts/BUILDINFO" "$out/torrserver-macos-sums-$KEY/"
+          cat "$pkg/build/go-artifacts/BUILDINFO"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-ios-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-ios-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: torrserver-macos-sums-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/out/torrserver-macos-sums-${{ steps.key.outputs.key }}
+          retention-days: 90
+          if-no-files-found: error
+
+  # The same tree gives the same desktop bytes on Linux and on macOS: a build
+  # that depends on its host would show here first.
+  reproducible:
+    name: Go Artifacts Reproducible
+    needs: [artifacts, ios]
+    if: inputs.ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: torrserver-sums-${{ needs.artifacts.outputs.key }}
+          path: ${{ runner.temp }}/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: torrserver-macos-sums-${{ needs.artifacts.outputs.key }}
+          path: ${{ runner.temp }}/macos
+      - name: Compare
+        run: |
+          set -euo pipefail
+          grep ' assets/torrserver/' "$RUNNER_TEMP/linux/SHA256SUMS" > "$RUNNER_TEMP/linux.txt"
+          grep ' assets/torrserver/' "$RUNNER_TEMP/macos/SHA256SUMS" > "$RUNNER_TEMP/macos.txt"
+          diff "$RUNNER_TEMP/linux.txt" "$RUNNER_TEMP/macos.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/linux.txt") desktop binaries, the same bytes on both hosts"

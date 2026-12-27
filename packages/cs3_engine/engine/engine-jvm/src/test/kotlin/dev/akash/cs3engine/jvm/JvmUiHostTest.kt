@@ -10,6 +10,8 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.webkit.WebView
+import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedCallback
 import com.lagradost.cloudstream3.CommonActivity
 import dev.akash.cs3engine.host.HostHooks
 import dev.akash.cs3engine.stubs.MainThread
@@ -204,7 +206,7 @@ class JvmUiHostTest {
 
     @Test
     fun `a page window its extension made invisible isn't the person's while they wait - it's sorted as the background's`() = runBlocking {
-        // Faselhd's link resolver and MyCima's cookie fetch size their dialog 1×1 (the final review); alpha 0 hides one too.
+        // Fernelhd's link resolver and MyCora's cookie fetch size their dialog 1×1 (the final review); alpha 0 hides one too.
         val tiny = AtomicBoolean()
         val clear = AtomicBoolean()
         // Its links, as the engine runs them: a call the person waits on.
@@ -260,6 +262,230 @@ class JvmUiHostTest {
         assertTrue(stubborn.isShowing, "Back leaves a window that isn't cancelable")
         closed(session, "closed")
         assertFalse(stubborn.isShowing)
+    }
+
+    @Test
+    fun `Back goes a step back in a page as long as the page takes it, and the app is told both`() {
+        lateinit var window: Dialog
+        val pages = ArrayDeque(listOf("all films", "a film", "an episode"))
+        val session = open {
+            window = ComponentDialog(Context()).apply {
+                val words = TextView(context).apply { text = pages.last() }
+                setContentView(words)
+                onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() {
+                        pages.removeLast()
+                        words.text = pages.last()
+                        isEnabled = pages.size > 1
+                    }
+                })
+            }
+            window.show()
+        }
+        fun shows(page: String) = windows(session) { texts(it) == listOf(page) }.single()
+        fun back() = runBlocking { ui.act(session, all(windows(session) { true }).first()["id"] as Int, "close", null) }
+        assertEquals(listOf(true, null), shows("an episode").let { listOf(it["takesBack"], it["stepsBack"]) })
+        back()
+        assertEquals(listOf(true, 1), shows("a film").let { listOf(it["takesBack"], it["stepsBack"]) })
+        back()
+        assertEquals(listOf(null, 2), shows("all films").let { listOf(it["takesBack"], it["stepsBack"]) })
+        assertTrue(window.isShowing)
+        back()
+        closed(session, "closed")
+        assertFalse(window.isShowing)
+    }
+
+    @Test
+    fun `a key listener that turns pages gets each Back, and the one it leaves alone closes the dialog`() {
+        lateinit var window: Dialog
+        val pages = ArrayDeque(listOf("all films", "a film", "an episode"))
+        val session = open {
+            window = Dialog(Context()).apply {
+                val words = TextView(context).apply { text = pages.last() }
+                setContentView(words)
+                setOnKeyListener { _, code, event ->
+                    if (code != KeyEvent.KEYCODE_BACK || pages.size == 1) return@setOnKeyListener false
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        pages.removeLast()
+                        words.text = pages.last()
+                    }
+                    true
+                }
+            }
+            window.show()
+        }
+        fun told(page: String) = windows(session) { texts(it) == listOf(page) }.single().let { listOf(it["takesBack"], it["stepsBack"]) }
+        fun back() = runBlocking { ui.act(session, all(windows(session) { true }).first()["id"] as Int, "close", null) }
+        assertEquals(listOf(true, null), told("an episode"))
+        back()
+        assertEquals(listOf(true, 1), told("a film"))
+        back()
+        assertEquals(listOf(true, 2), told("all films"))
+        assertTrue(window.isShowing)
+        back()
+        closed(session, "closed")
+        assertFalse(window.isShowing)
+    }
+
+    @Test
+    fun `a dialog that isn't cancelable stays when its key listener leaves Back alone, and the next Back is the app's`() {
+        lateinit var stubborn: Dialog
+        val session = open {
+            stubborn = dialog("Pick one").apply {
+                setCancelable(false)
+                setOnKeyListener { _, _, _ -> false }
+                setContentView(TextView(context).apply { text = "Pick one"; setOnClickListener {} })
+            }
+        }
+        val root = all(windows(session) { it.single()["takesBack"] == true }).first()["id"] as Int
+        runBlocking { ui.act(session, root, "close", null) }
+        windows(session) { it.single()["takesBack"] == null }
+        assertTrue(stubborn.isShowing)
+        runBlocking { ui.act(session, root, "click", null) }
+        assertEquals(null, windows(session) { it.single()["takesBack"] == true }.single()["stepsBack"], "the person went on in it")
+        runBlocking { ui.close(session, force = false) }
+        closed(session, "closed")
+    }
+
+    @Test
+    fun `a dialog with a Back of its own gets each, and it stays the page's`() {
+        lateinit var window: Dialog
+        val session = open {
+            var at = 1
+            val words = TextView(Context()).apply { text = "a film" }
+            window = object : Dialog(Context()) {
+                override fun onBackPressed() = if (at-- == 0) dismiss() else words.setText("all films")
+            }
+            window.setContentView(words)
+            window.show()
+        }
+        fun back() = runBlocking { ui.act(session, all(windows(session) { true }).first()["id"] as Int, "close", null) }
+        windows(session) { it.single()["takesBack"] == true }
+        back()
+        assertEquals(listOf(true, 1), windows(session) { texts(it) == listOf("all films") }.single().let { listOf(it["takesBack"], it["stepsBack"]) })
+        back()
+        closed(session, "closed")
+        assertFalse(window.isShowing)
+    }
+
+    /** A window with [pages] inside each other, each a view of its own: Back goes to the one before. */
+    private fun paged(vararg pages: String) = ComponentDialog(Context()).apply {
+        var at = pages.lastIndex
+        fun turn() = setContentView(TextView(context).apply { text = pages[at] })
+        turn()
+        onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                at--
+                turn()
+                isEnabled = at > 0
+            }
+        })
+    }
+
+    @Test
+    fun `two quick Backs are two steps, though the second names the view of the page that went`() {
+        lateinit var window: Dialog
+        val session = open { window = paged("all films", "a film", "an episode"); window.show() }
+        val root = all(windows(session) { texts(it) == listOf("an episode") }).first()["id"] as Int
+        runBlocking { repeat(2) { ui.act(session, root, "close", null) } }
+        windows(session) { texts(it) == listOf("all films") }
+        assertTrue(window.isShowing)
+    }
+
+    @Test
+    fun `Back in Support's window with a key listener goes behind Support, and the listener isn't asked`() {
+        val window = onMain {
+            dialog("Support us").apply { setOnKeyListener { _, code, _ -> (code == KeyEvent.KEYCODE_BACK).also { if (it) dismiss() } } }
+        }
+        drainMain()
+        kept(listOf("Support us"))
+        val session = runBlocking { ui.openPopups(plugin) }["session"] as Int
+        runBlocking { ui.act(session, all(windows(session) { it.single()["takesBack"] == true }).first()["id"] as Int, "close", null) }
+        closed(session, "closed")
+        keptNow(listOf("Support us"))
+        assertTrue(onMain { window.isShowing }, "still the extension's")
+        onMain { window.dismiss() }
+    }
+
+    @Test
+    fun `Back in a page inside Support's window goes to the one before, and only then behind Support`() {
+        // It has a key listener as well, which isn't asked: it would close the window for good.
+        val window = onMain { paged("Support us", "How it works").also { it.setOnKeyListener { _, _, _ -> it.dismiss(); true }; it.show() } }
+        drainMain()
+        kept(listOf("How it works"))
+        val session = runBlocking { ui.openPopups(plugin) }["session"] as Int
+        fun back(page: String) = runBlocking { ui.act(session, all(windows(session) { texts(it) == listOf(page) }).first()["id"] as Int, "close", null) }
+        back("How it works")
+        assertEquals(1, windows(session) { texts(it) == listOf("Support us") }.single()["stepsBack"])
+        back("Support us")
+        closed(session, "closed")
+        keptNow(listOf("Support us"))
+        assertTrue(onMain { window.isShowing }, "still the extension's")
+        onMain { window.dismiss() }
+    }
+
+    @Test
+    fun `closed as a whole, a screen goes from any page, also one that swallows Back`() {
+        lateinit var window: Dialog
+        val session = open {
+            window = ComponentDialog(Context()).apply {
+                setContentView(TextView(context).apply { text = "Wait" })
+                onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() = Unit
+                })
+            }
+            window.show()
+        }
+        val root = all(windows(session) { it.single()["takesBack"] == true }).first()["id"] as Int
+        repeat(2) { runBlocking { ui.act(session, root, "close", null) } }
+        Thread.sleep(200)
+        assertTrue(window.isShowing)
+        assertEquals(null, windows(session) { true }.single()["stepsBack"], "it did nothing by it")
+        runBlocking { ui.close(session, force = false) }
+        closed(session, "closed")
+        assertFalse(window.isShowing)
+    }
+
+    /** Settings that ask on each Back, in a window that a press on its words answers with a no. */
+    private fun asking(questions: MutableList<Dialog>) = object : Dialog(Context()) {
+        @Deprecated("Deprecated in Java")
+        override fun onBackPressed() {
+            questions += Dialog(Context()).apply {
+                setContentView(TextView(context).apply { text = "Save first?"; setOnClickListener { dismiss() } })
+                show()
+            }
+        }
+    }.apply {
+        setContentView(TextView(context).apply { text = "Settings" })
+        show()
+    }
+
+    @Test
+    fun `a question the extension asks as its window closes stays, and closing again ends all of it`() {
+        for (goesByItself in listOf(false, true)) {
+            lateinit var window: Dialog
+            val questions = CopyOnWriteArrayList<Dialog>()
+            val session = open { window = asking(questions) }
+            fun close() = runBlocking { ui.close(session, force = false) }
+            close()
+            val asked = windows(session) { texts(it) == listOf("Settings", "Save first?") }
+            Thread.sleep(600)
+            assertTrue(window.isShowing && questions.single().isShowing, "both wait for the answer")
+
+            // Answered with a no, it is asked again the next time.
+            val question = all(asked).first { it["text"] == "Save first?" }["id"] as Int
+            runBlocking { ui.act(session, question, "click", null) }
+            assertFalse(questions.single().isShowing)
+            close()
+            Thread.sleep(600)
+            assertTrue(window.isShowing && questions[1].isShowing, "a second question")
+
+            // Nothing holds it now, not even another question: one may go by itself, and come at every close.
+            if (goesByItself) onMain { questions[1].dismiss() }
+            close()
+            closed(session, "closed")
+            assertFalse(window.isShowing || questions.any { it.isShowing })
+        }
     }
 
     @Test
@@ -537,8 +763,8 @@ class JvmUiHostTest {
 
     @Test
     fun `a window that asks for the whole screen says so, with the screen kept on and its extension's orientation`() {
-        // Phase 7c's §1 and §5: Ayu's games make their dialog with Theme.Black.NoTitleBar.Fullscreen (16973834), keep the
-        // screen on, and turn the activity to sensor landscape (6) first; Comix's reader sets FLAG_FULLSCREEN on its
+        // Phase 7c's §1 and §5: Aro's games make their dialog with Theme.Black.NoTitleBar.Fullscreen (16973834), keep the
+        // screen on, and turn the activity to sensor landscape (6) first; Comiqo's reader sets FLAG_FULLSCREEN on its
         // window, here after it shows (the flags are read again when they change).
         val before = CommonActivity.activity
         val activity = Activity()
@@ -572,7 +798,7 @@ class JvmUiHostTest {
 
     @Test
     fun `Back reaches a window's own key listener first - one that takes it keeps its window, one that doesn't backs it`() {
-        // Phase 7c's §3 and Review Focus 5: Ayu's Zelda takes only Back's down, its Pokémon only the up; either keeps the
+        // Phase 7c's §3 and Review Focus 5: Aro's Zelda takes only Back's down, its Pokémon only the up; either keeps the
         // window (the game pauses and saves, then closes itself on the second Back).
         lateinit var zelda: Dialog
         lateinit var pokemon: Dialog

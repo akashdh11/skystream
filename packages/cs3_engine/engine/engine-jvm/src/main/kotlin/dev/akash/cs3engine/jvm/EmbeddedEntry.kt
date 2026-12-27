@@ -32,7 +32,15 @@ object EmbeddedEntry {
     @JvmStatic
     fun submit(token: Long, requestJson: String) {
         val engine = engine ?: error("EmbeddedEntry.start() was not called")
-        requests.launch { reply(token, engine.respond(requestJson)) }
+        requests.launch {
+            // Even a request whose error couldn't be written answers: the app is waiting on its token.
+            val response = try {
+                engine.respond(requestJson)
+            } catch (t: Throwable) {
+                Engine.answerFailure(requestJson, t)
+            }
+            reply(token, response)
+        }
     }
 
     /** Passes an event to the app. */

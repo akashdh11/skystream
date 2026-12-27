@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     kotlin("jvm") version "2.4.0" apply false
+    kotlin("plugin.compose") version "2.4.0" apply false
 }
 
 // Java 11 bytecode runs everywhere the engine does: desktop JDKs, the iOS

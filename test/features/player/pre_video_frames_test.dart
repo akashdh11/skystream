@@ -1,25 +1,26 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
-import 'package:skystream/core/extensions/base_provider.dart';
-import 'package:skystream/core/extensions/extension_manager.dart';
+import 'package:intl/intl.dart' show toBeginningOfSentenceCase;
+import 'package:nightfall/nightfall.dart' show NfSpinner;
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_extensions/sky_extensions.dart' show CallScope;
 import 'package:skystream/core/storage/history_repository.dart';
+import 'package:skystream/features/player/data/registry/base_provider.dart';
+import 'package:skystream/features/player/data/registry/extension_manager.dart';
 import 'package:skystream/features/player/domain/playback_recovery.dart'
     show kFirstFrameDeadline;
-import 'package:skystream/features/player/presentation/vlc/player_startup_view.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/screen/startup_view.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
 
-import 'fake_vlc_engine.dart';
+import 'support/engine_driver.dart';
 import 'vlc_screen_harness.dart';
 
 /// The one view the player shows before there is a video: getting links,
@@ -33,11 +34,13 @@ import 'vlc_screen_harness.dart';
 /// opening as one widget. And the list's rows are live: a pick during the
 /// check is honoured, and failover walks past a row the check found dead.
 ///
-/// `_fullscreenAvailable` asks dart:io's Platform, so on every host these
-/// tests run on (macOS, Linux, Windows) the double-click layer is present.
+/// The platform these tests run as has a window to toggle
+/// (`PlayerCapabilities.fullscreen`), so the double-click layer is present.
 const MethodChannel _window = MethodChannel('window_manager');
 
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   /// Every `setFullScreen` the window was asked for, in order.
   late List<bool> fullScreenRequests;
 
@@ -99,11 +102,7 @@ void main() {
     StreamResult(url: 'https://cdn.test/two.mkv', source: 'Two'),
   ];
 
-  String? openedUri(FakeVlcEngine engine) {
-    final calls = engine.callsTo('setSource');
-    if (calls.isEmpty) return null;
-    return (calls.last.arguments as Map)['uri'] as String?;
-  }
+  String? openedUri() => engineOpens().lastOrNull?.url;
 
   /// Two clicks inside the double-click window, then long enough for the
   /// recogniser's timers to lapse so none is left pending.
@@ -114,72 +113,79 @@ void main() {
     await tester.pump(kDoubleTapTimeout);
   }
 
-  for (final isTv in <bool>[false, true]) {
-    testWidgets(
-      'Back does not move from resolving, to opening, to playing '
-      '(${isTv ? 'television' : 'phone and desktop'})',
-      variant: texturePlatform,
-      (tester) async {
-        final streams = Completer<List<StreamResult>>();
-        await pumpResolving(tester, streams: streams.future, isTv: isTv);
+  testWidgets(
+    'Back does not move from resolving, to opening, to playing',
+    variant: texturePlatform,
+    (tester) async {
+      final streams = Completer<List<StreamResult>>();
+      await pumpResolving(tester, streams: streams.future);
+      expect(
+        engineSurface,
+        findsNothing,
+        reason: 'the plugin has not answered, so this is the resolving frame',
+      );
+      // The top-left corner rather than the whole rect: a focused button wears a
+      // 2px ring that grows its box, and play/pause has the focus once the
+      // controls are up.
+      final resolving = tester.getTopLeft(find.byKey(PlayerKeys.startupBack));
 
-        expect(
-          find.byType(VlcPlayer),
-          findsNothing,
-          reason: 'the plugin has not answered, so this is the resolving frame',
-        );
-        if (isTv) {
-          expect(
-            FocusManager.instance.primaryFocus?.context
-                ?.findAncestorWidgetOfExactType<PlayerBackButton>(),
-            isNotNull,
-            reason: 'with nothing else on the frame, Back takes the remote',
-          );
-        }
-        // The top-left corner rather than the whole rect: a focused button
-        // wears a 2px ring that grows its box, and Back is focused here on a
-        // television while play/pause is once the controls are up.
-        final resolving = tester.getTopLeft(find.byType(PlayerBackButton));
+      // A bare path: one candidate, so there is no health probe to answer.
+      streams.complete(const <StreamResult>[
+        StreamResult(url: '/sources/film.mkv', source: '1080p'),
+      ]);
+      await settle(tester);
 
-        // A bare path: one candidate, so there is no health probe to answer.
-        streams.complete(const <StreamResult>[
-          StreamResult(url: '/sources/film.mkv', source: '1080p'),
-        ]);
-        await settle(tester);
+      expect(find.byKey(openingOverlayKey), findsOneWidget);
+      final opening = tester.getTopLeft(
+        find.descendant(
+          of: find.byKey(openingOverlayKey),
+          matching: find.byKey(PlayerKeys.startupBack),
+        ),
+      );
 
-        expect(find.byKey(openingOverlayKey), findsOneWidget);
-        final opening = tester.getTopLeft(
+      await sendFirstFrame(tester);
+
+      expect(find.byKey(openingOverlayKey), findsNothing);
+      expect(resolving, opening, reason: 'Back jumped when the links had come');
+      expect(
+        opening,
+        tester.getTopLeft(
           find.descendant(
-            of: find.byKey(openingOverlayKey),
-            matching: find.byType(PlayerBackButton),
+            of: find.byKey(PlayerKeys.topBar),
+            matching: find.byKey(PlayerKeys.backButton),
           ),
-        );
+        ),
+        reason: 'Back jumped when the controls took over from opening',
+      );
 
-        await sendFirstFrame(tester);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
-        expect(find.byKey(openingOverlayKey), findsNothing);
-        final playing = tester.getTopLeft(
-          find.descendant(
-            of: find.byType(PlayerTopBar),
-            matching: find.byType(PlayerBackButton),
-          ),
-        );
+  testWidgets(
+    'on a TV no button to leave with stands there, so that a second OK on Play, '
+    'or an arrow, leaves nothing',
+    variant: texturePlatform,
+    (tester) async {
+      await pumpResolving(
+        tester,
+        streams: Completer<List<StreamResult>>().future,
+        isTv: true,
+      );
+      expect(find.byKey(PlayerKeys.startupBack), findsNothing);
+      for (final key in [
+        LogicalKeyboardKey.select,
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.select,
+      ]) {
+        await tester.sendKeyEvent(key, platform: 'android');
+        await tester.pump();
+      }
+      expect(find.byKey(PlayerKeys.startupView), findsOneWidget);
 
-        expect(
-          resolving,
-          playing,
-          reason: 'Back jumped when the controls took over from resolving',
-        );
-        expect(
-          opening,
-          playing,
-          reason: 'Back jumped when the controls took over from opening',
-        );
-
-        await tester.pumpWidget(const SizedBox());
-      },
-    );
-  }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets(
     'a double-click on the resolving frame toggles full screen, even on the '
@@ -190,7 +196,7 @@ void main() {
         tester,
         streams: Completer<List<StreamResult>>().future,
       );
-      final spinner = tester.getCenter(find.byType(CircularProgressIndicator));
+      final spinner = tester.getCenter(find.byType(NfSpinner));
 
       await tester.tapAt(spinner);
       await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
@@ -242,12 +248,10 @@ void main() {
         streams: Completer<List<StreamResult>>().future,
         pushed: true,
       );
-      final route = ModalRoute.of(
-        tester.element(find.byType(VlcPlayerScreen)),
-      )!;
+      final route = ModalRoute.of(tester.element(find.byType(PlayerScreen)))!;
       expect(route.isCurrent, isTrue);
 
-      await tester.tap(find.byType(PlayerBackButton));
+      await tester.tap(find.byKey(PlayerKeys.startupBack));
       await tester.pump();
 
       expect(
@@ -279,7 +283,7 @@ void main() {
   );
 
   PlayerStartupView startupView(WidgetTester tester) =>
-      tester.widget<PlayerStartupView>(find.byType(PlayerStartupView));
+      tester.widget<PlayerStartupView>(find.byKey(PlayerKeys.startupView));
 
   // With the list up, its rows already say Checking… and Opening…; a status
   // line repeating them was noise. It is kept for what rows cannot say.
@@ -389,15 +393,15 @@ void main() {
         streams.complete(probed);
         await settle(tester);
 
-        expect(find.byType(VlcPlayer), findsNothing, reason: 'still checking');
-        final checking = tester.state(find.byType(PlayerStartupView));
+        expect(engineSurface, findsNothing, reason: 'still checking');
+        final checking = tester.state(find.byKey(PlayerKeys.startupView));
 
         held.complete();
         await settle(tester);
 
-        expect(find.byType(VlcPlayer), findsOneWidget, reason: 'now opening');
+        expect(engineSurface, findsOneWidget, reason: 'now opening');
         expect(
-          identical(tester.state(find.byType(PlayerStartupView)), checking),
+          identical(tester.state(find.byKey(PlayerKeys.startupView)), checking),
           isTrue,
         );
 
@@ -406,36 +410,35 @@ void main() {
     },
   );
 
-  // Spec 1.8: libVLC and its output are created while the route animates
+  // Spec 1.8: the engine and its output are created while the route animates
   // and the links resolve, not after them.
   testWidgets(
     'the native player is created while the links resolve, offstage until '
     'the media is handed over',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final client = MockClient((request) async => http.Response('', 200));
 
       await http.runWithClient(() async {
         final streams = Completer<List<StreamResult>>();
         await pumpResolving(tester, streams: streams.future);
 
-        expect(engine.callsTo('create'), hasLength(1));
-        expect(engine.callsTo('setSource'), isEmpty);
-        expect(find.byType(VlcPlayer, skipOffstage: false), findsOneWidget);
-        expect(find.byType(VlcPlayer), findsNothing, reason: 'offstage');
+        expect(enginesMade(), 1);
+        expect(engineOpens(), isEmpty);
+        expect(engineSurfaceAnywhere, findsOneWidget);
+        expect(engineSurface, findsNothing, reason: 'offstage');
 
         streams.complete(probed);
         await settle(tester);
 
-        expect(openedUri(engine), 'https://cdn.test/zero.mkv');
+        expect(openedUri(), 'https://cdn.test/zero.mkv');
         expect(
-          engine.callsTo('create'),
-          hasLength(1),
+          enginesMade(),
+          1,
           reason: 'the player made early is the one that opens the media',
         );
-        expect(find.byType(VlcPlayer), findsOneWidget);
+        expect(engineSurface, findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       }, () => client);
@@ -446,8 +449,7 @@ void main() {
     'a row selected while the check runs is the row that opens',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final held = Completer<void>();
       final client = MockClient((request) async {
         await held.future;
@@ -459,13 +461,13 @@ void main() {
         await pumpResolving(tester, streams: streams.future);
         streams.complete(probed);
         await settle(tester);
-        expect(openedUri(engine), isNull, reason: 'the check is still out');
+        expect(openedUri(), isNull, reason: 'the check is still out');
 
         await tester.tap(find.byKey(PlayerStartupView.rowKey(2)));
         await settle(tester);
 
         expect(
-          openedUri(engine),
+          openedUri(),
           'https://cdn.test/two.mkv',
           reason: 'the check would have opened Zero; the viewer chose Two',
         );
@@ -484,8 +486,7 @@ void main() {
     'a row picked from past the top three is checked while it opens',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final fourAnswers = Completer<void>();
       // Answers the way a media server does, serving the probe's range: a
       // plain 200 would say the server ignores ranges, which the row calls
@@ -514,7 +515,7 @@ void main() {
         await settle(tester);
         Finder inRow(int index, String text) => find.descendant(
           of: find.byKey(PlayerStartupView.rowKey(index)),
-          matching: find.text(text),
+          matching: find.textContaining(text),
         );
         expect(
           inRow(4, l10n.playerSourceChecking),
@@ -526,17 +527,20 @@ void main() {
         await settle(tester);
 
         expect(
-          openedUri(engine),
+          openedUri(),
           'https://cdn.test/four.mkv',
           reason: 'the check runs alongside the open, not in front of it',
         );
-        expect(inRow(4, l10n.playerSourceChecking), findsOneWidget);
         expect(inRow(4, l10n.playerSourceOpening), findsOneWidget);
+        // Its line has the word that counts, and what the check says is read out.
+        String heard() =>
+            tester.getSemantics(find.byKey(PlayerStartupView.rowKey(4))).label;
+        expect(heard(), contains(l10n.playerSourceChecking));
 
         fourAnswers.complete();
         await settle(tester);
 
-        expect(inRow(4, l10n.playerSourceReachable), findsOneWidget);
+        expect(heard(), contains(l10n.playerSourceReachable));
 
         await tester.pumpWidget(const SizedBox());
       }, () => client);
@@ -569,7 +573,7 @@ void main() {
 
   Finder rowText(int index, String text) => find.descendant(
     of: find.byKey(PlayerStartupView.rowKey(index)),
-    matching: find.text(text),
+    matching: find.textContaining(text),
   );
 
   testWidgets(
@@ -577,28 +581,28 @@ void main() {
     'vouched for',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
 
       await http.runWithClient(() async {
         final l10n = await AppLocalizations.delegate.load(const Locale('en'));
         await pumpFive(tester);
-        expect(openedUri(engine), 'https://cdn.test/zero.mkv');
+        expect(openedUri(), 'https://cdn.test/zero.mkv');
 
         await tester.tap(find.byKey(PlayerStartupView.rowKey(4)));
         await settle(tester);
 
         expect(
-          openedUri(engine),
+          openedUri(),
           'https://cdn.test/zero.mkv',
           reason: 'back to a source the check vouched for, not on to Three',
         );
-        expect(rowText(4, l10n.unknown), findsOneWidget);
-        expect(rowText(4, l10n.playerSourceUnplayable), findsOneWidget);
         expect(
-          find.text('Four · ${l10n.playerReasonNoAnswer}'),
+          rowText(4, toBeginningOfSentenceCase(l10n.playerReasonNoAnswer)),
           findsOneWidget,
+          reason: 'it says why, and not "Unknown" or "Unplayable" too',
         );
+        expect(rowText(4, l10n.playerSourceUnplayable), findsNothing);
+        expect(rowText(4, l10n.unknown), findsNothing);
 
         // Picked again, it opens: the check has had its say once, and a slow
         // host it wrongly failed has to stay playable.
@@ -606,7 +610,7 @@ void main() {
         await tester.tap(find.byKey(PlayerStartupView.rowKey(4)));
         await settle(tester);
 
-        expect(openedUri(engine), 'https://cdn.test/four.mkv');
+        expect(openedUri(), 'https://cdn.test/four.mkv');
         expect(rowText(4, l10n.playerSourceOpening), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
@@ -618,23 +622,22 @@ void main() {
     'a picture before the check answers keeps the source',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final fourAnswers = Completer<void>();
 
       await http.runWithClient(() async {
         await pumpFive(tester);
         await tester.tap(find.byKey(PlayerStartupView.rowKey(4)));
         await settle(tester);
-        expect(openedUri(engine), 'https://cdn.test/four.mkv');
+        expect(openedUri(), 'https://cdn.test/four.mkv');
         await sendFirstFrame(tester);
-        final opens = engine.callsTo('setSource').length;
+        final opens = engineOpens().length;
 
         fourAnswers.complete();
         await settle(tester);
 
         expect(
-          engine.callsTo('setSource'),
+          engineOpens(),
           hasLength(opens),
           reason: 'a source on screen was reached, whatever the probe says',
         );
@@ -648,8 +651,7 @@ void main() {
     'with nowhere vouched for to go, the only source keeps opening',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final client = MockClient((request) async {
         if (request.method == 'HEAD') return http.Response('', 404);
         throw http.ClientException('refused', request.url);
@@ -664,10 +666,10 @@ void main() {
         ]);
         await settle(tester);
 
-        expect(openedUri(engine), 'https://cdn.test/only.mkv');
-        expect(engine.callsTo('setSource'), hasLength(1));
+        expect(openedUri(), 'https://cdn.test/only.mkv');
+        expect(engineOpens(), hasLength(1));
         expect(
-          find.text(l10n.retry),
+          find.text(l10n.playerStartupTryAgain),
           findsNothing,
           reason:
               'the probe alone does not end the only hope - it is wrong '
@@ -679,12 +681,10 @@ void main() {
     },
   );
 
-  // A link can answer the check and still never produce a frame - libVLC
-  // parked on a stream it cannot start reports neither an error nor an end.
+  // A link can answer the check and still never produce a frame.
   // Each link gets [kFirstFrameDeadline] from the moment it starts opening.
-  Future<FakeVlcEngine> pumpStuckThenNext(WidgetTester tester) async {
-    final engine = FakeVlcEngine();
-    installEngineMocks(engine: engine);
+  Future<void> pumpStuckThenNext(WidgetTester tester) async {
+    installEngineMocks();
     await pumpPlayer(
       tester,
       preloadedStreams: const <StreamResult>[
@@ -692,8 +692,7 @@ void main() {
         StreamResult(url: '/sources/next.mkv', source: 'Next'),
       ],
     );
-    expect(openedUri(engine), endsWith('stuck.mkv'));
-    return engine;
+    expect(openedUri(), endsWith('stuck.mkv'));
   }
 
   Future<void> waitSeconds(WidgetTester tester, int seconds) async {
@@ -702,27 +701,31 @@ void main() {
     }
   }
 
-  for (final state in <String>['buffering', 'opening', 'stopped', 'paused']) {
+  // Paused at zero has its picture there: "the first ready is the picture, also
+  // at zero and paused", neutral_open_test.dart.
+  for (final state in ['buffering', 'opening']) {
     testWidgets(
       'a link that never starts is given up on after the deadline, even '
       'reported $state',
       variant: texturePlatform,
       (tester) async {
-        final engine = await pumpStuckThenNext(tester);
+        await pumpStuckThenNext(tester);
         final l10n = await AppLocalizations.delegate.load(const Locale('en'));
 
         await sendEvent(tester, snapshot(state: state, position: 0));
         await waitSeconds(tester, kFirstFrameDeadline.inSeconds - 3);
         expect(
-          openedUri(engine),
+          openedUri(),
           endsWith('stuck.mkv'),
           reason: 'still inside the deadline',
         );
 
         await waitSeconds(tester, 4);
-        expect(openedUri(engine), endsWith('next.mkv'));
+        expect(openedUri(), endsWith('next.mkv'));
         expect(
-          find.textContaining(l10n.playerReasonSourceNeverStarted),
+          find.textContaining(
+            toBeginningOfSentenceCase(l10n.playerReasonSourceNeverStarted),
+          ),
           findsOneWidget,
         );
 
@@ -735,18 +738,18 @@ void main() {
     'a picture before the deadline keeps the link',
     variant: texturePlatform,
     (tester) async {
-      final engine = await pumpStuckThenNext(tester);
+      await pumpStuckThenNext(tester);
       await sendFirstFrame(tester);
       await waitSeconds(tester, kFirstFrameDeadline.inSeconds + 2);
 
-      expect(openedUri(engine), endsWith('stuck.mkv'));
+      expect(openedUri(), endsWith('stuck.mkv'));
 
       await sendEvent(tester, snapshot(state: 'paused'));
       await tester.pumpWidget(const SizedBox());
     },
   );
 
-  // A resume opens the source at its saved place, and libVLC reports the
+  // A resume opens the source at its saved place, and an engine may report the
   // position as zero until the new media has played anything. The drop from
   // the saved place to zero counted as the position moving - the only proof
   // of a picture the screen accepts - so the loading screen gave way to a
@@ -784,14 +787,13 @@ void main() {
   // still opening: the pick reopens at the saved place, and the engine, on
   // its way into the new source, reports zero. That counted as a picture, so
   // the loading screen went, and the new source's first moments - playing,
-  // with no length yet and nothing to seek in, which libVLC calls live - read
-  // as LIVE over a black screen.
+  // with no length yet and nothing to seek in, which reads as live - showed
+  // LIVE over a black screen.
   testWidgets(
     'a row picked while a resumed source opens keeps the loading screen up',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       final l10n = await AppLocalizations.delegate.load(const Locale('en'));
       await pumpPlayer(
         tester,
@@ -804,11 +806,11 @@ void main() {
           historyRepositoryProvider.overrideWithValue(_ResumeAtTenMinutes()),
         ],
       );
-      expect(openedUri(engine), endsWith('one.mkv'));
+      expect(openedUri(), endsWith('one.mkv'));
 
       await tester.tap(find.byKey(PlayerStartupView.rowKey(2)));
       await settle(tester);
-      expect(openedUri(engine), endsWith('three.mkv'));
+      expect(openedUri(), endsWith('three.mkv'));
 
       await sendEvent(tester, <String, Object?>{
         ...snapshot(position: 0),
@@ -827,8 +829,7 @@ void main() {
     'failover walks past a row the check found unreachable',
     variant: texturePlatform,
     (tester) async {
-      final engine = FakeVlcEngine();
-      installEngineMocks(engine: engine);
+      installEngineMocks();
       // Zero and Two answer; One refuses both the HEAD and the ranged GET.
       final client = MockClient((request) async {
         if (request.url.path == '/one.mkv') {
@@ -844,20 +845,23 @@ void main() {
         await pumpResolving(tester, streams: streams.future);
         streams.complete(probed);
         await settle(tester);
-        expect(openedUri(engine), 'https://cdn.test/zero.mkv');
+        expect(openedUri(), 'https://cdn.test/zero.mkv');
 
         // Zero dies before it ever plays.
         await sendEvent(tester, snapshot(state: 'error'));
         await settle(tester);
 
         expect(
-          openedUri(engine),
+          openedUri(),
           'https://cdn.test/two.mkv',
           reason:
               'One is next in line, but the check already found it dead, and '
               'a dead source that hangs costs the full stall deadline',
         );
-        expect(find.textContaining(l10n.sourceAttempt(3, 3)), findsOneWidget);
+        expect(
+          find.textContaining(l10n.homeSlidePosition(3, 3)),
+          findsOneWidget,
+        );
 
         await tester.pumpWidget(const SizedBox());
       }, () => client);
@@ -869,10 +873,12 @@ void main() {
 /// saved place.
 class _ResumeAtTenMinutes extends NoHistory {
   @override
-  int getPosition(String url) => 600000;
-
-  @override
-  int getDuration(String url) => 1200000;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => episode == null
+      ? (positionMs: 600000, durationMs: 1200000, updatedAtMs: 0)
+      : null;
 }
 
 /// A plugin whose `loadStreams` answers when the test says so.
@@ -887,28 +893,12 @@ class _HeldPlugin extends SkyStreamProvider {
   String get packageName => package;
   @override
   String get name => 'Held Plugin';
-  @override
-  String get mainUrl => 'https://example.com';
-  @override
-  String get version => '1.0.0';
-  @override
-  List<String> get languages => const <String>['en'];
-  @override
-  Set<ProviderType> get supportedTypes => <ProviderType>{ProviderType.movie};
 
   @override
-  Future<List<MultimediaItem>> search(
-    String query, {
-    CancelToken? cancelToken,
-  }) => throw UnimplementedError();
-  @override
-  Future<Map<String, List<MultimediaItem>>> getHome() =>
-      throw UnimplementedError();
-  @override
-  Future<MultimediaItem> getDetails(String url) => throw UnimplementedError();
-
-  @override
-  Future<List<StreamResult>> loadStreams(String url) => streams;
+  Future<List<StreamResult>> loadStreams(
+    String url, {
+    required CallScope scope,
+  }) => streams;
 }
 
 /// The extension manager with one plugin in it and no JS engine behind it.

@@ -44,7 +44,9 @@ class ChallengeBrowserPlugin : public flutter::Plugin, public PageHostApi {
   std::optional<FlutterError> SetUserAgent(int64_t page_id, const std::string& user_agent) override;
   std::optional<FlutterError> SetCapture(int64_t page_id, bool enabled) override;
   std::optional<FlutterError> SetFrame(int64_t page_id, const PageFrame* frame) override;
+  std::optional<FlutterError> SetGround(int64_t page_id, const int64_t* color) override;
   std::optional<FlutterError> Focus(int64_t page_id, bool forward) override;
+  std::optional<FlutterError> Refocus(int64_t page_id) override;
   std::optional<FlutterError> Blur(int64_t page_id) override;
   std::optional<FlutterError> SetNavigationStops(int64_t page_id,
                                                  const flutter::EncodableList& prefixes) override;

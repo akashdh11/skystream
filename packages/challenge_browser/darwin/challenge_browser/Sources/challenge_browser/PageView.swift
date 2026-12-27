@@ -83,6 +83,16 @@ final class PageContainer: NativeView {
       } else {
         window?.selectKeyView(preceding: after)
       }
+      webView.reveal()
+    #endif
+  }
+
+  /// Moves keyboard focus into the page again, where the page's own focus was: WebKit moves that only for
+  /// a focus that comes through the window's key view loop.
+  func reenter() {
+    #if os(macOS)
+      guard let webView = page?.webView, webView.superview === self else { return }
+      window?.makeFirstResponder(webView)
     #endif
   }
 

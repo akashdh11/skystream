@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_file: don't ask for the file system on iOS
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+mpv asks whether a file is on a network drive, to give it a larger cache. Apple
+wants a reason from its list for every app on iOS that calls fstatfs(), and
+none of them is this one. The Mac keeps the question: it has such drives, and
+needs no reasons.
+---
+ stream/stream_file.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/stream/stream_file.c b/stream/stream_file.c
+--- a/stream/stream_file.c
++++ b/stream/stream_file.c
+@@ -38,7 +38,16 @@
+ #include "options/m_option.h"
+ #include "options/path.h"
+ 
+-#if HAVE_BSD_FSTATFS
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
++// Apple wants a declared reason for every app on iOS that calls fstatfs(), and
++// has none for this question. No file there is on a network drive mpv could
++// know by its name.
++#define USE_BSD_FSTATFS (HAVE_BSD_FSTATFS && !TARGET_OS_IPHONE)
++
++#if USE_BSD_FSTATFS
+ #include <sys/param.h>
+ #include <sys/mount.h>
+ #endif
+@@ -198,7 +207,7 @@ char *mp_file_get_path(void *talloc_ctx, bstr url)
+     }
+ }
+ 
+-#if HAVE_BSD_FSTATFS
++#if USE_BSD_FSTATFS
+ static bool check_stream_network(int fd)
+ {
+     struct statfs fs;

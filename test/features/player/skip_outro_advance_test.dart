@@ -20,34 +20,28 @@
 library;
 
 import 'package:dio/dio.dart' show Dio;
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
 import 'package:skystream/core/services/download_service.dart';
-import 'package:skystream/core/storage/settings_repository.dart';
-import 'package:skystream/core/storage/storage_service.dart';
-import 'package:skystream/features/player/presentation/vlc/ended_card.dart';
-import 'package:skystream/features/player/presentation/vlc/next_episode_countdown.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart'
-    show PlayerActionButton;
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart'
+    show openingOverlayKey;
+import 'package:skystream/features/player/presentation/view_models/player_prompts.dart';
 import 'package:skystream/features/skip/data/intro_db_service.dart';
 import 'package:skystream/features/skip/data/skip_service.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
-import 'fake_vlc_engine.dart';
+import '../../support/memory_preferences.dart';
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
-/// Both segment sources are opt-in and off by default in the harness, so a
-/// test that wants a chip at all has to turn one on.
-class _SkipOn extends SettingsRepository {
-  _SkipOn() : super(StorageService());
-
-  @override
-  bool isIntroDbIntegrationEnabled() => true;
-
-  @override
-  bool isAnimeSkipIntegrationEnabled() => false;
-}
+/// IntroDB is on, whatever its default is.
+MemoryPreferences _skipOn() =>
+    MemoryPreferences({'introdb_integration_enabled': true});
 
 /// IntroDB, answering from the test rather than from the network. Subclassed
 /// rather than faked to an interface because the provider is typed on the
@@ -73,7 +67,8 @@ const int _durationMs = 1200000;
 
 /// The anime shape the advance exists for: credits from 16:40 to 17:40 of a
 /// 20:00 file, with a next-episode preview after them. The band ends at
-/// 88.3 %, short of the 90 % completion line.
+/// 88.3 %, which is a place to go on from still: an episode starts over from
+/// 95 % on.
 List<SkipSegment> _outroWithTail() => <SkipSegment>[
   SkipSegment(startTime: 1000, endTime: 1060, type: SkipType.outro),
 ];
@@ -84,13 +79,10 @@ List<SkipSegment> _outroToTheEnd() => <SkipSegment>[
   SkipSegment(startTime: 1100, endTime: 1195, type: SkipType.outro),
 ];
 
-void main() {
-  late FakeVlcEngine engine;
+void main() => onEveryEngine(_cases);
 
-  setUp(() {
-    engine = FakeVlcEngine();
-    installEngineMocks(engine: engine);
-  });
+void _cases() {
+  setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
   Future<AppLocalizations> english() =>
@@ -110,28 +102,36 @@ void main() {
   );
   final show = MultimediaItem(
     title: 'Show',
-    url: 'https://example.com/show',
+    // TMDB's, with an IMDb id: IntroDB is asked about it.
+    url: 'tmdb:tv:209867',
+    source: kTmdbItemSource,
+    imdbId: 'tt1234567',
     posterUrl: '',
     contentType: MultimediaContentType.series,
     episodes: [firstEpisode, lastEpisode],
     provider: 'Remote',
   );
 
-  /// Every seekTo the engine received, in milliseconds.
-  List<int> seeks() => engine
-      .callsTo('seekTo')
-      .map((call) => (call.arguments as Map)['position'] as int)
-      .toList(growable: false);
+  /// Every place the engine was sent to, in milliseconds.
+  List<int> seeks() => placesSought();
 
   /// Every media the engine was handed. One per episode opened.
-  int opens() => engine.callsTo('setSource').length;
+  int opens() => engineOpens().length;
+
+  /// Whether an advance has started: before it asks for anything, the start-up
+  /// view goes up over the outgoing picture.
+  void expectAdvancing(bool started, {String? reason}) => expect(
+    find.byKey(openingOverlayKey),
+    started ? findsOneWidget : findsNothing,
+    reason: reason,
+  );
 
   /// The show playing [episode] with real skip bands, and with the disk lookup
   /// that opens every advance held shut so a test can see whether one even
-  /// started.
+  /// started ([expectAdvancing]).
   ///
-  /// Hands back a getter: the download service is built the first time an
-  /// advance reads it, so null means no advance ever ran.
+  /// Hands back a getter: the download service is built the first time it is
+  /// asked for.
   Future<GatedDownloads? Function()> pumpShow(
     WidgetTester tester, {
     required Episode episode,
@@ -149,7 +149,7 @@ void main() {
         downloadServiceProvider.overrideWith(
           (ref) => downloads = GatedDownloads(ref),
         ),
-        settingsRepositoryProvider.overrideWithValue(_SkipOn()),
+        preferencesProvider.overrideWithValue(_skipOn()),
         introDbServiceProvider.overrideWithValue(_FixedSegments(segments)),
       ],
     );
@@ -167,15 +167,25 @@ void main() {
     await sendEvent(tester, snapshot(position: ms, duration: _durationMs));
   }
 
-  Finder chip() => find.byType(PlayerActionButton);
-  Finder card() => find.byType(NextEpisodeCountdown);
+  Finder chip() => find.byKey(PlayerKeys.skipChip);
+  Finder card() => find.byKey(PlayerKeys.upNextCard);
+
+  /// The words of the chip, which are also the ones drawn on it.
+  String chipSays(WidgetTester tester) {
+    final prompt = filmControls(tester).prompts.prompt! as SkipPrompt;
+    expect(
+      find.descendant(of: chip(), matching: find.text(prompt.said)),
+      findsOneWidget,
+    );
+    return prompt.said;
+  }
 
   group('the press means the episode, not the credits', () {
     testWidgets(
       'Skip Outro raises the up-next card at once',
       variant: texturePlatform,
       (tester) async {
-        final downloads = await pumpShow(
+        await pumpShow(
           tester,
           episode: firstEpisode,
           segments: _outroWithTail(),
@@ -185,8 +195,8 @@ void main() {
         await playTo(tester, 1010000);
         expect(chip(), findsOneWidget, reason: 'inside the credits');
         expect(
-          tester.widget<PlayerActionButton>(chip()).label,
-          l10n.next,
+          chipSays(tester),
+          l10n.playerNextEpisode,
           reason: 'with an episode behind it the chip says what it does',
         );
         expect(card(), findsNothing, reason: 'still three minutes out');
@@ -200,21 +210,21 @@ void main() {
           findsOneWidget,
           reason: 'the card names the episode that follows',
         );
-        expect(
-          downloads(),
-          isNull,
+        expectAdvancing(
+          false,
           reason:
-              'the card is an offer, not an advance: nothing is resolved until '
-              'Play now or the countdown says so',
+              'the card is an offer, not an advance: that waits for Play now or '
+              'the countdown',
         );
+        expect(opens(), 1);
 
         await tester.pumpWidget(const SizedBox());
       },
     );
 
     testWidgets(
-      'and seeks past the completion line first, so the play is not '
-      'under-reported',
+      'and seeks past the last place to go on from first, so that the '
+      'episode is over',
       variant: texturePlatform,
       (tester) async {
         await pumpShow(
@@ -233,10 +243,8 @@ void main() {
           seeks(),
           <int>[1140000],
           reason:
-              '95 % of the file, not the band end at 1060 s (88.3 %). '
-              'PlaybackTracker.finish() reads the last sample taken while '
-              'playing, and below 90 % that is a scrobbleStop rather than a '
-              'play',
+              '95 % of the file, not the band end at 1060 s (88.3 %): '
+              'whoever opens the episode again would go on in its preview',
         );
 
         await tester.pumpWidget(const SizedBox());
@@ -247,7 +255,7 @@ void main() {
       'on the last episode it is an ordinary skip and no card',
       variant: texturePlatform,
       (tester) async {
-        final downloads = await pumpShow(
+        await pumpShow(
           tester,
           episode: lastEpisode,
           segments: _outroWithTail(),
@@ -256,7 +264,7 @@ void main() {
 
         await playTo(tester, 1010000);
         expect(
-          tester.widget<PlayerActionButton>(chip()).label,
+          chipSays(tester),
           l10n.skipOutro,
           reason: 'there is nothing to advance to, so it is still a skip',
         );
@@ -268,7 +276,8 @@ void main() {
           1060000,
         ], reason: 'the end of the band, as before');
         expect(card(), findsNothing);
-        expect(downloads(), isNull);
+        expectAdvancing(false);
+        expect(opens(), 1);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -296,10 +305,17 @@ void main() {
         expect(card(), findsOneWidget);
 
         // The countdown runs out on its own, which is the card's other way of
-        // saying Play now.
-        await tester.pump(const Duration(seconds: 15));
+        // saying Play now. It waits for as long as the film does.
+        final from = seeks().last;
+        for (var s = 0; s <= 15; s++) {
+          await sendEvent(
+            tester,
+            snapshot(position: from + s * 1000, duration: _durationMs),
+          );
+          await tester.pump(const Duration(seconds: 1));
+        }
         await settle(tester);
-        expect(downloads(), isNotNull, reason: 'the advance started');
+        expectAdvancing(true);
 
         // The outgoing engine delivers its end of media late, into the
         // transition - the race `_advance` reports `playing` for.
@@ -323,7 +339,7 @@ void main() {
       'cancelling a summoned card does not bring it back',
       variant: texturePlatform,
       (tester) async {
-        final downloads = await pumpShow(
+        await pumpShow(
           tester,
           episode: firstEpisode,
           segments: _outroWithTail(),
@@ -344,16 +360,22 @@ void main() {
         await settle(tester);
         expect(card(), findsNothing, reason: 'one refusal per episode');
 
+        // To the last second: an end further from the length is a dropped
+        // download, which the player goes back for.
+        await playTo(tester, 1199000);
+        await settle(tester);
+        expect(card(), findsNothing, reason: 'nor in the last seconds');
         await sendEvent(tester, snapshot(state: 'ended'));
         await settle(tester);
 
-        expect(
-          downloads(),
-          isNull,
+        expectAdvancing(
+          false,
           reason:
               'owner decision 2: the refusal is honoured at end of media too, '
               'which is the one outcome Cancel exists to produce',
         );
+        expect(find.byKey(PlayerKeys.endedCard), findsOneWidget);
+        expect(opens(), 1);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -367,7 +389,7 @@ void main() {
       'a refusal in the automatic window does not veto a deliberate press',
       variant: texturePlatform,
       (tester) async {
-        final downloads = await pumpShow(
+        await pumpShow(
           tester,
           episode: firstEpisode,
           segments: _outroToTheEnd(),
@@ -406,16 +428,15 @@ void main() {
         await sendEvent(tester, snapshot(state: 'ended'));
         await settle(tester);
 
-        expect(
-          downloads(),
-          isNotNull,
+        expectAdvancing(
+          true,
           reason:
               'the refusal was spent on the automatic offer. Left standing it '
               'would reach owner decision 2 and hold the advance back at end '
               'of media as well',
         );
         expect(
-          find.byKey(endedCardKey),
+          find.byKey(PlayerKeys.endedCard),
           findsNothing,
           reason: 'this episode was not declined; it was chosen',
         );
@@ -479,7 +500,7 @@ void main() {
 
         await playTo(tester, 1010000);
         final skipNode = FocusManager.instance.rootScope.descendants.firstWhere(
-          (node) => node.debugLabel == 'player-skip-chip',
+          (node) => node.debugLabel == 'player-skip',
         );
         skipNode.requestFocus();
         await tester.pump();
@@ -492,7 +513,7 @@ void main() {
         expect(primary, isNot(isA<FocusScopeNode>()));
         expect(
           primary.debugLabel,
-          kPlayNextFocusLabel,
+          'player-playNext',
           reason: 'the card took the remote the chip was holding',
         );
 

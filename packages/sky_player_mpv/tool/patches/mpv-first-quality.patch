@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] player/loadfile: choose no more picture than there is a use
+ for
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0.
+
+--hls-bitrate chooses by what the line carries alone. --vid-max-height is the tallest
+picture that the viewer wants, and --vid-enough a list of sizes ("1920x1080") that is
+enough where one of the film's fills them all: the smallest that does is the largest
+that is chosen then. So the first quality of a film is the right one, and none is
+loaded only to be left again. Both only count together with --hls-bitrate, and
+without them nothing changes.
+
+Its test: test/engine/real_smaller_test.dart, on a real mpv.
+---
+ options/options.c |  2 ++
+ options/options.h |  2 ++
+ player/loadfile.c | 37 +++++++++++++++++++++++++++++++++++--
+ 3 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/options/options.c b/options/options.c
+index 1dbdd18..3fca996 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -660,6 +660,8 @@ static const m_option_t mp_opts[] = {
+ 
+     {"hls-bitrate", OPT_CHOICE(hls_bitrate,
+         {"no", -1}, {"min", 0}, {"max", INT_MAX}), M_RANGE(0, INT_MAX)},
++    {"vid-max-height", OPT_INT(vid_max_height), M_RANGE(0, INT_MAX)},
++    {"vid-enough", OPT_STRINGLIST(vid_enough)},
+ 
+     {"display-tags", OPT_STRINGLIST(display_tags)},
+ 
+diff --git a/options/options.h b/options/options.h
+index 0d38409..3a2b917 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -262,6 +262,8 @@ typedef struct MPOpts {
+     char *force_configdir;
+     bool use_filedir_conf;
+     int hls_bitrate;
++    int vid_max_height;
++    char **vid_enough;
+     int edition_id;
+     bool flatten_editions;
+     bool disc_menu;
+diff --git a/player/loadfile.c b/player/loadfile.c
+index 82da8b2..adc62af 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -559,6 +559,32 @@ void add_demuxer_tracks(struct MPContext *mpctx, struct demuxer *demuxer)
+         add_stream_track(mpctx, demuxer, demux_get_stream(demuxer, n));
+ }
+ 
++// The height of the tallest picture that --vid-max-height and --vid-enough let play.
++static int tallest_wanted(struct MPContext *mpctx)
++{
++    struct MPOpts *opts = mpctx->opts;
++    int tallest = opts->vid_max_height ? opts->vid_max_height : INT_MAX;
++    if (!opts->vid_enough || !opts->vid_enough[0])
++        return tallest;
++    for (int n = 0; n < mpctx->num_tracks; n++) {
++        struct track *track = mpctx->tracks[n];
++        int w = 0, h = 0;
++        if (track->type == STREAM_VIDEO && track->stream && !track->image) {
++            w = track->stream->codec->disp_w;
++            h = track->stream->codec->disp_h;
++        }
++        bool enough = h > 0;
++        for (int i = 0; enough && opts->vid_enough[i]; i++) {
++            int least_w, least_h;
++            enough = sscanf(opts->vid_enough[i], "%dx%d", &least_w, &least_h) == 2 &&
++                     ((w > 0 ? w : h * 16LL / 9) >= least_w || h >= least_h);
++        }
++        if (enough)
++            tallest = MPMIN(tallest, h);
++    }
++    return tallest;
++}
++
+ /* Get the track wanted by the user.
+  * tid is the track ID requested by the user (-2: deselect, -1: default)
+  * lang is a string list, NULL is same as empty list
+@@ -582,7 +608,7 @@ void add_demuxer_tracks(struct MPContext *mpctx, struct demuxer *demuxer)
+  */
+ // Return whether t1 is preferred over t2
+ static bool compare_track(struct track *t1, struct track *t2, char **langs, bool os_langs,
+-                          struct MPOpts *opts)
++                          struct MPOpts *opts, int tallest)
+ {
+     bool sub = t2->type == STREAM_SUB;
+     bool ext1 = t1->is_external && !t1->no_default;
+@@ -615,6 +641,12 @@ static bool compare_track(struct track *t1, struct track *t2, char **langs, bool
+     if (t1->stream && t2->stream && opts->hls_bitrate >= 0 &&
+         t1->stream->hls_bitrate != t2->stream->hls_bitrate)
+     {
++        bool t1_tall = t1->stream->codec->disp_h > tallest;
++        bool t2_tall = t2->stream->codec->disp_h > tallest;
++        if (t1_tall != t2_tall)
++            return !t1_tall;
++        if (t1_tall)
++            return t1->stream->hls_bitrate < t2->stream->hls_bitrate;
+         bool t1_ok = t1->stream->hls_bitrate <= opts->hls_bitrate;
+         bool t2_ok = t2->stream->hls_bitrate <= opts->hls_bitrate;
+         if (t1_ok != t2_ok)
+@@ -704,6 +736,7 @@ struct track *select_default_track(struct MPContext *mpctx, int order,
+         num_preferred_programs = cvt->stream->num_program_ids;
+     }
+     struct track *pick = NULL;
++    int tallest = type == STREAM_VIDEO ? tallest_wanted(mpctx) : INT_MAX;
+     for (int n = 0; n < mpctx->num_tracks; n++) {
+         struct track *track = mpctx->tracks[n];
+         if (track->type != type)
+@@ -743,7 +776,7 @@ struct track *select_default_track(struct MPContext *mpctx, int order,
+                 continue;
+             track->forced_select = forced;
+         }
+-        if (!pick || compare_track(track, pick, langs, os_langs, mpctx->opts)) {
++        if (!pick || compare_track(track, pick, langs, os_langs, mpctx->opts, tallest)) {
+             pick = track;
+         }
+     }

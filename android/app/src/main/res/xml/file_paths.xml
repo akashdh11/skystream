@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="external_files" path="."/>
+    <!-- A film saved on a card or a USB drive, which Android has under /storage. -->
+    <root-path name="removable" path="storage/"/>
     <files-path name="internal_files" path="."/>
     <cache-path name="internal_cache" path="."/>
 </paths>

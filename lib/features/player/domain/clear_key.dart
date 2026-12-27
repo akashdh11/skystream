@@ -8,19 +8,24 @@
 ///
 /// The key does not have to be in the playlist. The W3C ClearKey licence
 /// exchange is a plain JSON request/response with no CDM behind it, so
-/// [fetchClearKey] can complete it where [clearKeyFor] comes up empty.
+/// [fetchClearKeys] can complete it where [clearKeysFor] comes up empty.
 ///
-/// ClearKey only. There is no CDM in this app, so Widevine and PlayReady are
-/// out of reach regardless of what a manifest advertises.
+/// ClearKey needs no CDM. Widevine is the engine's to play: Android's does, with
+/// the system's own CDM, and the ones of Windows, Linux and Apple don't
+/// (`EngineCapabilities.widevine`). PlayReady is out of reach everywhere,
+/// regardless of what a manifest advertises.
 library;
 
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_net/sky_net.dart' show isWebAddress;
 
-import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import 'playback_source_mapping.dart' show addressOf;
+import 'source_client.dart';
 import 'stream_resolver.dart';
 
 /// A 16-byte content key and the key ID it decrypts.
@@ -36,34 +41,47 @@ class ClearKey {
 
 /// Why a stream's DRM cannot be opened, for telling the user something useful.
 enum DrmObstacle {
-  /// A licence server using a CDM this app does not have. Never openable.
+  /// It takes Widevine's CDM, which the engine may have.
   widevine,
+
+  /// It takes PlayReady's CDM, which no engine here has. Never openable.
   playready,
 
   /// ClearKey, but the key must come from a licence server rather than the
-  /// playlist. The one obstacle worth attempting - see [fetchClearKey]; this
-  /// is what remains when that attempt comes back empty.
+  /// playlist. The one obstacle worth attempting - see [fetchClearKeys]; this
+  /// is what remains when that attempt comes back empty, and when the engine got
+  /// no licence that works.
   licenceServer,
 
-  /// Encrypted, but nothing identifies how.
+  /// Encrypted, but nothing identifies how, or the keys that came with the link
+  /// don't fit.
   unknown,
 }
 
-/// Classifies DRM that [clearKeyFor] could not satisfy.
+/// Classifies DRM that [clearKeysFor] finds no usable keys for.
 ///
-/// Returns null when the stream is not encrypted, or when it is ClearKey with
-/// a usable key. Naming the scheme matters: Widevine is permanently out of
-/// reach without a CDM, while a missing ClearKey is a plugin problem, and a
-/// user told only "DRM" cannot tell those apart.
+/// Returns null when the stream is not encrypted, or when it brings usable keys
+/// of its own: then it is ClearKey, whatever else it says. The distinction
+/// matters: Widevine and PlayReady are out of reach without a CDM, while a
+/// missing ClearKey is the source's fault, and a user told only "DRM" cannot
+/// tell those apart.
+///
+/// What the link says of itself ([StreamResult.drmKind]) counts before its
+/// licence's address: few of those have the system's name in them.
 DrmObstacle? drmObstacleFor(StreamResult stream) {
-  if (clearKeyFor(stream) != null) return null;
+  if (clearKeysFor(stream).isNotEmpty) return null;
+  final kind = stream.drmKind;
+  if (kind == DrmKind.widevine) return DrmObstacle.widevine;
+  if (kind == DrmKind.playready) return DrmObstacle.playready;
   final licence = stream.licenseUrl;
   if (licence == null && stream.drmKey == null && stream.drmKid == null) {
     return null; // not encrypted at all
   }
-  final lower = licence?.toLowerCase() ?? '';
-  if (lower.contains('widevine')) return DrmObstacle.widevine;
-  if (lower.contains('playready')) return DrmObstacle.playready;
+  if (kind == null) {
+    final lower = licence?.toLowerCase() ?? '';
+    if (lower.contains('widevine')) return DrmObstacle.widevine;
+    if (lower.contains('playready')) return DrmObstacle.playready;
+  }
   if (licence != null && licence.isNotEmpty) return DrmObstacle.licenceServer;
   return DrmObstacle.unknown;
 }
@@ -81,7 +99,7 @@ String describeDrmObstacle(AppLocalizations l10n, DrmObstacle obstacle) =>
 ///
 /// Synchronous, so it stays usable on the path that builds the engine's media
 /// options. Returns null for licence-server DRM, which costs a round trip -
-/// [fetchClearKey] is the one that goes and asks.
+/// [fetchClearKeys] is the one that goes and asks.
 ClearKey? clearKeyFor(StreamResult stream) {
   final rawKey = stream.drmKey;
   final rawKid = stream.drmKid;
@@ -103,6 +121,67 @@ ClearKey? clearKeyFor(StreamResult stream) {
   final keyId = _decode16(kidText);
   if (key == null || keyId == null) return null;
   return ClearKey(keyId: keyId, key: key);
+}
+
+/// Every ClearKey key [stream] carries, as the player's port takes them:
+/// lowercase hex key ID to lowercase hex key.
+///
+/// The pair [clearKeyFor] takes is taken the same way. Several come as a JWK
+/// Set (`{"keys":[{"kid":…,"k":…}]}`), as an object of IDs and keys, or as
+/// `kid:key` pairs with commas, semicolons or white space between them.
+///
+/// Empty when there is none, and when one of several can't be read: a wrong key
+/// decrypts to noise, so nothing is guessed.
+Map<String, String> clearKeysFor(StreamResult stream) {
+  if (clearKeyFor(stream) case final one?) return _inHex([one]);
+  final keys = [
+    for (final (kid, key) in _pairsIn(stream.drmKey?.trim() ?? ''))
+      _pair(kid, key, null),
+  ];
+  return keys.contains(null) ? const {} : _inHex(keys.nonNulls);
+}
+
+/// The IDs and keys in [text], as they are written there. A part that is no
+/// pair gives two nulls.
+Iterable<(Object?, Object?)> _pairsIn(String text) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(text);
+  } catch (_) {
+    decoded = null; // Not JSON.
+  }
+  if (decoded is Map) {
+    final entries = decoded['keys'];
+    return entries is List
+        ? entries.map(
+            (entry) => entry is Map
+                ? (entry['kid'], entry['k'] ?? entry['key'])
+                : (null, null),
+          )
+        : decoded.entries.map((entry) => (entry.key, entry.value));
+  }
+  return text
+      // White space parts two pairs, but not an ID from its key.
+      .replaceAll(RegExp(r'\s*:\s*'), ':')
+      .split(RegExp(r'[,;\s]+'))
+      .where((pair) => pair.isNotEmpty)
+      .map(
+        (pair) => switch (pair.split(':')) {
+          [final kid, final key] => (kid, key),
+          _ => (null, null),
+        },
+      );
+}
+
+/// [keys] in hex, by their IDs. Of two for one ID, the first stays.
+Map<String, String> _inHex(Iterable<ClearKey> keys) {
+  String hex(Uint8List bytes) =>
+      [for (final byte in bytes) byte.toRadixString(16).padLeft(2, '0')].join();
+  final byId = <String, String>{};
+  for (final pair in keys) {
+    byId.putIfAbsent(hex(pair.keyId), () => hex(pair.key));
+  }
+  return byId;
 }
 
 /// Decodes a 16-byte value written as hex or base64url.
@@ -135,44 +214,59 @@ Uint8List? _decode16(String value) {
   }
 }
 
-/// Fetches a ClearKey from the stream's licence server.
+/// Every key [stream] carries ([clearKeysFor]), else every key its licence
+/// server answers with.
 ///
 /// The W3C ClearKey exchange is deliberately trivial - POST the KIDs you want,
 /// get a JWK Set back - which makes it the one licence flow a player with no
 /// CDM can finish. Streams whose key lives on a server were previously refused
 /// outright, so this is the difference between playing and not.
 ///
-/// Never throws and never hangs: every failure is a null, because the caller's
-/// fallback is [describeDrmObstacle] and a stream that was already unplayable
-/// must not be able to take playback down with it.
+/// Empty when there is none to be had. Never throws and never hangs: every
+/// failure is an empty answer, because the caller's fallback is
+/// [describeDrmObstacle] and a stream that was already unplayable must not be
+/// able to take playback down with it.
 ///
 /// [client] is injected for tests; when omitted a client is created and closed
 /// here.
-Future<ClearKey?> fetchClearKey(
+Future<Map<String, String>> fetchClearKeys(
   StreamResult stream, {
   http.Client? client,
   Duration timeout = const Duration(seconds: 6),
 }) async {
-  final inline = clearKeyFor(stream);
-  if (inline != null) return inline;
+  final inline = clearKeysFor(stream);
+  if (inline.isNotEmpty) return inline;
+  final answer = await _licenceAnswer(stream, client, timeout);
+  if (answer == null) return const {};
+  return _clearKeysFromLicence(answer, _declaredKid(stream));
+}
 
+/// The key ID the media declares, when [stream] tells it.
+Uint8List? _declaredKid(StreamResult stream) =>
+    stream.drmKid == null ? null : _decode16(stream.drmKid!);
+
+/// What the licence server of [stream] answers when it is asked for a key. Null
+/// when there is nobody to ask, and on every failure.
+Future<String?> _licenceAnswer(
+  StreamResult stream,
+  http.Client? client,
+  Duration timeout,
+) async {
   // Widevine and PlayReady servers want a CDM challenge we cannot build, so
   // asking them is a wasted round trip in front of the same refusal.
   if (drmObstacleFor(stream) != DrmObstacle.licenceServer) return null;
 
-  final uri = Uri.tryParse(stream.licenseUrl!.trim());
-  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-    return null;
-  }
+  final uri = addressOf(stream.licenseUrl!, windowsPaths: false);
+  if (uri == null || !isWebAddress(uri)) return null;
 
-  final declaredKid = stream.drmKid == null ? null : _decode16(stream.drmKid!);
+  final declaredKid = _declaredKid(stream);
 
   // One identity across probe, licence and engine: a CDN that ties a signed
   // URL to its requester will 403 the odd one out.
-  final headers = playbackHeaders(stream);
+  final headers = headersBeside(stream, uri, signIn: true);
 
   final owned = client == null;
-  final agent = client ?? http.Client();
+  final agent = client ?? sourceClient();
   final deadline = DateTime.now().add(timeout);
   Duration remaining() {
     final left = deadline.difference(DateTime.now());
@@ -203,7 +297,9 @@ Future<ClearKey?> fetchClearKey(
     );
     if (response == null) return null;
 
-    return _clearKeyFromLicence(response.body, declaredKid);
+    // Not `response.body`, which throws when the server's type header is wrong.
+    // Every shape of a key is ASCII.
+    return utf8.decode(response.bodyBytes, allowMalformed: true);
   } finally {
     if (owned) agent.close();
   }
@@ -261,6 +357,21 @@ ClearKey? _clearKeyFromLicence(String body, Uint8List? declaredKid) {
   }
 
   return _pairFromText(decoded is String ? decoded : trimmed, declaredKid);
+}
+
+/// Reads every key in a licence response: the one [_clearKeyFromLicence] takes,
+/// and with it the rest of its JWK Set, each under the ID it names. Sound and
+/// picture can have keys of their own.
+///
+/// Empty when that one is refused. An answer without the declared KID's key
+/// can't play the media, whatever else is in it.
+Map<String, String> _clearKeysFromLicence(String body, Uint8List? declaredKid) {
+  final one = _clearKeyFromLicence(body, declaredKid);
+  if (one == null) return const {};
+  return _inHex([
+    one,
+    for (final (kid, key) in _pairsIn(body)) ?_pair(kid, key, null),
+  ]);
 }
 
 /// Pairs one licence entry's key with the KID it belongs to.

@@ -15,7 +15,7 @@ type requestI struct {
 //     are the endpoints that turn "someone can reach the port" into "someone
 //     learns what you are watching".
 //   - open carries no token, because everything on it is handed to an external
-//     media engine (libVLC, mpv, Infuse) as a bare URL and that engine cannot
+//     media engine (VLC, mpv, Infuse) as a bare URL and that engine cannot
 //     attach a header. These endpoints are capability-protected instead: the
 //     caller must already know a torrent's 160-bit infohash, which is not
 //     discoverable without a privileged call.

@@ -2,6 +2,10 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // The TorrServer AAR (com.local:torrentserver), as the app's own android/build.gradle.kts reads it.
+        maven {
+            url = uri(File(rootProject.projectDir, "../../android/repo"))
+        }
     }
 }
 

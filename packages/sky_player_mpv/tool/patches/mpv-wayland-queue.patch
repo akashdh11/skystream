@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wayland: don't give the event queues names
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+wl_display_create_queue_with_name() came with libwayland 1.23. Ubuntu 22.04
+has 1.20 and 24.04 has 1.22: there, a libmpv that calls it does not load, or
+ends the program at the call.
+
+The name only shows in libwayland's own messages. wl_display_create_queue()
+makes the same queue without one, in every version.
+---
+ video/out/wayland_common.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/video/out/wayland_common.c b/video/out/wayland_common.c
+index d5a008c..730f622 100644
+--- a/video/out/wayland_common.c
++++ b/video/out/wayland_common.c
+@@ -3350,7 +3350,10 @@ static void get_compositor_preferred_description(struct vo_wayland_state *wl)
+         wp_color_management_surface_feedback_v1_get_preferred(wl->color_surface_feedback);
+     struct wp_image_description_info_v1 *description_info =
+         wp_image_description_v1_get_information(image_description);
+-    struct wl_event_queue *image_description_info_queue = wl_display_create_queue_with_name(wl->display, "image description info queue");
++    /* Changed for SkyStream, 2026-12-22: this queue and the one that
++     * vo_wayland_init() creates have no names any more. To name one takes
++     * libwayland 1.23, and Ubuntu 22.04 and 24.04 have older ones. */
++    struct wl_event_queue *image_description_info_queue = wl_display_create_queue(wl->display);
+     wl->image_description_info_done = false;
+     wl_proxy_set_queue((struct wl_proxy *)description_info, image_description_info_queue);
+     wp_image_description_info_v1_add_listener(description_info, &image_description_info_listener, wd);
+@@ -4618,7 +4621,7 @@ bool vo_wayland_init(struct vo *vo)
+     if (wl->color_manager) {
+         wl->color_surface_feedback = wp_color_manager_v1_get_surface_feedback(wl->color_manager, wl->callback_surface);
+         wp_color_management_surface_feedback_v1_add_listener(wl->color_surface_feedback, &surface_feedback_listener, wl);
+-        wl->color_queue = wl_display_create_queue_with_name(wl->display, "image description creator queue");
++        wl->color_queue = wl_display_create_queue(wl->display);
+     } else {
+         MP_VERBOSE(wl, "Compositor doesn't support the %s protocol!\n",
+                    wp_color_manager_v1_interface.name);

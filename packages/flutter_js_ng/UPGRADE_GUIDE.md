@@ -7,15 +7,17 @@
 | Android | **QuickJS-NG** | Compiled from `cxx/quickjs/` by `android/CMakeLists.txt` during the app build |
 | Windows | **QuickJS-NG** | Compiled from `cxx/quickjs/` by `windows/CMakeLists.txt` |
 | Linux | **QuickJS-NG** | Compiled from `cxx/quickjs/` by `linux/CMakeLists.txt` |
-| iOS | JavaScriptCore | System framework |
-| macOS | JavaScriptCore | System framework |
+| iOS | **QuickJS-NG** | Compiled from `cxx/quickjs/` through the pod's include wrappers (`ios/Classes/qjs_*.c`, `.cpp`); the pod still links the system's JavaScriptCore, which nothing picks |
+| macOS | **QuickJS-NG** | The same, through `macos/Classes/qjs_*` |
 
-Nothing is prebuilt and nothing is downloaded: the three QuickJS platforms all
-compile the same vendored C in `cxx/quickjs/`, alongside the bridge in
-`cxx/libfastdev_quickjs_runtime.cpp`. Because Apple platforms run
-JavaScriptCore, **the host test suite on macOS never exercises QuickJS at all** —
-an engine change that compiles and passes `flutter test` can still be broken on
-Android. Verify engine changes on a device or with a native harness.
+Nothing is prebuilt and nothing is downloaded: every platform compiles the same
+vendored C in `cxx/quickjs/`, alongside the bridge in
+`cxx/libfastdev_quickjs_runtime.cpp` (since plan 2D's spike, 2026-11-11, Apple
+too). `getJavascriptRuntime` picks QuickJS on Apple too, since plan 2I retired
+the app's v2 engine: only Android with `forceJavascriptCoreOnAndroid` still gets
+JavaScriptCore. Host tests get a QuickJS library from
+`tool/quickjs/build_host_lib.sh`, which `tool/check.sh` builds and passes in
+`LIBQUICKJSC_TEST_PATH`, on macOS as on Linux.
 
 Currently vendored: **quickjs-ng v0.17.0**.
 
@@ -27,12 +29,15 @@ Currently vendored: **quickjs-ng v0.17.0**.
    and test harnesses into `cxx/quickjs/`, then commits.
    **Update that workflow's `default:` input to the new tag in the same change**,
    or a later default run silently downgrades the engine.
-2. Reconcile the source list. Four places name the `.c` files to compile, and a
-   sync that adds or removes one breaks all four:
+2. Reconcile the source list. These places name the `.c` files to compile, and
+   a sync that adds or removes one breaks them all:
    - `android/CMakeLists.txt`
    - `windows/CMakeLists.txt`
    - `linux/CMakeLists.txt`
-   - the "Build QuickJS Test Bridge" step in `.github/workflows/ci.yml`
+   - `ios/Classes/qjs_*` and `macos/Classes/qjs_*`, one include wrapper per
+     source
+   - `tool/quickjs/build_host_lib.sh`, which CI's "Build QuickJS Test Bridge"
+     step and `tool/check.sh` both run
 
    The set moves between releases. v0.9.0 built `cutils.c libregexp.c
    libunicode.c libbf.c quickjs.c`; v0.17.0 builds `dtoa.c libregexp.c
@@ -60,15 +65,36 @@ Currently vendored: **quickjs-ng v0.17.0**.
    `SHORT_BIG_INT`) and added `STRING_ROPE` at -6; both files had been carrying
    Bellard's original layout, which quickjs-ng never used. A rope is a string,
    so every `case JS_TAG_STRING` needs `JS_TAG_STRING_ROPE` beside it.
-5. **Expect every cached `.qbc` to be invalid.** QuickJS bytecode is
-   version-stamped, so after an engine upgrade existing caches fail with
-   `SyntaxError: invalid version (N expected=M)`.
-   `JsBasedProvider` handles this by deleting the unusable file and recompiling
-   from source, costing one slow load. If you change that caching, keep the
-   fallback.
-6. Verify on a device, not just on the host. Build the Android app, run it, and
-   confirm plugins report `Loaded script for ...` on first launch and
-   `Loaded bytecode for ...` on the second.
+5. **Know what the bytecode cache keys on.** SkyStream's plugin runtime
+   (`packages/sky_extensions`, `JsBytecodeCache`) caches compiled plugin
+   scripts in `<support>/extensions/cache/js/<key>.qbc`. The key is the sha256
+   of the wrapped script text, the wrapper version, the namespace, QuickJS's
+   `BC_VERSION` (the first byte of a compile) and the engine's own version
+   string, from `jsEngineVersion()` over `JS_GetVersion()`. So after an engine
+   upgrade no old file is ever read: the key changes, each plugin compiles once
+   more, and the old files are left for the idle sweep (Ruling 2D-38). Keep
+   that string in the key. An upgrade can change opcodes and keep
+   `BC_VERSION`, and old bytecode would then run in the new interpreter, which
+   crashes on launch. If you move `JS_GetVersion` or rename `jsEngineVersion`,
+   change both ends.
+
+   A file also opens with its own key, which is checked before `evalBytes`
+   sees it, and quickjs-ng checks a checksum over the body, so a damaged file
+   falls back to the text and is rewritten. Bytecode is trusted input: only the
+   worker's own compile writes it, and a compile must keep debug info, since
+   the last four bytes, the top-level line table, may fall outside the
+   checksum (they do when the body's length is a multiple of four).
+   v2's `.qbc` files in plugin folders (`<namespace>_v<n>.qbc`, which v2's
+   `JsBasedProvider` compiled beside each script) are not read by the new
+   cache. SkyStream's catalog deletes them from the top of each installed
+   plugin's folder at a launch's first update pass (Ruling 2I-17); a folder
+   with no installed row keeps them until v3.1 retires the v2 import (Ruling
+   2I-43).
+6. Verify on a device, not just on the host. Build the Android app and run it.
+   After the first launch, `<support>/extensions/cache/js/` should hold one
+   `.qbc` file for each plugin that loaded. After a second launch, those files
+   should be the same files with the same modified times: a plugin that
+   compiled again wrote a new one.
 
 ## Checking alignment
 

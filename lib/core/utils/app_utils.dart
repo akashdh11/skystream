@@ -1,23 +1,34 @@
-import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class AppUtils {
-  // Registered by main() before first runApp call.
-  static void Function()? _restartImpl;
+  // Registered by bootstrap() (lib/app/bootstrap/bootstrap.dart) before it
+  // mounts the root it made, and again by each Retry that mounts another.
+  static void Function([Future<void> Function()? between])? _restartImpl;
 
-  static void setRestartFunction(void Function() fn) {
+  static void setRestartFunction(
+    void Function([Future<void> Function()? between]) fn,
+  ) {
     _restartImpl = fn;
   }
 
   /// Two-phase restart:
-  /// Phase 1 — replace the widget tree with an empty widget so Flutter
+  /// Phase 1 — replace the widget tree with [meanwhile], or an empty widget, so
+  ///            Flutter
   ///            disposes the old ProviderScope, GoRouter GlobalKey, and all
   ///            stream subscriptions in the current frame.
-  /// Phase 2 — after one addPostFrameCallback (disposal frame complete),
-  ///            call the registered rebuild function to mount a fresh tree.
-  static Future<void> restartApp(BuildContext? context) async {
+  /// Phase 2 — once the frame that did so is complete, call the registered
+  ///            rebuild function to mount a fresh tree.
+  ///
+  /// With [between], the fresh tree is mounted once that has ended. A reset
+  /// clears the data there, when nothing of the app is running (plan 6F).
+  static Future<void> restartApp(
+    BuildContext? context, {
+    Widget meanwhile = const SizedBox.shrink(),
+    Future<void> Function()? between,
+  }) async {
     final fn = _restartImpl;
     if (fn == null) {
       if (kDebugMode) {
@@ -26,17 +37,26 @@ class AppUtils {
       return;
     }
 
-    // Phase 1: clear the entire widget tree. Scope and all, on purpose: [fn]
-    // mounts AppRoot, and the ProviderScope with it, again.
+    // Phase 1: clear the entire widget tree.
+    await showInstead(meanwhile);
+
+    // Phase 2: rebuild.
+    fn(between);
+  }
+
+  /// Shows [page] in place of the whole app, scope and all, and ends once the
+  /// app's tree is gone.
+  static Future<void> showInstead(Widget page) async {
+    final shown = GlobalKey();
+    // Without a ProviderScope on purpose: bootstrap()'s root brings its own when
+    // it is mounted again.
     // ignore: riverpod_lint/missing_provider_scope
-    runApp(const SizedBox.shrink());
-
-    // Phase 2: wait for the disposal frame to complete, then rebuild.
-    final completer = Completer<void>();
-    WidgetsBinding.instance.addPostFrameCallback((_) => completer.complete());
-    await completer.future;
-
-    fn();
+    runApp(KeyedSubtree(key: shown, child: page));
+    // A frame that was due already may come before runApp's: the old tree still
+    // stands at its end.
+    do {
+      await WidgetsBinding.instance.endOfFrame;
+    } while (shown.currentContext == null);
   }
 
   static bool isLocalFile(String path) {

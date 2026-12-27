@@ -1,0 +1,51 @@
+# The libmpv this job's target ships, as .github/workflows/libmpv.yml built and
+# checked it for this commit, put where the app's build looks for it once its
+# sums are checked. A workflow that uses it sets SKY_PLAYER_MPV_REQUIRE_BUNDLED
+# for all its jobs: then no app is built without it, or with one from another
+# recipe, that would play with what the machine happens to have.
+name: libmpv
+description: Puts one libmpv.yml artifact in place, where the app's build looks for it.
+inputs:
+  system:
+    description: linux or windows
+    required: true
+  arch:
+    description: The app's architecture, x64 or arm64 (or aarch64, as Java has it)
+    required: true
+  key:
+    description: libmpv.yml's output of that system's name
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Name the Artifact
+      id: name
+      shell: bash
+      env:
+        SYSTEM: ${{ inputs.system }}
+        ARCH: ${{ inputs.arch }}
+        KEY: ${{ inputs.key }}
+      run: |
+        set -euo pipefail
+        case "$SYSTEM-$ARCH" in
+          linux-x64 | windows-x64) machine=x86_64 ;;
+          linux-arm64 | linux-aarch64) machine=aarch64 ;;
+          *) echo "::error::there is no libmpv for $SYSTEM on $ARCH"; exit 1 ;;
+        esac
+        # Emptied first: only what this step's artifact holds may be there.
+        dir=packages/sky_player_mpv/$SYSTEM/prebuilt/$machine
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        {
+          echo "artifact=libmpv-$SYSTEM-$machine-$KEY"
+          echo "dir=$dir"
+        } >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ steps.name.outputs.artifact }}
+        path: ${{ steps.name.outputs.dir }}
+    - name: Check libmpv
+      shell: bash
+      env:
+        DIR: ${{ steps.name.outputs.dir }}
+      run: cd "$DIR" && sha256sum -c SHA256SUMS

@@ -1,0 +1,332 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: a segment that is refused or empty costs no
+ more than itself
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1, after
+"a film's subtitles that are not there hold nothing up".
+
+- A track that is one file and was refused once, when a language was switched on,
+  counted as at its end for good, and then each seek of the whole film failed. A
+  seek asks for the file again.
+- A picture that is refused up to the film's end was at its end without a word,
+  and the sound played on to a picture that stands. That is an error again, once.
+- Subtitles have segments with nothing in them, or with a page that says "not
+  found". A live channel lost its subtitles for good there, and a film left out
+  the segment behind it too, and read the next one twice.
+- A segment of subtitles that is lacking is said as a warning, in words of its
+  own: whoever reads the log knows then what the HTTP error before it was about.
+- A track at its end says nothing about where the film is, two subtitles with the
+  same id don't get each other's segments, and an init section is taken over from
+  the first subtitles only if they had one.
+- Behind a segment that is lacking a film's subtitles go on with the next one,
+  also where they are cut at other places than the picture, are shorter than its
+  segments, or where picture and sound are one file each. They stayed away to the
+  end of the film.
+- A picture that is refused for more than a hundred segments of a film was asked
+  for again with each packet of the sound: 25,000 requests in a film of 400
+  segments. A live channel's subtitles were given up for good after a hundred.
+- A segment of the picture with nothing in it no longer lets the next one play
+  twice.
+- A segment that can't be read was asked for again with each packet of the other
+  tracks, where it brings its own header. It is left out.
+- A seek to a place where the picture is refused, or a segment can't be read,
+  failed for the sound too, and the film was over. The sound goes there.
+---
+ libavformat/dashdec.c | 148 ++++++++++++++++++++++++++++++++----------
+ 1 file changed, 115 insertions(+), 33 deletions(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 2611ec4..d31fd11 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -127,7 +127,7 @@ struct representation {
+     int64_t cur_timestamp;
+     int is_restart_needed;
+     int eof;
+-    int is_at_end; /* there is no further segment, and none will come */
++    int is_at_end; /* there is no further segment, and none will come. 2: the last ones were refused */
+ };
+ 
+ typedef struct DASHContext {
+@@ -1674,10 +1674,19 @@ static void move_segments(struct representation *rep_src, struct representation
+  * there any more, so the place in the list says nothing. */
+ static struct representation *find_subtitle(const DASHContext *c, const struct representation *pls, int i, int n)
+ {
+-    for (int j = 0; pls->id && j < c->n_subtitles; j++)
+-        if (c->subtitles[j]->id && !strcmp(c->subtitles[j]->id, pls->id))
+-            return c->subtitles[j];
+-    return !pls->id && c->n_subtitles == n ? c->subtitles[i] : NULL;
++    struct representation *found = NULL;
++    int n_found = 0;
++
++    for (int j = 0; pls->id && j < c->n_subtitles; j++) {
++        if (c->subtitles[j]->id && !strcmp(c->subtitles[j]->id, pls->id)) {
++            found = c->subtitles[j];
++            n_found++;
++        }
++    }
++    if (n_found == 1)
++        return found;
++    /* Without an id, or where two have the same. */
++    return (!pls->id || n_found) && c->n_subtitles == n ? c->subtitles[i] : NULL;
+ }
+ 
+ static int refresh_manifest(AVFormatContext *s)
+@@ -1795,18 +1804,49 @@ finish:
+     return ret;
+ }
+ 
+-/* Where picture and sound are. Those that are switched off are behind them. */
++/* The time of the last packet, from the start of the Period, in AV_TIME_BASE units. */
++static int64_t get_packet_time(const struct representation *pls)
++{
++    int64_t time = av_sat_sub64(av_rescale(pls->cur_timestamp, AV_TIME_BASE, 90000),
++                                av_rescale(pls->presentation_timeoffset, AV_TIME_BASE, FFMAX(pls->fragment_timescale, 1)));
++
++    return av_clip64(time, INT64_MIN / 2, INT64_MAX / 2);
++}
++
++/* One file has one number for all of it: its packets say where it is. */
++static int64_t get_place_of(const DASHContext *c, struct representation *pls)
++{
++    return c->is_live || pls->n_fragments != 1 ? get_segment_start_time(pls, pls->cur_seq_no) : get_packet_time(pls);
++}
++
++/* Where picture and sound are. Those that are switched off are behind them, and one
++ * that is at its end stands there. */
+ static int64_t get_place(const DASHContext *c)
+ {
+     int64_t place = INT64_MIN / 2;
+ 
+     for (int i = 0; i < c->n_videos; i++)
+-        place = FFMAX(place, get_segment_start_time(c->videos[i], c->videos[i]->cur_seq_no));
++        if (!c->videos[i]->is_at_end)
++            place = FFMAX(place, get_place_of(c, c->videos[i]));
+     for (int i = 0; i < c->n_audios; i++)
+-        place = FFMAX(place, get_segment_start_time(c->audios[i], c->audios[i]->cur_seq_no));
++        if (!c->audios[i]->is_at_end)
++            place = FFMAX(place, get_place_of(c, c->audios[i]));
+     return place;
+ }
+ 
++/* How far picture and sound have been read. A segment of theirs can be as long as many
++ * of the subtitles', and behind the last one there is no next. */
++static int64_t get_time_read(const DASHContext *c)
++{
++    int64_t time = get_place(c);
++
++    for (int i = 0; i < c->n_videos; i++)
++        time = FFMAX(time, get_packet_time(c->videos[i]));
++    for (int i = 0; i < c->n_audios; i++)
++        time = FFMAX(time, get_packet_time(c->audios[i]));
++    return time;
++}
++
+ /* Whether these subtitles have no next segment by now. Neither sound nor picture
+  * waits for it. In a film they lacked the last one, and the next one is asked for
+  * when the film is there: many can be lacking. */
+@@ -1818,8 +1858,8 @@ static int is_early(struct representation *pls)
+         return 0;
+     if (c->is_live)
+         return pls->cur_seq_no > calc_max_seg_no(pls, c);
+-    return pls->n_open_failures && pls->nb_assoc_stream &&
+-           get_segment_start_time(pls, pls->cur_seq_no) > get_place(c);
++    return pls->n_open_failures && pls->nb_assoc_stream && c->n_videos + c->n_audios > 0 &&
++           get_segment_start_time(pls, pls->cur_seq_no) > get_time_read(c) + LIVE_START_TOLERANCE;
+ }
+ 
+ static int wait_for(const DASHContext *c, int64_t time)
+@@ -1967,7 +2007,10 @@ reload:
+             return NULL;
+         }
+     } else {
+-        pls->is_at_end = 1;
++        /* The number of segments is reckoned, and sound can have one less than the
++         * picture. If more than that were refused, the rest is missing. */
++        int refused = pls->type != AVMEDIA_TYPE_SUBTITLE && pls->n_open_failures > (pls->n_fragments == 1 ? 0 : 2);
++        pls->is_at_end = refused ? 2 : 1;
+     }
+     if (seg) {
+         char *tmpfilename;
+@@ -2108,6 +2151,7 @@ static int64_t seek_data(void *opaque, int64_t offset, int whence)
+ }
+ 
+ /* So long, in seconds, a segment may be late, and so far this clock may be fast. */
++#define LACKING_BEHIND (20 * AV_TIME_BASE) /* subtitles that lacked a segment and are further back were switched off */
+ #define ABSENT_SUBTITLES 10 /* a film's subtitles are not there if so many of their first segments are not */
+ #define LIVE_PATIENCE 30
+ #define LIVE_FAST_MAX 120
+@@ -2198,7 +2242,7 @@ restart:
+             }
+             if (!c->is_live && v->type == AVMEDIA_TYPE_SUBTITLE) {
+                 /* Where nobody speaks, or for the whole film. */
+-                av_log(v->parent, AV_LOG_VERBOSE, "No subtitles in segment %"PRId64"\n", v->cur_seq_no);
++                av_log(v->parent, AV_LOG_WARNING, "No subtitles in segment %"PRId64"\n", v->cur_seq_no);
+                 v->cur_seq_no++;
+                 v->n_open_failures++;
+                 if (!v->nb_assoc_stream && v->n_open_failures < ABSENT_SUBTITLES)
+@@ -2206,11 +2250,17 @@ restart:
+                 ret = AVERROR_EOF;
+                 goto end;
+             }
+-            av_log(v->parent, AV_LOG_WARNING, "Failed to open fragment of playlist\n");
++            if (v->type == AVMEDIA_TYPE_SUBTITLE)
++                av_log(v->parent, AV_LOG_WARNING, "No subtitles in segment %"PRId64"\n", v->cur_seq_no);
++            else
++                av_log(v->parent, AV_LOG_WARNING, "Failed to open fragment of playlist\n");
+             if (++v->n_open_failures > c->max_reload) {
+-                av_log(v->parent, AV_LOG_ERROR,
++                av_log(v->parent, v->type == AVMEDIA_TYPE_SUBTITLE ? AV_LOG_VERBOSE : AV_LOG_ERROR,
+                        "Reached max consecutive fragment open failures (%d), giving up\n",
+                        c->max_reload);
++                /* Else each further packet would ask for the next hundred. */
++                if (!c->is_live)
++                    v->is_at_end = 2;
+                 ret = AVERROR_EOF;
+                 goto end;
+             }
+@@ -2326,7 +2376,7 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation
+     pls->ctx->interrupt_callback = s->interrupt_callback;
+     ret = av_probe_input_buffer(&pls->pb.pub, &in_fmt, "", NULL, 0, 0);
+     if (ret < 0) {
+-        av_log(s, pls->is_at_end || pls->type == AVMEDIA_TYPE_SUBTITLE ? AV_LOG_VERBOSE : AV_LOG_ERROR,
++        av_log(s, pls->is_at_end == 1 || pls->type == AVMEDIA_TYPE_SUBTITLE ? AV_LOG_VERBOSE : AV_LOG_ERROR,
+                "Error when loading first fragment of playlist\n");
+         avformat_free_context(pls->ctx);
+         pls->ctx = NULL;
+@@ -2379,6 +2429,21 @@ static void catch_up(AVFormatContext *s, struct representation *pls)
+         pls->n_open_failures = 0;
+ }
+ 
++/* These subtitles have a segment with nothing in it, or with something else. If it was
++ * read to its end, the next one is due already. */
++static void pass_over_segment(AVFormatContext *s, struct representation *pls)
++{
++    av_log(s, AV_LOG_WARNING, "No subtitles in segment %"PRId64"\n", pls->cur_seq_no - pls->is_restart_needed);
++    if (pls->ctx)
++        close_demux_for_component(pls);
++    ff_format_io_close(s, &pls->input);
++    pls->cur_seq_no += !pls->is_restart_needed;
++    pls->n_open_failures = 1;
++    pls->is_restart_needed = 0;
++    pls->cur_seg_offset = 0;
++    pls->init_sec_buf_read_offset = 0;
++}
++
+ /* Goes on with the next segment. A live representation that has none is closed and
+  * leaves the others playing: subtitles until their next is due, all else for good.
+  * One of a film whose segments end before the film is closed until a seek, and
+@@ -2386,22 +2451,28 @@ static void catch_up(AVFormatContext *s, struct representation *pls)
+ static int open_next_segment(AVFormatContext *s, struct representation *pls)
+ {
+     DASHContext *c = s->priv_data;
+-    int ret = is_early(pls) ? AVERROR(EAGAIN) : reopen_demux_for_component(s, pls);
++    int ret = AVERROR(EAGAIN);
++
++    if (!is_early(pls))
++        ret = reopen_demux_for_component(s, pls);
++    else if (c->is_live)
++        pls->n_open_failures = 0; /* It lacked them one after the other, and waited for each. */
+ 
+     if (ret >= 0 || ret == AVERROR(ENOMEM) || ff_check_interrupt(c->interrupt_callback))
+         return ret;
+-    if (!c->is_live && !pls->is_at_end) {
+-        if (pls->type != AVMEDIA_TYPE_SUBTITLE)
+-            return ret;
+-        /* It is there, but it is something else. */
+-        if (!pls->n_open_failures) {
+-            pls->n_open_failures = 1;
+-            pls->cur_seq_no++;
+-        }
++    if (pls->type == AVMEDIA_TYPE_SUBTITLE && pls->input) {
++        pass_over_segment(s, pls);
++        return FFERROR_REDO;
+     }
++    /* What can't be read is left out. If it was read to its end, the next one is due already. */
++    if (ret == AVERROR_INVALIDDATA && pls->input && !pls->is_restart_needed)
++        pls->cur_seq_no++;
+     if (pls->ctx)
+         close_demux_for_component(pls);
+     ff_format_io_close(s, &pls->input);
++    pls->is_restart_needed = 0;
++    if (!c->is_live && pls->type != AVMEDIA_TYPE_SUBTITLE && pls->is_at_end != 1)
++        return ret;
+     for (int i = 0; i < pls->nb_assoc_stream && c->is_live && !is_early(pls); i++)
+         pls->assoc_stream[i]->discard = AVDISCARD_ALL;
+     return FFERROR_REDO;
+@@ -2419,6 +2490,10 @@ static int open_demux_for_component(AVFormatContext *s, struct representation *p
+         pls->last_seq_no = calc_max_seg_no(pls, s->priv_data);
+ 
+     ret = reopen_demux_for_component(s, pls);
++    for (i = 0; ret < 0 && pls->type == AVMEDIA_TYPE_SUBTITLE && pls->input && i < ABSENT_SUBTITLES; i++) {
++        pass_over_segment(s, pls);
++        ret = reopen_demux_for_component(s, pls);
++    }
+     if (ret < 0)
+         return ret;
+ 
+@@ -2569,7 +2644,7 @@ static int dash_read_header(AVFormatContext *s)
+ 
+     for (i = 0; i < c->n_subtitles; i++) {
+         rep = c->subtitles[i];
+-        if (i > 0 && c->is_init_section_common_subtitle) {
++        if (i > 0 && c->is_init_section_common_subtitle && c->subtitles[0]->init_sec_buf) {
+             ret = copy_init_section(rep, c->subtitles[0]);
+             if (ret < 0)
+                 return ret;
+@@ -2690,7 +2765,8 @@ static void recheck_discard_flags(AVFormatContext *s, struct representation **p,
+                 else
+                     pls->cur_seq_no = FFMAX(pls->cur_seq_no, p[j]->cur_seq_no);
+             }
+-            if (by_time)
++            /* Subtitles that lacked a segment go on with the next one, and leave none out. */
++            if (by_time && !(is_lacking && get_segment_start_time(pls, pls->cur_seq_no) > get_place(c) - LACKING_BEHIND))
+                 catch_up(s, pls);
+             if (open_next_segment(s, pls) >= 0)
+                 av_log(s, AV_LOG_INFO, "Now receiving stream_index %d\n", pls->stream_index);
+@@ -2794,20 +2870,25 @@ static int dash_seek(AVFormatContext *s, struct representation *pls, int64_t see
+            seek_pos_msec, dry_run ? " (dry)" : "");
+ 
+     pls->is_at_end = 0;
+-    if (pls->type == AVMEDIA_TYPE_SUBTITLE)
+-        pls->n_open_failures = 0;
++    pls->n_open_failures = 0;
+     // single fragment mode
+     if (pls->n_fragments == 1) {
+         pls->cur_timestamp = 0;
+         pls->cur_seg_offset = 0;
+         pls->eof = 0;
++        if (!pls->ctx) {
++            /* If the server has refused the file, its number was counted on. */
++            ff_format_io_close(pls->parent, &pls->input);
++            pls->cur_seq_no = pls->first_seq_no;
++            pls->init_sec_buf_read_offset = 0;
++            pls->is_restart_needed = 0;
++        }
+         if (dry_run)
+             return 0;
+         if (!pls->ctx) {
+-            pls->init_sec_buf_read_offset = 0;
+-            ret = reopen_demux_for_component(s, pls);
++            ret = open_next_segment(s, pls);
+             if (ret < 0)
+-                return ret;
++                return ret == FFERROR_REDO || ret == AVERROR_INVALIDDATA || pls->is_at_end == 2 ? 0 : ret;
+         }
+         ff_read_frame_flush(pls->ctx);
+         return av_seek_frame(pls->ctx, -1, seek_pos_msec * 1000, flags);
+@@ -2856,8 +2937,9 @@ set_seq_num:
+     pls->is_restart_needed = 0;
+     ret = dry_run ? 0 : open_next_segment(s, pls);
+ 
+-    /* One that ends before this place is closed, and the others go there. */
+-    return ret == FFERROR_REDO ? 0 : ret;
++    /* One that ends before this place, is refused from there on, or can't be read there, is
++     * closed, and the others go there. */
++    return ret == FFERROR_REDO || ret == AVERROR_INVALIDDATA || pls->is_at_end == 2 ? 0 : ret;
+ }
+ 
+ static int dash_read_seek(AVFormatContext *s, int stream_index, int64_t timestamp, int flags)

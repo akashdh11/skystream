@@ -2,7 +2,8 @@
 /// and what is free for the app now.
 ///
 /// ```
-/// flutter test integration_test/device/device_memory_test.dart -d DEVICE
+/// flutter test integration_test/device/device_memory_test.dart -d DEVICE \
+///   --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview
 /// ```
 ///
 /// Prints one `MEMORY {json}` line.

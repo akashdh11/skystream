@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Thu, 29 Oct 2026 01:44:19 +0100
+Subject: [PATCH] avformat/hls: open the next segment after a read that stopped
+ between segments
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since fcc50c41ce, read_data_continuous() clears input_read_done when it
+is entered. When the previous call returned between two segments with
+the connection kept for the next request, for example because the
+playlist reload failed, the next call reads the finished input instead
+of opening the next segment, reaches its end at once and moves on, so
+that segment is skipped. Keep input_read_done, so that the next segment
+is opened.
+
+Fixes: fcc50c41ce
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 as it is: FFmpeg's commit
+d7c5c6b82, made after n9.1.
+---
+ libavformat/hls.c | 9 ---------
+ 1 file changed, 9 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 7e10f1c..1ed7f9f 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1915,15 +1915,6 @@ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
+     int segment_retries = 0;
+     struct segment *seg;
+ 
+-    if (c->http_persistent && v->input_read_done) {
+-        av_assert0(v->input);
+-        ret = reload_playlist(v, c);
+-        if (ret < 0)
+-            return ret;
+-    }
+-
+-    v->input_read_done = 0;
+-
+ restart:
+     ret = reload_playlist(v, c);
+     if (ret < 0)

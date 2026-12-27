@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] stream_curl: leave nothing out of a film while its server is
+ busy
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, on top of mpv-silence.patch.
+
+With --curl-patience a segment was given up after twenty seconds of busy answers
+(408, 425, 429 and 5xx) or of connections that were cut, and after 45 seconds of
+silence, since the trouble may be with that segment alone. But where the server had
+no time for anything, the same happened to the next one, and the next: lavf/hls.c
+leaves each of them out, and never asks for it again. An outage of 45 seconds cost
+two segments, whatever there was in the buffer.
+
+So before a segment of a film is given up, a byte of the last one that came is
+asked for. If that doesn't come either, with a busy answer or none at all, the
+server is waited for as if the file were read as a whole, and the question is asked
+again after as long. Any other answer, a refusal too, shows that the server is there
+for others. A redirect that leads to nothing is none. Then this segment is given up
+as before, and the log says that it was a single one. One that got no answer is asked
+for once more first: its last request can be a minute old.
+
+The last one that came can be the very segment, if it broke off: then the one before
+it is asked for. And somebody between here and the server can have kept it. So the
+segment behind one that was given up gets 35 seconds, unless another one comes; the
+one behind that has twenty again, since a player doesn't wait for ever.
+
+A live stream doesn't wait: its list goes on meanwhile. Nor does anything wait for
+subtitles.
+
+test/engine/real_busy_parts_test.dart has it on a real mpv.
+---
+ stream/stream_curl.c | 119 +++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 104 insertions(+), 15 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index b267daa..2ae5ff1 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -185,6 +185,7 @@ struct curl_ctx {
+     struct folder {            // where segments (and keys) come from
+         char *url;             // up to the last slash
+         char *good;            // the last one that came, or NULL
++        char *before;          // and another one before it, or NULL
+         uint64_t used;         // the one longest ago makes room for a new one
+     } folders[8];
+     struct list {              // the playlists (and manifests) that came
+@@ -197,6 +198,7 @@ struct curl_ctx {
+     int64_t slowest;           // the longest that a first byte has taken so far
+     int64_t longest_pause;     // and the longest pause that ended by itself
+     bool refuses_all;          // one that had come was refused, too, when asked for
++    bool left_out;             // the last segment got no time, the next gets more
+ 
+     // Set when libcurl cannot be used anymore.
+     const char *error;
+@@ -247,6 +249,7 @@ struct priv {
+     bool told;                 // the log says that the server is lost,
+     bool told_refused;         // that it refuses,
+     bool told_all;             // and that this isn't about a single segment
++    bool is_single;            // the server has others, but no time for this one
+     bool rests;                // its connection is closed, see MP_CURL_ASK_REST
+     int64_t last_try;          // time of the last request
+     int64_t next_try;          // time of the next one, while in ctx->waiting
+@@ -390,6 +393,7 @@ static void forget_folders(struct curl_ctx *ctx)
+     for (int n = 0; n < MP_ARRAY_SIZE(ctx->folders); n++) {
+         talloc_free(ctx->folders[n].url);
+         talloc_free(ctx->folders[n].good);
++        talloc_free(ctx->folders[n].before);
+         ctx->folders[n] = (struct folder){0};
+     }
+     for (int n = 0; n < MP_ARRAY_SIZE(ctx->lists); n++) {
+@@ -414,7 +418,7 @@ static void run_cmd(void *arg)
+             // Another file, not one that is added to the file that waits.
+             if (!c->p->demuxer && !is_awaited(ctx)) {
+                 ctx->hold = ctx->is_ahead;
+-                ctx->refuses_all = false;
++                ctx->refuses_all = ctx->left_out = false;
+                 ctx->curt_until = 0;
+                 TA_FREEP(&ctx->ipv4_host);
+                 forget_folders(ctx);
+@@ -474,7 +478,7 @@ static void run_cmd(void *arg)
+         c->p->num_doubts = 0;
+         c->p->num_refused = 0;
+         c->p->refused_since = 0;
+-        c->p->told = false;
++        c->p->told = c->p->is_single = false;
+         c->p->finished = false;
+         start_request(c->p);
+         break;
+@@ -667,6 +671,7 @@ static struct folder *get_folder(struct priv *p)
+     if (!f->url || !bstr_equals0(url, f->url)) {
+         talloc_free(f->url);
+         talloc_free(f->good);
++        talloc_free(f->before);
+         *f = (struct folder){ .url = bstrto0(ctx, url) };
+     }
+     f->used = ++ctx->num_used;
+@@ -712,6 +717,10 @@ static const char *find_good(struct priv *p)
+         if (more > 0 || (more == 0 && f->used > best->used))
+             best = f;
+     }
++    // One that broke off had come as well, but says nothing about the others.
++    if (best && best->before && !is_refusal(p->busy_status) &&
++        strcmp(best->good, p->url) == 0)
++        return best->before;
+     return best ? best->good : NULL;
+ }
+ 
+@@ -821,6 +830,8 @@ static void end_wait(struct priv *p, bool ok)
+     } else if (p->num_refused) {
+         // Nobody has lost it: the status says it all.
+         MP_VERBOSE(p, "Asked for %.1f s\n", secs);
++    } else if (p->is_single) {
++        MP_WARN(p, "Gave up on a single segment after %.1f s\n", secs);
+     } else {
+         MP_WARN(p, "Gave up on the server after %.1f s\n", secs);
+     }
+@@ -831,7 +842,7 @@ static void end_wait(struct priv *p, bool ok)
+     p->num_refused = 0;
+     p->num_dead_ipv6 = 0;
+     p->refused_since = 0;
+-    p->told = false;
++    p->told = p->is_single = false;
+     mp_mutex_lock(&p->mtx);
+     p->lost_since = 0;
+     mp_mutex_unlock(&p->mtx);
+@@ -954,8 +965,16 @@ static void finalize_probe(struct priv *p)
+         on_list(p);
+     if (p->stream_ok && p->demuxer) {
+         // Not the subtitles: no film waits for a server that has only them.
+-        if (!is_list && !is_type(p, "text/vtt", ".vtt"))
+-            talloc_replace(p->ctx, get_folder(p)->good, p->url);
++        if (!is_list && !is_type(p, "text/vtt", ".vtt")) {
++            struct folder *f = get_folder(p);
++            if (f->good && strcmp(f->good, p->url) != 0) {
++                talloc_free(f->before);
++                f->before = f->good;
++                f->good = NULL;
++            }
++            talloc_replace(p->ctx, f->good, p->url);
++            p->ctx->left_out = false;
++        }
+         p->ctx->refuses_all = false;
+     }
+ 
+@@ -1254,11 +1273,18 @@ static bool is_offline(struct priv *p, CURLcode code)
+ // track isn't there, its other segments cost no time for a while. But a server
+ // that refuses all of the file is waited for as if it were read as a whole.
+ //
++// So is one that has no time for anything of a film, cuts or forgets all: each
++// segment that is given up is missing in the film. Before one is, a byte of the
++// last one that came is asked for, too. That may come although the server is of no
++// help: somebody in between has kept it. So the segment behind one that was given
++// up gets more time, once.
++//
+ // A live DASH has no list of what is there: lavf/dashdec.c goes by the clock, asks
+ // too early if that is wrong, and has a pace of its own for that. A segment that
+ // it can't get yet has to fail at once.
+ #define PATIENCE_LIMIT MP_TIME_S_TO_NS(20)
+ #define PATIENCE_LIMIT_SILENT MP_TIME_S_TO_NS(45)
++#define PATIENCE_LIMIT_NEXT MP_TIME_S_TO_NS(35)
+ #define MOST_REFUSED 2
+ #define CURT_FOR MP_TIME_S_TO_NS(30)
+ #define LONGEST_RETRY_AFTER 30
+@@ -1324,7 +1350,34 @@ static bool ask_beside(struct priv *p, const char *url, const char *range,
+ static bool begin_check(struct priv *p)
+ {
+     const char *good = find_good(p);
+-    return good && ask_beside(p, good, "0-0", 5, false); // the reader waits for it
++    // The reader waits for it. A slow server may need its time.
++    long most = MPCLAMP(2 * p->ctx->slowest / MP_TIME_S_TO_NS(1) + 1, 5, 15);
++    return good && ask_beside(p, good, "0-0", most, false);
++}
++
++// Is it worth a longer wait? A live stream goes on without us, so what it would
++// lose is lost by waiting, too. And a film can do without some subtitles.
++static bool is_worth_it(struct priv *p)
++{
++    return p->demuxer && p->most_refused && !find_live_list(p) &&
++           !is_type(p, "text/vtt", ".vtt");
++}
++
++// A busy server gets its time, and more if it says so.
++static void leave_alone(struct priv *p, int64_t now)
++{
++    curl_off_t after = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_RETRY_AFTER, &after);
++    after = MPMIN(after, LONGEST_RETRY_AFTER);
++    p->next_try = MPMAX(p->next_try, now + MP_TIME_S_TO_NS(after));
++}
++
++// The server has others, but no time for this one. The next one gets more, but only
++// that: a few bad ones in a row must not take longer than a player waits.
++static void give_up_single(struct priv *p)
++{
++    p->ctx->left_out = !p->ctx->left_out;
++    give_up(p);
+ }
+ 
+ // This segment isn't worth more requests, and those behind it get one each.
+@@ -1411,6 +1464,34 @@ static void on_doubt(struct priv *p, bool came, long resp, int64_t from)
+     ask_once_more(p, "A new request was answered first");
+ }
+ 
++// This segment got no time for long. Has the last one that came got some?
++static void on_checked_busy(struct priv *p, long resp)
++{
++    // One that got no answer was asked for long ago, and waited longer each time.
++    bool silent = p->num_silent > 0;
++    p->num_silent = p->num_doubts = 0;
++    if (resp && !is_busy_status(resp)) {
++        MP_VERBOSE(p, "The server has time for others (HTTP status %ld)\n", resp);
++        p->is_single = true;
++        if (silent) {
++            start_request(p); // unless it comes now, see put_off()
++            return;
++        }
++        give_up_single(p);
++        end_wait(p, false);
++        request_failed(p);
++        return;
++    }
++    MP_VERBOSE(p, "The server has no time for others either\n");
++    int64_t now = mp_time_ns();
++    p->refused_since = now; // and look again after as long
++    p->next_try = now + (p->busy_status ? PAUSE(pauses_busy, p->num_tries)
++                                        : PAUSE(pauses_lost, p->num_tries));
++    if (p->busy_status)
++        leave_alone(p, now);
++    begin_wait(p, "no time for anything", false, false);
++}
++
+ static void on_checked(struct priv *p, CURLcode code)
+ {
+     long resp = 0;
+@@ -1429,6 +1510,13 @@ static void on_checked(struct priv *p, CURLcode code)
+         request_failed(p);
+         return;
+     }
++    // A redirect, or a status without what belongs to it, is no answer yet.
++    if (code != CURLE_OK && code != CURLE_WRITE_ERROR)
++        resp = 0;
++    if (!is_refusal(p->busy_status)) {
++        on_checked_busy(p, resp);
++        return;
++    }
+     // Where nobody answers, or a busy server, nothing is known of this one.
+     if (resp && !is_refusal(resp) && !is_busy_status(resp)) {
+         p->ctx->refuses_all = false;
+@@ -1482,7 +1570,9 @@ static bool put_off(struct priv *p, CURLcode code)
+     p->num_silent = silent && !p->came ? p->num_silent + 1 : 0;
+ 
+     int64_t now = mp_time_ns();
+-    int64_t limit = silent ? PATIENCE_LIMIT_SILENT : PATIENCE_LIMIT;
++    int64_t limit = silent ? PATIENCE_LIMIT_SILENT
++                  : p->ctx->left_out && is_worth_it(p) ? PATIENCE_LIMIT_NEXT
++                  : PATIENCE_LIMIT;
+     bool refused = busy && !is_busy_status(p->busy_status);
+     p->num_refused = refused ? p->num_refused + 1 : 0;
+ 
+@@ -1516,10 +1606,13 @@ static bool put_off(struct priv *p, CURLcode code)
+         return false;
+     } else if (!p->demuxer || all || (line && !silent)) {
+         p->refused_since = 0;
++        p->is_single = false;
+     } else if (!p->refused_since) {
+         p->refused_since = now;
+-    } else if (now - p->refused_since >= limit) {
+-        give_up(p);
++    } else if (p->is_single || now - p->refused_since >= limit) {
++        if (!p->is_single && is_worth_it(p) && begin_check(p))
++            return true;
++        p->is_single ? give_up_single(p) : give_up(p);
+         return false;
+     }
+ 
+@@ -1532,12 +1625,8 @@ static bool put_off(struct priv *p, CURLcode code)
+     p->next_try = MPMAX(now, p->last_try + pause);
+     if (p->refused_since)
+         p->next_try = MPMIN(p->next_try, p->refused_since + limit);
+-    if (busy && !refused) {
+-        curl_off_t after = 0;
+-        curl_easy_getinfo(p->curl, CURLINFO_RETRY_AFTER, &after);
+-        after = MPMIN(after, LONGEST_RETRY_AFTER);
+-        p->next_try = MPMAX(p->next_try, now + MP_TIME_S_TO_NS(after));
+-    }
++    if (busy && !refused)
++        leave_alone(p, now);
+ 
+     char reason[80];
+     if (busy) {

@@ -1,0 +1,7 @@
+{
+  "doh_enabled": true,
+  "doh_provider": "cloudflare",
+  "extension_repo_urls": [
+    "https://repo-one.example.test/repo.json"
+  ]
+}

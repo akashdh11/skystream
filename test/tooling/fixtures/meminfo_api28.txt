@@ -1,0 +1,51 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 9876543 Realtime: 9876543
+
+** MEMINFO in pid 12345 [dev.akash.skystream.preview] **
+                   Pss  Private  Private  SwapPss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------
+  Native Heap    23400    23380        0        4    32768    26000     6768
+  Dalvik Heap     5100     5080        0        4     9000     6000     3000
+ Dalvik Other     1500     1500        0        0
+        Stack     1234     1234        0        0
+       Ashmem        4        0        0        0
+      Gfx dev    30000    30000        0        0
+    Other dev       24        0       20        0
+     .so mmap     5000      400     1500        2
+    .jar mmap     1200        0        0        0
+    .apk mmap      900        0      100        0
+    .ttf mmap       60        0        0        0
+    .dex mmap     3000        4     2900        0
+    .oat mmap      200        0       20        0
+    .art mmap     4500     4000      100        2
+   Other mmap      300        8      150        0
+   EGL mtrack    12000    12000        0        0
+    GL mtrack     3678     3678        0        0
+      Unknown     6665     6600        0        0
+        TOTAL    98765    87884     4790       12    41768    32000     9768
+
+ App Summary
+                       Pss(KB)
+                        ------
+           Java Heap:    12345
+         Native Heap:    23456
+                Code:     9876
+               Stack:     1234
+            Graphics:    45678
+       Private Other:     2345
+              System:     3831
+
+               TOTAL:    98765       TOTAL SWAP PSS:       12
+
+ Objects
+               Views:       12         ViewRootImpl:        1
+         AppContexts:        6           Activities:        1
+              Assets:       18        AssetManagers:        0
+       Local Binders:       21        Proxy Binders:       41
+       Parcel memory:        6         Parcel count:       25
+    Death Recipients:        2             WebViews:        0
+
+ SQL
+         MEMORY_USED:      536
+  PAGECACHE_OVERFLOW:      126          MALLOC_SIZE:      117

@@ -20,28 +20,34 @@ data class PluginData(
  * The engine owns loading, so requests to load or unload plugins are declined.
  */
 object PluginManager {
-    private val loaded = ConcurrentHashMap<String, Pair<PluginData, BasePlugin>>()
+    private class Entry(val data: PluginData, val plugin: BasePlugin, val order: Long)
+
+    private val loaded = ConcurrentHashMap<String, Entry>()
 
     /**
      * Called by the engine as plugins come and go. [url] is where the plugin was downloaded from;
-     * without one it counts as a local plugin, as a file the app was handed does upstream.
+     * without one it counts as a local plugin, as a file the app was handed does upstream. [order] is
+     * when its load began, among the engine's: a load given up on that finishes late never takes over
+     * the entry of a later load of the same file (Ruling 2F-20).
      */
-    fun onLoaded(file: File, internalName: String, version: Int, plugin: BasePlugin, url: String?) {
-        loaded[file.absolutePath] = PluginData(internalName, url, url != null, file.absolutePath, version) to plugin
+    fun onLoaded(file: File, internalName: String, version: Int, plugin: BasePlugin, url: String?, order: Long = Long.MAX_VALUE) {
+        val entry = Entry(PluginData(internalName, url, url != null, file.absolutePath, version), plugin, order)
+        loaded.merge(file.absolutePath, entry) { old, new -> if (old.order > new.order) old else new }
     }
 
-    fun onUnloaded(file: File) {
-        loaded.remove(file.absolutePath)
+    /** [plugin] went: its file's entry goes too, unless it's another load's of the file by now. */
+    fun onUnloaded(file: File, plugin: BasePlugin) {
+        loaded.computeIfPresent(file.absolutePath) { _, entry -> entry.takeUnless { it.plugin === plugin } }
     }
 
-    val plugins: Map<String, BasePlugin> get() = loaded.mapValues { it.value.second }
+    val plugins: Map<String, BasePlugin> get() = loaded.mapValues { it.value.plugin }
 
-    fun getPluginsOnline(): Array<PluginData> = loaded.values.map { it.first }.filter { it.isOnline }.toTypedArray()
+    fun getPluginsOnline(): Array<PluginData> = loaded.values.map { it.data }.filter { it.isOnline }.toTypedArray()
 
-    fun getPluginsLocal(): Array<PluginData> = loaded.values.map { it.first }.filterNot { it.isOnline }.toTypedArray()
+    fun getPluginsLocal(): Array<PluginData> = loaded.values.map { it.data }.filterNot { it.isOnline }.toTypedArray()
 
     fun getPluginPath(context: Context, internalName: String, repositoryUrl: String): File =
-        File(loaded.values.firstOrNull { it.first.internalName == internalName }?.first?.filePath ?: internalName)
+        File(loaded.values.firstOrNull { it.data.internalName == internalName }?.data?.filePath ?: internalName)
 
     fun unloadPlugin(absolutePath: String) {
         HostHooks.log("a plugin asked to unload $absolutePath; the app decides that, so it stays loaded")

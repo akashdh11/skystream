@@ -35,10 +35,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 internal class Page(
     context: Context,
     val id: Long,
-    channel: String,
+    private val channel: String,
     private val emit: (PageEvent) -> Unit,
 ) {
-    val webView = WebView(context)
+    var webView = WebView(context)
+        private set
 
     /** Read on the WebView's network thread. */
     @Volatile
@@ -50,11 +51,22 @@ internal class Page(
     /** A focus request that came before the page was shown: forward, backward, or none. */
     private var pendingFocus: Boolean? = null
 
-    /** Document-start scripts, for WebViews too old to inject them natively. */
+    /** Document-start scripts. WebViews too old to inject them natively get them as a page starts. */
     private val startScripts = mutableListOf<String>()
     private val main = Handler(Looper.getMainLooper())
 
+    /** What [load] was last asked for, until something of it has come. */
+    private var awaited: Pair<String, Map<String, String>>? = null
+
+    /** Whether this is made anew already: a page that ends its process itself is not made without end. */
+    private var isRenewed = false
+
     init {
+        setUp(webView)
+    }
+
+    private fun setUp(webView: WebView) {
+        PageProcess.ready += webView
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         // WebView scales text by the system font size. A hidden page's text stays at 100%, as on every
@@ -76,18 +88,48 @@ internal class Page(
         }
     }
 
-    fun load(url: String, headers: Map<String, String>) = webView.loadUrl(url, headers)
+    fun load(url: String, headers: Map<String, String>) {
+        val asked = url to headers
+        awaited = asked
+        webView.loadUrl(url, headers)
+        // Another page can keep the process that would bring this one.
+        PageProcess.watch(webView) { awaited === asked }
+    }
 
     suspend fun evaluate(script: String): String = suspendCancellableCoroutine { done ->
         webView.evaluateJavascript(script) { result -> done.resume(result ?: "null") }
     }
 
     fun addDocumentStartScript(script: String) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
-        } else {
-            startScripts += script
-        }
+        startScripts += script
+        if (injectsAtStart) WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+    }
+
+    private val injectsAtStart get() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
+    /**
+     * The process of all pages has ended, for another page kept it, and nothing of what this one was to load has come:
+     * it loads that in a new WebView, where the old one was.
+     */
+    private fun renew(url: String, headers: Map<String, String>) {
+        isRenewed = true
+        val old = webView
+        val place = old.parent as? ViewGroup
+        val at = place?.indexOfChild(old) ?: 0
+        val hadFocus = old.hasFocus()
+        val layout = old.layoutParams
+        val new = WebView(old.context)
+        setUp(new)
+        new.settings.userAgentString = old.settings.userAgentString
+        new.settings.textZoom = old.settings.textZoom
+        if (injectsAtStart) startScripts.forEach { WebViewCompat.addDocumentStartJavaScript(new, it, setOf("*")) }
+        webView = new
+        place?.removeView(old)
+        PageProcess.ready -= old
+        old.destroy()
+        place?.addView(new, at, layout)
+        if (hadFocus) focusOnceLaidOut(forward = true)
+        load(url, headers)
     }
 
     fun cookies(url: String): List<PageCookie> = readCookies(url).map { it.cookie }
@@ -203,8 +245,10 @@ internal class Page(
     }
 
     fun destroy() {
+        awaited = null
         webView.stopLoading()
         (webView.parent as? ViewGroup)?.removeView(webView)
+        PageProcess.ready -= webView
         webView.destroy()
     }
 
@@ -228,6 +272,7 @@ internal class Page(
     /** Whether [url] is one of [navigationStops]: if so, reports it, and the caller stops it. */
     private fun stopped(url: String): Boolean {
         if (navigationStops.none { url.startsWith(it) }) return false
+        awaited = null
         emit(PageEvent(PageEventKind.NAVIGATION_STOPPED, url = url))
         return true
     }
@@ -245,7 +290,8 @@ internal class Page(
                 view.stopLoading()
                 return
             }
-            for (script in startScripts) view.evaluateJavascript(script, null)
+            awaited = null
+            if (!injectsAtStart) for (script in startScripts) view.evaluateJavascript(script, null)
             emit(PageEvent(PageEventKind.PAGE_STARTED, url = url))
         }
 
@@ -254,6 +300,7 @@ internal class Page(
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) awaited = null
             emit(
                 PageEvent(
                     PageEventKind.PAGE_ERROR,
@@ -276,8 +323,14 @@ internal class Page(
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             // Returning true keeps the app alive; this WebView can't be used again.
-            emit(PageEvent(PageEventKind.RENDERER_GONE, crashed = detail.didCrash()))
-            destroy()
+            if (view !== webView) return true
+            if (awaited != null && !isRenewed && !detail.didCrash()) {
+                // What it waits for then: it may be destroyed until that, or asked for something else.
+                main.post { awaited?.let { (url, headers) -> if (view === webView) renew(url, headers) } }
+            } else {
+                emit(PageEvent(PageEventKind.RENDERER_GONE, crashed = detail.didCrash()))
+                destroy()
+            }
             return true
         }
     }

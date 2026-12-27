@@ -5,7 +5,10 @@
 #include <shlobj.h>
 #include <windows.h>
 
+#include <cwchar>
 #include <filesystem>
+#include <iterator>
+#include <vector>
 
 namespace challenge_browser {
 
@@ -14,8 +17,36 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// The browser's own data, cookies included: under the user's local app data, named for the app.
-// The default, next to the executable, isn't writable in Program Files.
+// The ProductName in the version resource of `executable`, or an empty string when it has none.
+std::wstring ProductName(const wchar_t* executable) {
+  DWORD unused = 0;
+  const DWORD size = GetFileVersionInfoSizeW(executable, &unused);
+  if (size == 0) return {};
+  std::vector<BYTE> info(size);
+  if (!GetFileVersionInfoW(executable, 0, size, info.data())) return {};
+  struct Translation {
+    WORD language;
+    WORD code_page;
+  };
+  Translation* translation = nullptr;
+  UINT length = 0;
+  if (!VerQueryValueW(info.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translation),
+                      &length) ||
+      length < sizeof(Translation)) {
+    return {};
+  }
+  wchar_t key[64];
+  swprintf_s(key, std::size(key), L"\\StringFileInfo\\%04x%04x\\ProductName",
+             static_cast<unsigned int>(translation->language), static_cast<unsigned int>(translation->code_page));
+  wchar_t* name = nullptr;
+  if (!VerQueryValueW(info.data(), key, reinterpret_cast<void**>(&name), &length) || length == 0) return {};
+  return name;
+}
+
+// The browser's own data, cookies included: under the user's local app data, named for the app's ProductName, so
+// a preview build ("SkyStream Preview") keeps apart from production ("SkyStream", the folder production has always
+// used: NTFS ignores case, and the exe is skystream.exe). An exe without one falls back to its own name. The
+// default, next to the executable, isn't writable in Program Files.
 std::wstring UserDataFolder() {
   PWSTR local = nullptr;
   std::filesystem::path folder;
@@ -23,7 +54,9 @@ std::wstring UserDataFolder() {
   CoTaskMemFree(local);
   wchar_t executable[MAX_PATH];
   GetModuleFileNameW(nullptr, executable, MAX_PATH);
-  return (folder / std::filesystem::path(executable).stem() / L"WebView2").wstring();
+  std::wstring app = ProductName(executable);
+  if (app.empty()) app = std::filesystem::path(executable).stem().wstring();
+  return (folder / app / L"WebView2").wstring();
 }
 
 FlutterError NoPage(int64_t page_id) {
@@ -181,6 +214,20 @@ std::optional<FlutterError> ChallengeBrowserPlugin::Focus(int64_t page_id, bool 
   Page* page = Find(page_id);
   if (!page) return NoPage(page_id);
   page->Focus(forward);
+  return std::nullopt;
+}
+
+std::optional<FlutterError> ChallengeBrowserPlugin::SetGround(int64_t page_id, const int64_t* color) {
+  Page* page = Find(page_id);
+  if (!page) return NoPage(page_id);
+  page->SetGround(color);
+  return std::nullopt;
+}
+
+std::optional<FlutterError> ChallengeBrowserPlugin::Refocus(int64_t page_id) {
+  Page* page = Find(page_id);
+  if (!page) return NoPage(page_id);
+  page->Refocus();
   return std::nullopt;
 }
 

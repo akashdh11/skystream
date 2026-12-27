@@ -1,10 +1,18 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_tracks_tab.dart';
-import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
+@Tags(['player-layout'])
+library;
 
-import 'fake_vlc_engine.dart';
+import 'package:flutter/widgets.dart' show Locale;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skystream/features/player/application/panel_data.dart'
+    show PlayerPanelTab;
+import 'package:skystream/features/player/application/playback_notifier.dart';
+import 'package:skystream/features/player/application/player_track_actions.dart';
+import 'package:skystream/l10n/generated/app_localizations.dart';
+
+import 'support/played_film.dart';
+import 'support/engine_driver.dart';
+import 'support/open_panel.dart';
+import 'support/panel_finders.dart';
 
 /// A track switch only selects (spec 1.4).
 ///
@@ -13,41 +21,29 @@ import 'fake_vlc_engine.dart';
 /// second that bought little, and it cost a rebuffer, about 70 MB of
 /// re-download per MKV session, and a seek that could land on top of one of
 /// the viewer's.
-void main() {
-  Future<VlcPlayerController> attach(FakeVlcEngine engine) async {
-    engine.install();
-    addTearDown(engine.dispose);
-    return engine.attach();
+void main() => onEveryEngine(_cases);
+
+void _cases() {
+  Future<PlaybackNotifier> attach(PlayedFilm film) async {
+    film.install();
+    addTearDown(film.dispose);
+    return openPlayback(film);
   }
 
-  Future<void> pumpTracksTab(
-    WidgetTester tester, {
-    required VlcPlayerController controller,
-    required PlayerTrackKind kind,
-    required List<VlcTrackDescription> tracks,
-  }) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: PlayerTracksTab(
-            controller: controller,
-            kind: kind,
-            tracks: tracks,
-            trackInfo: const <VlcMediaTrackInfo>[],
-            onTracksChanged: () {},
-            onOpenPage: (_) {},
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-  }
+  Future<void> openTab(
+    WidgetTester tester,
+    PlayerPanelTab tab,
+    PlaybackNotifier playback,
+  ) => openPanelOn(
+    tester,
+    tab,
+    playback: playback,
+    actions: EngineTrackActions(playback),
+  );
 
   /// A player a minute into a seekable film, with two audio languages and
   /// two subtitles, none of them on.
-  FakeVlcEngine playingEngine() => FakeVlcEngine()
+  PlayedFilm playingEngine() => PlayedFilm()
     ..audio = <Map<String, Object?>>[
       <String, Object?>{'id': 1, 'name': 'English', 'language': 'eng'},
       <String, Object?>{'id': 3, 'name': 'French', 'language': 'fra'},
@@ -58,115 +54,81 @@ void main() {
       <String, Object?>{'id': 6, 'name': 'Spanish', 'language': 'spa'},
     ];
 
-  const audio = <VlcTrackDescription>[
-    VlcTrackDescription(id: 1, name: 'English', language: 'eng'),
-    VlcTrackDescription(id: 3, name: 'French', language: 'fra'),
-  ];
-
-  const subtitles = <VlcTrackDescription>[
-    VlcTrackDescription(id: 5, name: 'English', language: 'eng'),
-    VlcTrackDescription(id: 6, name: 'Spanish', language: 'spa'),
-  ];
-
   testWidgets('choosing an audio track selects it, and nothing seeks', (
     tester,
   ) async {
-    final engine = playingEngine();
-    final controller = await attach(engine);
-    await engine.emit(<String, Object?>{'position': 60000, 'duration': 600000});
+    final film = playingEngine();
+    final playback = await attach(film);
+    await film.emit(<String, Object?>{'position': 60000, 'duration': 600000});
     await tester.pump(const Duration(milliseconds: 400));
 
-    await pumpTracksTab(
-      tester,
-      controller: controller,
-      kind: PlayerTrackKind.audio,
-      tracks: audio,
-    );
-    await tester.tap(find.text('French'));
+    await openTab(tester, PlayerPanelTab.audio, playback);
+    await tester.tap(panelRow('French'));
     await tester.pumpAndSettle();
 
-    expect(engine.methods, contains('setAudioTrack'));
-    expect(engine.methods, isNot(contains('seekTo')));
+    expect(audioAsked(), [3]);
+    expect(placesSought(), isEmpty);
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets("a switch leaves the viewer's own seek alone", (tester) async {
     // The re-seat seeked again after every switch; one made right after the
     // viewer's seek could overwrite it.
-    final engine = playingEngine();
-    final controller = await attach(engine);
-    await engine.emit(<String, Object?>{
+    final film = playingEngine();
+    final playback = await attach(film);
+    await film.emit(<String, Object?>{
       'state': 'paused',
       'position': 60000,
       'duration': 600000,
     });
-    await controller.seekTo(const Duration(seconds: 90));
+    await playback.seekTo(const Duration(seconds: 90));
     await tester.pump(const Duration(milliseconds: 500));
 
-    await pumpTracksTab(
-      tester,
-      controller: controller,
-      kind: PlayerTrackKind.audio,
-      tracks: audio,
-    );
-    await tester.tap(find.text('French'));
+    await openTab(tester, PlayerPanelTab.audio, playback);
+    await tester.tap(panelRow('French'));
     await tester.pumpAndSettle();
 
-    expect(engine.methods, contains('setAudioTrack'));
-    expect(
-      engine
-          .callsTo('seekTo')
-          .map((call) => (call.arguments as Map<Object?, Object?>)['position']),
-      <Object?>[90000],
-      reason: "the viewer's seek, and nothing after it",
-    );
+    expect(audioAsked(), [3]);
+    expect(placesSought(), [
+      90000,
+    ], reason: "the viewer's seek, and nothing after it");
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets('choosing a subtitle track selects it, and nothing seeks', (
     tester,
   ) async {
-    final engine = playingEngine();
-    final controller = await attach(engine);
-    await engine.emit(<String, Object?>{'position': 60000, 'duration': 600000});
+    final film = playingEngine();
+    final playback = await attach(film);
+    await film.emit(<String, Object?>{'position': 60000, 'duration': 600000});
     await tester.pump(const Duration(milliseconds: 400));
 
-    await pumpTracksTab(
-      tester,
-      controller: controller,
-      kind: PlayerTrackKind.subtitle,
-      tracks: subtitles,
-    );
-    await tester.tap(find.text('Spanish'));
+    await openTab(tester, PlayerPanelTab.subtitles, playback);
+    await tester.tap(panelRow('Spanish'));
     await tester.pumpAndSettle();
 
-    expect(engine.methods, contains('setSubtitleTrack'));
-    expect(engine.methods, isNot(contains('seekTo')));
+    expect(subtitlesAsked(), [6]);
+    expect(placesSought(), isEmpty);
 
-    controller.dispose();
+    closePlayback(playback);
   });
 
   testWidgets('turning subtitles off is a selection too', (tester) async {
-    final engine = playingEngine()..activeSubtitleId = 5;
-    final controller = await attach(engine);
-    await engine.emit(<String, Object?>{'position': 60000, 'duration': 600000});
+    final film = playingEngine()..activeSubtitleId = 5;
+    final playback = await attach(film);
+    await film.emit(<String, Object?>{'position': 60000, 'duration': 600000});
     await tester.pump(const Duration(milliseconds: 400));
 
-    await pumpTracksTab(
-      tester,
-      controller: controller,
-      kind: PlayerTrackKind.subtitle,
-      tracks: subtitles,
-    );
+    await openTab(tester, PlayerPanelTab.subtitles, playback);
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.off));
+    await tester.tap(panelRow(l10n.off));
     await tester.pumpAndSettle();
 
-    expect(engine.methods, contains('disableSubtitle'));
-    expect(engine.methods, isNot(contains('seekTo')));
+    expect(subtitlesAsked(), [-1]);
+    expect(placesSought(), isEmpty);
 
-    controller.dispose();
+    closePlayback(playback);
   });
 }

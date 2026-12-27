@@ -41,6 +41,19 @@ enum QoeEventKind {
 
   /// A torrent server's start: what it did to the buffer settings.
   torrent,
+
+  /// The app's lifecycle changed: it went away, came back, or lost focus.
+  lifecycle,
+
+  /// The device's network changed, as connectivity reports it.
+  network,
+
+  /// An error or an end the engine reported while the next media was being
+  /// handed over: the previous media's, not acted on.
+  lateEngine,
+
+  /// The decoder an engine chose, for the picture or for the sound.
+  decoder,
 }
 
 /// One event: what happened, when, and what it carries.
@@ -101,11 +114,17 @@ class QoeLog {
 
   List<QoeEvent> get events => List<QoeEvent>.unmodifiable(_events);
 
-  /// The host of [url], or empty when it has none.
-  static String hostOf(String url) => Uri.tryParse(url)?.host ?? '';
+  /// The host of [url], or empty when it has none. The path of a file on another
+  /// machine has one too, for [Uri], but that is the viewer's own.
+  static String hostOf(String url) =>
+      url.startsWith(r'\\') ? '' : Uri.tryParse(url)?.host ?? '';
 
   /// A media opening. [keptPicture] when the last picture stays on screen
   /// through it (spec 2, *The reopen*): only then is the field written.
+  /// [autoPlay] false when it opens paused, waiting for the viewer's play: a
+  /// reopen after the viewer paused, during a recovery; only then is that
+  /// field written. [ahead] when the links were asked for before anybody
+  /// wanted them, and only then.
   void open({
     required int sourceIndex,
     required String kind,
@@ -113,6 +132,10 @@ class QoeLog {
     required int startAtMs,
     required String reason,
     bool keptPicture = false,
+    bool autoPlay = true,
+    bool ahead = false,
+    bool preloaded = false,
+    String? fallback,
   }) => _record(QoeEventKind.open, <String, Object?>{
     'sourceIndex': sourceIndex,
     'kind': kind,
@@ -120,38 +143,62 @@ class QoeLog {
     'startAtMs': startAtMs,
     'reason': reason,
     if (keptPicture) 'keptPicture': true,
+    if (!autoPlay) 'autoPlay': false,
+    if (ahead) 'ahead': true,
+    if (preloaded) 'preloaded': true,
+    'fallback': ?fallback,
   });
+
+  /// The engine said [state] (`error` or `ended`) while the next media was
+  /// being handed over.
+  void lateEngine(String state) =>
+      _record(QoeEventKind.lateEngine, <String, Object?>{'state': state});
 
   /// The buffer rule's answer for the media about to open.
   void buffer(Map<String, Object?> plan) => _record(QoeEventKind.buffer, plan);
 
-  void engine() {
+  /// The engine gets the media now, [via] the app's proxy for that [reason], and
+  /// may hold [budgetMb] of it. The first two are written only for that way.
+  void engine({String? via, String? reason, int? budgetMb}) {
     _engineAt = _nowMs();
-    _record(QoeEventKind.engine, const <String, Object?>{}, at: _engineAt);
+    _record(QoeEventKind.engine, <String, Object?>{
+      'via': ?via,
+      'reason': ?reason,
+      'budgetMb': ?budgetMb,
+    }, at: _engineAt);
   }
 
-  /// The first frame showed. [surfaceWaitMs] is how long the engine held
-  /// playback back for its video surface, when it had to (Android).
-  void firstFrame({int? surfaceWaitMs}) {
+  /// The first frame showed: the engine's first report of the position
+  /// moving, [firstPositionMs] into media opened at [startAtMs].
+  ///
+  /// `appMs` is the screen's part, from its start to [engine]; `reportMs`
+  /// runs from [engine] to this first report, and `engineMs` from [engine]
+  /// to the start of motion. The report can come up to a second after the
+  /// first picture, so it is late by what has played since,
+  /// `firstPositionMs - startAtMs`. With no position, or one short of the
+  /// start (an HLS reopen lands on its segment's start), the two are the
+  /// same; motion never starts before the engine did.
+  void firstFrame({int? firstPositionMs, int startAtMs = 0}) {
     final at = _nowMs();
     _firstFrameAt ??= at;
     final engineAt = _engineAt ?? 0;
+    final played = firstPositionMs == null || firstPositionMs < startAtMs
+        ? 0
+        : firstPositionMs - startAtMs;
+    final motionAt = at - played;
     _record(QoeEventKind.firstFrame, <String, Object?>{
       'appMs': engineAt,
-      'engineMs': at - engineAt,
-      'surfaceWaitMs': ?surfaceWaitMs,
+      'engineMs': motionAt > engineAt ? motionAt - engineAt : 0,
+      'reportMs': at - engineAt,
     }, at: at);
   }
 
-  /// The clock stood still while playback was expected. [prebuffer] is
-  /// libVLC's buffer fill at that moment, 0..1, where the engine reports one:
-  /// the spinner never shows it, so this is where it is kept (spec 4).
-  void stall(int positionMs, {double? prebuffer}) {
+  /// The clock stood still while playback was expected.
+  void stall(int positionMs) {
     _stallAt = _nowMs();
     _stalls += 1;
     _record(QoeEventKind.stall, <String, Object?>{
       'positionMs': positionMs,
-      if (prebuffer != null) 'prebufferPct': (prebuffer * 100).round(),
     }, at: _stallAt);
   }
 
@@ -181,8 +228,18 @@ class QoeLog {
     }, at: at);
   }
 
-  void track({required String kind, required int id}) =>
+  void track({required String kind, required Object id}) =>
       _record(QoeEventKind.track, <String, Object?>{'kind': kind, 'id': id});
+
+  void decoder({
+    required String kind,
+    required String name,
+    required bool hardware,
+  }) => _record(QoeEventKind.decoder, <String, Object?>{
+    'kind': kind,
+    'name': name,
+    'hardware': hardware,
+  });
 
   void reopen({
     required String reason,
@@ -211,14 +268,19 @@ class QoeLog {
       });
 
   /// Recovery is waiting over the picture: [label] is `reconnecting` or
-  /// `waitingForNetwork`.
+  /// `waitingForNetwork`. A wait already open is the same wait under another
+  /// label: counted once and timed from its start, the switch stamped when
+  /// it came.
   void wait({required String label, required int positionMs}) {
-    _waitAt ??= _nowMs();
-    _waits += 1;
+    final now = _nowMs();
+    if (_waitAt == null) {
+      _waitAt = now;
+      _waits += 1;
+    }
     _record(QoeEventKind.wait, <String, Object?>{
       'label': label,
       'positionMs': positionMs,
-    }, at: _waitAt);
+    }, at: now);
   }
 
   /// The wait is over. Nothing when none is open.
@@ -262,6 +324,20 @@ class QoeLog {
   void memory(int residentMb) =>
       _record(QoeEventKind.memory, <String, Object?>{'residentMb': residentMb});
 
+  /// The app's lifecycle changed to [state], an `AppLifecycleState` name:
+  /// `resumed`, `inactive`, `hidden`, `paused` or `detached`.
+  void lifecycle(String state) =>
+      _record(QoeEventKind.lifecycle, <String, Object?>{'state': state});
+
+  /// The device's network changed: [online], over the connectivity [kinds]
+  /// it reports, by name (`wifi`, `mobile`, `ethernet`, `vpn`, `none`, …).
+  void network({required bool online, required List<String> kinds}) =>
+      _record(QoeEventKind.network, <String, Object?>{
+        'online': online,
+        'kinds': List<String>.unmodifiable(kinds),
+      });
+
+  /// The session's end.
   void end(String why) {
     final at = _nowMs();
     final openStall = _stallAt;

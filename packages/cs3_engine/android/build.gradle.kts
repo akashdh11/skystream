@@ -56,7 +56,8 @@ android {
             )
         }
         getByName("test") {
-            java.srcDirs("src/test/kotlin")
+            // With the classes that Android 7 gets in a file of their own (tool/build_older_java.sh).
+            java.srcDirs("src/test/kotlin", "../older_java")
         }
     }
 
@@ -88,7 +89,8 @@ kotlin {
 dependencies {
     // CloudStream's library (Android variant), from ../m2.
     implementation("com.lagradost.api:library:1.0.1")
-    implementation("com.squareup.okhttp3:okhttp:5.3.2")
+    // Exposed: Cs3Video gives the player a client, with an extension's interceptor in it.
+    api("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("com.github.Blatzar:NiceHttp:0.4.18")
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.3")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
@@ -103,9 +105,20 @@ dependencies {
     // here rather than left to arrive through dynamic_color (1.7.0).
     api("com.google.android.material:material:1.14.0")
     api("androidx.recyclerview:recyclerview:1.4.0")
+    // Many of today's extensions draw their settings with Compose and Material 3, by name from their DEX, as CloudStream's app
+    // has them. Its screens are read by ui/ComposeScreens.kt; nothing of Compose runs before an extension's screen needs it.
+    implementation("androidx.compose.material3:material3:1.5.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.7.0")
+    // Material 3 brings it into the app, for extensions; the tests write a screen with a BackHandler themselves.
+    testImplementation("androidx.activity:activity-compose:1.8.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.4.0")
+}
+
+// The tests draw screens with Compose; the module itself has none, so its own classes stay as they are.
+configurations.matching { it.name.startsWith("kotlinCompilerPluginClasspath") && it.name.endsWith("UnitTest") }.configureEach {
+    val kotlin = org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion(logger)
+    project.dependencies.add(name, "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:$kotlin")
 }

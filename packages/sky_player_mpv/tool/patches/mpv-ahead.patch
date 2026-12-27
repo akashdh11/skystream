@@ -1,0 +1,981 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sun, 27 Dec 2026 12:00:00 +0000
+Subject: [PATCH] player: open the next file while one plays
+
+Written for SkyStream, 2026-12-27, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of mpv-refusal.patch.
+
+--prefetch-playlist opens the next entry of the playlist once all of the
+current file is read, and with the current file's options: its headers would go
+to the next one's server. A viewer who presses "Next" in the middle of an
+episode has nothing from it.
+
+A new command, prefetch NAME URL OPTIONS, opens a file in the background. It
+gets a world of its own (struct ahead in player/loadfile.c):
+
+- Options: the global ones, without what the current file has set for itself
+  alone, and then OPTIONS. A header of one file never reaches the other's
+  server.
+- Connections, cookies and what is known of its servers: a context of its own
+  for libcurl. As long as nobody watches, a server that refuses isn't asked
+  again.
+- A name in the log: its lines begin with NAME, FFmpeg's too. FFmpeg says which
+  part of it writes a line, but not for whom, so the threads that work for such a
+  file say it (mp_av_log_thread() in common/av_log.c).
+
+A file is read until --demuxer-readahead-secs or --demuxer-max-bytes of its own
+options are reached. Then its connections are closed, since some servers allow a
+viewer only one, and the current file may need it. The next read goes on from the
+byte that is missing. Where a server can't do that, the file is let go of: such
+a server ends a connection that takes nothing, and there is no way on then. A file
+with several qualities is only opened: which one will play isn't known yet.
+
+loadfile with the file option open-ahead=NAME goes on with it, if the address is
+the same. From then on each option that changes changes there too, and curl-ask
+goes there as well. If it couldn't be opened, before that or after, it is opened
+anew as any other file, without a word. A request that has waited for any answer
+for more than five seconds is sent once more on a new connection, and a server
+that refuses or is busy gets as much patience as if it had only begun.
+prefetch with an empty address, or with another one, lets go of it. A current file
+that is opened again keeps it.
+
+test/engine/real_ahead_test.dart has it on a real mpv.
+---
+ common/av_log.c             |  74 +++++++++---
+ common/av_log.h             |   7 ++
+ common/global.h             |   1 +
+ demux/demux.c               |   3 +
+ options/m_config_frontend.c |  17 +++
+ options/m_config_frontend.h |   6 +
+ options/options.c           |   1 +
+ options/options.h           |   1 +
+ player/command.c            |  24 ++++
+ player/core.h               |  11 ++
+ player/loadfile.c           | 232 ++++++++++++++++++++++++++++++++++++
+ player/main.c               |   1 +
+ player/playloop.c           |   2 +
+ stream/stream_curl.c        | 130 ++++++++++++++++++--
+ stream/stream_curl.h        |   8 ++
+ 15 files changed, 489 insertions(+), 29 deletions(-)
+
+diff --git a/common/av_log.c b/common/av_log.c
+index 59a2d4c..95b5c28 100644
+--- a/common/av_log.c
++++ b/common/av_log.c
+@@ -55,7 +55,12 @@
+ // callback.
+ static mp_static_mutex log_lock = MP_STATIC_MUTEX_INITIALIZER;
+ static struct mpv_global *log_mpv_instance;
+-static struct mp_log *log_root, *log_decaudio, *log_decvideo, *log_demuxer;
++struct av_logs {
++    struct mp_log *root, *decaudio, *decvideo, *demuxer;
++};
++static struct av_logs *log_all;
++static struct { mp_thread_id id; struct av_logs *logs; } log_threads[8];
++static int num_log_threads;
+ static bool log_print_prefix = true;
+ static bstr log_buffer;
+ 
+@@ -74,17 +79,26 @@ static int av_log_level_to_mp_level(int av_level)
+     return MSGL_FATAL;
+ }
+ 
+-static struct mp_log *get_av_log(void *ptr)
++static struct av_logs *get_logs(void)
++{
++    for (int n = 0; n < num_log_threads; n++) {
++        if (mp_thread_id_equal(log_threads[n].id, mp_thread_current_id()))
++            return log_threads[n].logs;
++    }
++    return log_all;
++}
++
++static struct mp_log *get_av_log(struct av_logs *logs, void *ptr)
+ {
+     if (!ptr)
+-        return log_root;
++        return logs->root;
+ 
+     AVClass *avc = *(AVClass **)ptr;
+     if (!avc) {
+-        mp_warn(log_root,
++        mp_warn(logs->root,
+                "av_log callback called with bad parameters (NULL AVClass).\n"
+                "This is a bug in one of FFmpeg libraries used.\n");
+-        return log_root;
++        return logs->root;
+     }
+ 
+     if (!strcmp(avc->class_name, "AVCodecContext")) {
+@@ -92,10 +106,10 @@ static struct mp_log *get_av_log(void *ptr)
+         if (s->codec) {
+             if (s->codec->type == AVMEDIA_TYPE_AUDIO) {
+                 if (av_codec_is_decoder(s->codec))
+-                    return log_decaudio;
++                    return logs->decaudio;
+             } else if (s->codec->type == AVMEDIA_TYPE_VIDEO) {
+                 if (av_codec_is_decoder(s->codec))
+-                    return log_decvideo;
++                    return logs->decvideo;
+             }
+         }
+     }
+@@ -103,10 +117,10 @@ static struct mp_log *get_av_log(void *ptr)
+     if (!strcmp(avc->class_name, "AVFormatContext")) {
+         AVFormatContext *s = ptr;
+         if (s->iformat)
+-            return log_demuxer;
++            return logs->demuxer;
+     }
+ 
+-    return log_root;
++    return logs->root;
+ }
+ 
+ static const char *avclass_item_name(void *obj, const AVClass *avc)
+@@ -130,11 +144,11 @@ static void mp_msg_av_log_callback(void *ptr, int level, const char *fmt,
+         return;
+     }
+ 
+-    struct mp_log *log = get_av_log(ptr);
++    struct mp_log *log = get_av_log(get_logs(), ptr);
+ 
+     if (mp_msg_test(log, mp_level)) {
+         log_buffer.len = 0;
+-        bstr_xappend_vasprintf(log_root, &log_buffer, fmt, vl);
++        bstr_xappend_vasprintf(log_all, &log_buffer, fmt, vl);
+         if (!log_buffer.len)
+             goto done;
+         const char *prefix = avc ? avclass_item_name(ptr, avc) : NULL;
+@@ -150,6 +164,35 @@ done:
+     mp_mutex_unlock(&log_lock);
+ }
+ 
++struct av_logs *mp_av_logs_new(void *ta_parent, struct mp_log *log)
++{
++    struct av_logs *logs = talloc_zero(ta_parent, struct av_logs);
++    logs->root = mp_log_new(logs, log, "ffmpeg");
++    logs->decaudio = mp_log_new(logs, logs->root, "audio");
++    logs->decvideo = mp_log_new(logs, logs->root, "video");
++    logs->demuxer = mp_log_new(logs, logs->root, "demuxer");
++    return logs;
++}
++
++void mp_av_log_thread(struct mpv_global *global, bool begins)
++{
++    if (!global->av_logs)
++        return;
++    mp_mutex_lock(&log_lock);
++    int n = 0;
++    while (n < num_log_threads &&
++           !mp_thread_id_equal(log_threads[n].id, mp_thread_current_id()))
++        n++;
++    if (begins && n < MP_ARRAY_SIZE(log_threads)) {
++        log_threads[n].id = mp_thread_current_id();
++        log_threads[n].logs = global->av_logs;
++        num_log_threads = MPMAX(num_log_threads, n + 1);
++    } else if (!begins && n < num_log_threads) {
++        log_threads[n] = log_threads[--num_log_threads];
++    }
++    mp_mutex_unlock(&log_lock);
++}
++
+ void init_libav(struct mpv_global *global)
+ {
+     mp_mutex_lock(&log_lock);
+@@ -157,12 +200,9 @@ void init_libav(struct mpv_global *global)
+      * over. An older one that still has them is alive, since uninit_libav()
+      * would have given them back, so its log can be freed here. */
+     if (log_mpv_instance)
+-        talloc_free(log_root);
++        talloc_free(log_all);
+     log_mpv_instance = global;
+-    log_root = mp_log_new(NULL, global->log, "ffmpeg");
+-    log_decaudio = mp_log_new(log_root, log_root, "audio");
+-    log_decvideo = mp_log_new(log_root, log_root, "video");
+-    log_demuxer = mp_log_new(log_root, log_root, "demuxer");
++    log_all = mp_av_logs_new(NULL, global->log);
+     log_print_prefix = true;
+     log_buffer = (bstr){0};
+     av_log_set_callback(mp_msg_av_log_callback);
+@@ -181,7 +221,7 @@ void uninit_libav(struct mpv_global *global)
+     if (log_mpv_instance == global) {
+         av_log_set_callback(av_log_default_callback);
+         log_mpv_instance = NULL;
+-        talloc_free(log_root);
++        talloc_free(log_all);
+     }
+     mp_mutex_unlock(&log_lock);
+ }
+diff --git a/common/av_log.h b/common/av_log.h
+index ae12838..53ea5cb 100644
+--- a/common/av_log.h
++++ b/common/av_log.h
+@@ -7,5 +7,12 @@ struct mpv_global;
+ struct mp_log;
+ void init_libav(struct mpv_global *global);
+ void uninit_libav(struct mpv_global *global);
++
++// FFmpeg says which part of it writes a line, but not for whom. Usually there is
++// one mp_log for all of it. A global with av_logs of its own gets the lines from
++// those threads that have said that they work for it.
++struct av_logs *mp_av_logs_new(void *ta_parent, struct mp_log *log);
++// What the calling thread does from here on is for this global, or no more.
++void mp_av_log_thread(struct mpv_global *global, bool begins);
+ void check_library_versions(struct mp_log *log, int v);
+ #endif
+diff --git a/common/global.h b/common/global.h
+index 6cdbea5..c06acdf 100644
+--- a/common/global.h
++++ b/common/global.h
+@@ -12,6 +12,7 @@ struct mpv_global {
+     struct stats_base *stats;
+     struct demux_packet_pool *packet_pool;
+     struct curl_ctx *curl;
++    struct av_logs *av_logs; // for FFmpeg's lines, see mp_av_log_thread()
+ };
+ 
+ #endif
+diff --git a/demux/demux.c b/demux/demux.c
+index fbd2298..0eec614 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -33,6 +33,7 @@
+ #include "options/m_option.h"
+ #include "mpv_talloc.h"
+ #include "common/av_common.h"
++#include "common/av_log.h"
+ #include "common/msg.h"
+ #include "common/global.h"
+ #include "common/recorder.h"
+@@ -2788,6 +2789,7 @@ static MP_THREAD_VOID demux_thread(void *pctx)
+ {
+     struct demux_internal *in = pctx;
+     mp_thread_set_name("demux");
++    mp_av_log_thread(in->global, true);
+     mp_mutex_lock(&in->lock);
+ 
+     stats_register_thread_cputime(in->stats, "thread");
+@@ -2811,6 +2813,7 @@ static MP_THREAD_VOID demux_thread(void *pctx)
+     stats_unregister_thread(in->stats, "thread");
+ 
+     mp_mutex_unlock(&in->lock);
++    mp_av_log_thread(in->global, false);
+     MP_THREAD_RETURN();
+ }
+ 
+diff --git a/options/m_config_frontend.c b/options/m_config_frontend.c
+index 3e71d16..1daceb3 100644
+--- a/options/m_config_frontend.c
++++ b/options/m_config_frontend.c
+@@ -231,6 +231,23 @@ static void restore_backups(struct m_opt_backup **list, struct m_config *config)
+     }
+ }
+ 
++void m_config_copy_option(struct m_config *config, struct m_config *from,
++                          struct m_config_option *co, bool global)
++{
++    struct m_config_option *own = &config->opts[co - from->opts];
++    mp_assert(co >= from->opts && co < from->opts + from->num_opts);
++    mp_assert(own->opt == co->opt);
++    if (!co->data)
++        return;
++    void *data = co->data;
++    for (struct m_opt_backup *bc = from->backup_opts; global && bc; bc = bc->next) {
++        if (bc->co->data == co->data)
++            data = bc->backup;
++    }
++    m_option_copy(own->opt, own->data, data);
++    m_config_cache_write_opt(config->cache, own->data);
++}
++
+ void m_config_restore_backups(struct m_config *config)
+ {
+     restore_backups(&config->backup_opts, config);
+diff --git a/options/m_config_frontend.h b/options/m_config_frontend.h
+index 97af157..90a6b92 100644
+--- a/options/m_config_frontend.h
++++ b/options/m_config_frontend.h
+@@ -174,6 +174,12 @@ int m_config_set_option_raw(struct m_config *config, struct m_config_option *co,
+ 
+ void m_config_mark_co_flags(struct m_config_option *co, int flags);
+ 
++// config was made from the same description as from. It gets the value that an
++// option has there: the one it goes back to when the current file ends (see
++// M_SETOPT_BACKUP) if global is set, else the one it has now.
++void m_config_copy_option(struct m_config *config, struct m_config *from,
++                          struct m_config_option *co, bool global);
++
+ // Convert the mpv_node to raw option data, then call m_config_set_option_raw().
+ struct mpv_node;
+ int m_config_set_option_node(struct m_config *config, bstr name,
+diff --git a/options/options.c b/options/options.c
+index a432414..1dbdd18 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -675,6 +675,7 @@ static const m_option_t mp_opts[] = {
+     {"demuxer-termination-timeout", OPT_DOUBLE(demux_termination_timeout)},
+     {"demuxer-cache-wait", OPT_BOOL(demuxer_cache_wait)},
+     {"prefetch-playlist", OPT_BOOL(prefetch_open)},
++    {"open-ahead", OPT_STRING(open_ahead)},
+     {"cache-pause", OPT_BOOL(cache_pause)},
+     {"cache-pause-initial", OPT_BOOL(cache_pause_initial)},
+     {"cache-pause-wait", OPT_FLOAT(cache_pause_wait), M_RANGE(0, FLT_MAX)},
+diff --git a/options/options.h b/options/options.h
+index 1f8e7cb..0d38409 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -333,6 +333,7 @@ typedef struct MPOpts {
+     double demux_termination_timeout;
+     bool demuxer_cache_wait;
+     bool prefetch_open;
++    char *open_ahead;
+     char *audio_demuxer_name;
+     char *sub_demuxer_name;
+ 
+diff --git a/player/command.c b/player/command.c
+index 6449553..0c28223 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -7147,9 +7147,23 @@ static void cmd_curl_ask(void *p)
+ {
+     struct mp_cmd_ctx *cmd = p;
+     mp_curl_ask(cmd->mpctx->global, cmd->args[0].v.i);
++    struct mpv_global *own = ahead_global(cmd->mpctx);
++    if (own)
++        mp_curl_ask(own, cmd->args[0].v.i);
+ }
+ #endif
+ 
++static void cmd_prefetch(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    char *url = cmd->args[1].v.s;
++    if (url && url[0]) {
++        ahead_open(cmd->mpctx, cmd->args[0].v.s, url, cmd->args[2].v.str_list);
++    } else {
++        ahead_close(cmd->mpctx);
++    }
++}
++
+ static void cmd_filter(void *p)
+ {
+     struct mp_cmd_ctx *cmd = p;
+@@ -8052,6 +8066,14 @@ const struct mp_cmd_def mp_cmds[] = {
+ 
+     { "ao-reload", cmd_ao_reload },
+ 
++    { "prefetch", cmd_prefetch,
++        {
++            {"name", OPT_STRING(v.s)},
++            {"url", OPT_STRING(v.s), OPTDEF_STR("")},
++            {"options", OPT_KEYVALUELIST(v.str_list), .flags = MP_CMD_OPT_ARG},
++        },
++    },
++
+ #if HAVE_LIBCURL
+     { "curl-ask", cmd_curl_ask,
+         {
+@@ -8429,6 +8451,8 @@ void mp_option_change_callback(void *ctx, struct m_config_option *co, uint64_t f
+ 
+     if (co)
+         mp_notify_property(mpctx, co->name);
++    if (co)
++        ahead_option_changed(mpctx, co);
+     if (opt_ptr == &opts->media_title)
+         mp_notify(mpctx, MP_EVENT_METADATA_UPDATE, NULL);
+ 
+diff --git a/player/core.h b/player/core.h
+index f0124c7..d2cb294 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -485,6 +485,10 @@ typedef struct MPContext {
+     struct demuxer *open_res_demuxer;
+     int open_res_error;
+ 
++    // --- Owned by MPContext
++    struct ahead *ahead;       // is opened for the "prefetch" command, or NULL
++    struct ahead *ahead_taken; // the current file's, if it was opened that way
++
+     struct mp_als *als_state; // lazily initialized on first use
+ } MPContext;
+ 
+@@ -575,6 +579,13 @@ void autoload_external_files(struct MPContext *mpctx, struct mp_cancel *cancel);
+ struct track *select_default_track(struct MPContext *mpctx, int order,
+                                    enum stream_type type);
+ void prefetch_next(struct MPContext *mpctx);
++struct m_config_option;
++void ahead_open(struct MPContext *mpctx, const char *name, const char *url,
++                char **options);
++void ahead_close(struct MPContext *mpctx);
++void ahead_update(struct MPContext *mpctx);
++void ahead_option_changed(struct MPContext *mpctx, struct m_config_option *co);
++struct mpv_global *ahead_global(struct MPContext *mpctx);
+ void update_lavfi_complex(struct MPContext *mpctx);
+ void update_vo_chain_el_pair(struct MPContext *mpctx);
+ 
+diff --git a/player/loadfile.c b/player/loadfile.c
+index d4427df..82da8b2 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -23,6 +23,7 @@
+ 
+ #include <libavutil/avutil.h>
+ 
++#include "config.h"
+ #include "mpv_talloc.h"
+ 
+ #include "misc/thread_pool.h"
+@@ -33,6 +34,8 @@
+ #include "osdep/timer.h"
+ 
+ #include "client.h"
++#include "common/av_log.h"
++#include "common/global.h"
+ #include "common/msg.h"
+ #include "common/msg_control.h"
+ #include "options/path.h"
+@@ -54,6 +57,7 @@
+ #include "filters/filter_internal.h"
+ #include "demux/demux.h"
+ #include "stream/stream.h"
++#include "stream/stream_curl.h"
+ #include "sub/dec_sub.h"
+ #include "external_files.h"
+ #include "video/out/vo.h"
+@@ -189,6 +193,8 @@ static void kill_demuxers_reentrant(struct MPContext *mpctx,
+     MP_DBG(mpctx, "Done terminating demuxers.\n");
+ }
+ 
++static void ahead_free(struct ahead *a);
++
+ static void uninit_demuxer(struct MPContext *mpctx)
+ {
+     for (int t = 0; t < STREAM_TYPE_COUNT; t++) {
+@@ -234,6 +240,9 @@ static void uninit_demuxer(struct MPContext *mpctx)
+     kill_demuxers_reentrant(mpctx, demuxers, num_demuxers);
+     talloc_free(demuxers);
+ 
++    ahead_free(mpctx->ahead_taken);
++    mpctx->ahead_taken = NULL;
++
+     disc_nav_reset(mpctx);
+ }
+ 
+@@ -1368,10 +1377,232 @@ static void start_open(struct MPContext *mpctx, char *url, int url_flags,
+     mpctx->open_active = true;
+ }
+ 
++// A file that is opened while another one plays, so that the player can go on with
++// it at once. It has options, connections and a name in the log of its own: what
++// its server is sent, and what it answers, has nothing to do with the other one.
++struct ahead {
++    struct MPContext *mpctx;
++    char *name;
++    char *url;
++    char *format;
++    struct mpv_global *global;
++    struct m_config *config;    // the core changes it while the thread runs
++    struct mp_cancel *cancel;
++    bool rests;                 // it has what it is to have, and reads no more
++
++    mp_thread thread;
++    bool has_thread;
++    atomic_bool done;           // the fields below are the thread's until then
++    struct demuxer *demuxer;    // or NULL, if it couldn't be opened
++    bool reads;
++    int error;
++};
++
++static void ahead_free(struct ahead *a)
++{
++    if (!a)
++        return;
++    mp_cancel_trigger(a->cancel);
++    if (a->has_thread)
++        mp_thread_join(a->thread);
++    if (a->demuxer)
++        demux_cancel_and_free(a->demuxer);
++    talloc_free(a->global); // with curl's thread
++    talloc_free(a);
++}
++
++static MP_THREAD_VOID ahead_thread(void *ctx)
++{
++    struct ahead *a = ctx;
++
++    mp_thread_set_name("opener");
++    mp_av_log_thread(a->global, true);
++
++    struct demuxer_params p = {
++        .force_format = a->format,
++        .stream_flags = STREAM_ORIGIN_DIRECT, // as the user's own loadfile
++        .stream_record = true,
++        .is_top_level = true,
++        .allow_playlist_create = true,
++    };
++    struct demuxer *demux = demux_open_url(a->url, &p, a->cancel, a->global);
++    if (demux) {
++        // Of several qualities only one will play, and nobody knows which one.
++        int num_streams = demux_get_num_stream(demux), num_video = 0;
++        for (int n = 0; n < num_streams; n++) {
++            struct sh_stream *sh = demux_get_stream(demux, n);
++            num_video += sh->type == STREAM_VIDEO && !sh->attached_picture;
++        }
++        if (num_video < 2 && !demux->fully_read && !demux->playlist) {
++            for (int n = 0; n < num_streams; n++) {
++                struct sh_stream *sh = demux_get_stream(demux, n);
++                demuxer_select_track(demux, sh, MP_NOPTS_VALUE, true);
++            }
++            demux_set_wakeup_cb(demux, wakeup_demux, a->mpctx);
++            demux_start_thread(demux);
++            demux_start_prefetch(demux);
++            a->reads = true;
++        }
++    }
++    a->demuxer = demux;
++    a->error = p.demuxer_failed ? MPV_ERROR_UNKNOWN_FORMAT
++                                : MPV_ERROR_LOADING_FAILED;
++
++    mp_av_log_thread(a->global, false);
++    atomic_store(&a->done, true);
++    mp_wakeup_core(a->mpctx);
++    MP_THREAD_RETURN();
++}
++
++void ahead_open(struct MPContext *mpctx, const char *name, const char *url,
++                char **options)
++{
++    ahead_close(mpctx);
++    if (mp_is_shutting_down(mpctx))
++        return;
++
++    struct ahead *a = talloc_zero(NULL, struct ahead);
++    a->mpctx = mpctx;
++    a->name = talloc_strdup(a, name);
++    a->url = talloc_strdup(a, url);
++    a->cancel = mp_cancel_new(a);
++    a->global = talloc(NULL, struct mpv_global);
++    *a->global = *mpctx->global;
++    a->global->log = mp_log_new(a, mpctx->global->log, name);
++    a->global->av_logs = mp_av_logs_new(a, a->global->log);
++
++    a->config = m_config_new(a, a->global->log, &mp_opt_root);
++    a->config->global = a->global;
++    a->global->config = a->config->shadow;
++    for (int n = 0; n < mpctx->mconfig->num_opts; n++) {
++        m_config_copy_option(a->config, mpctx->mconfig, &mpctx->mconfig->opts[n],
++                             true);
++    }
++    for (int n = 0; options && options[n] && options[n + 1]; n += 2) {
++        m_config_set_option_cli(a->config, bstr0(options[n]),
++                                bstr0(options[n + 1]), 0);
++    }
++    struct MPOpts *opts = a->config->optstruct;
++    a->format = talloc_strdup(a, opts->demuxer_name);
++
++#if HAVE_LIBCURL
++    mp_curl_global_init(a->global);
++    mp_curl_ask(a->global, MP_CURL_ASK_AHEAD);
++#endif
++
++    if (mp_thread_create(&a->thread, ahead_thread, a)) {
++        ahead_free(a);
++        return;
++    }
++    a->has_thread = true;
++    mpctx->ahead = a;
++}
++
++void ahead_close(struct MPContext *mpctx)
++{
++    ahead_free(mpctx->ahead);
++    mpctx->ahead = NULL;
++}
++
++// Some servers take one connection from a viewer, and the film that plays may
++// need it: what is opened here must not hold one longer than it reads.
++void ahead_update(struct MPContext *mpctx)
++{
++    struct ahead *a = mpctx->ahead;
++#if HAVE_LIBCURL
++    if (a && a->rests && mp_curl_cant_rest(a->global)) {
++        // Its server would tire of it, and there is no way to go on then.
++        MP_VERBOSE(mpctx, "%s can't wait without its connection.\n", a->name);
++        ahead_close(mpctx);
++        return;
++    }
++#endif
++    if (!a || a->rests || !atomic_load(&a->done))
++        return;
++    if (a->reads) {
++        struct demux_reader_state s;
++        demux_get_reader_state(a->demuxer, &s);
++        if (!s.idle)
++            return;
++    }
++    a->rests = true;
++#if HAVE_LIBCURL
++    mp_curl_ask(a->global, MP_CURL_ASK_REST);
++#endif
++}
++
++void ahead_option_changed(struct MPContext *mpctx, struct m_config_option *co)
++{
++    if (mpctx->ahead_taken)
++        m_config_copy_option(mpctx->ahead_taken->config, mpctx->mconfig, co, false);
++}
++
++struct mpv_global *ahead_global(struct MPContext *mpctx)
++{
++    return mpctx->ahead_taken ? mpctx->ahead_taken->global : NULL;
++}
++
++// Goes on with what was opened ahead, if that is what the file's options name.
++// Returns whether that is so, with a demuxer or with an error.
++static bool ahead_take_reentrant(struct MPContext *mpctx)
++{
++    struct ahead *a = mpctx->ahead;
++    char *name = mpctx->opts->open_ahead;
++    if (!a || !name || strcmp(name, a->name) != 0 ||
++        strcmp(mpctx->stream_open_filename, a->url) != 0)
++        return false;
++    if (atomic_load(&a->done) && !a->demuxer) {
++        MP_VERBOSE(mpctx, "%s could not be opened, trying again.\n", name);
++        ahead_close(mpctx);
++        return false;
++    }
++
++    MP_VERBOSE(mpctx, "Going on with %s.\n", name);
++    mpctx->ahead = NULL;
++    mpctx->ahead_taken = a;
++    for (int n = 0; n < mpctx->mconfig->num_opts; n++) {
++        m_config_copy_option(a->config, mpctx->mconfig, &mpctx->mconfig->opts[n],
++                             false);
++    }
++#if HAVE_LIBCURL
++    mp_curl_ask(a->global, MP_CURL_ASK_TAKEN);
++#endif
++
++    // User abort should cancel the opener now.
++    mp_cancel_set_parent(a->cancel, mpctx->playback_abort);
++    while (!atomic_load(&a->done)) {
++        mp_idle(mpctx);
++
++        if (mpctx->stop_play)
++            mp_abort_playback_async(mpctx);
++    }
++
++    if (!a->demuxer && !mpctx->stop_play) {
++        // Its requests may have come at a bad moment, right behind those of the
++        // file that has ended. So it costs nothing that it was tried early.
++        MP_VERBOSE(mpctx, "%s could not be opened, trying again.\n", name);
++        mpctx->ahead_taken = NULL;
++        ahead_free(a);
++        return false;
++    }
++
++    mpctx->demuxer = a->demuxer;
++    a->demuxer = NULL;
++    if (mpctx->demuxer) {
++        mp_cancel_set_parent(mpctx->demuxer->cancel, mpctx->playback_abort);
++    } else {
++        mpctx->error_playing = a->error;
++    }
++    return true;
++}
++
+ static void open_demux_reentrant(struct MPContext *mpctx)
+ {
+     char *url = mpctx->stream_open_filename;
+ 
++    if (ahead_take_reentrant(mpctx))
++        return;
++
+     if (mpctx->open_active) {
+         bool done = atomic_load(&mpctx->open_done);
+         bool failed = done && !mpctx->open_res_demuxer;
+@@ -2327,6 +2558,7 @@ void mp_play_files(struct MPContext *mpctx)
+     }
+ 
+     cancel_open(mpctx);
++    ahead_close(mpctx);
+ 
+     if (mpctx->encode_lavc_ctx) {
+         // Make sure all streams get finished.
+diff --git a/player/main.c b/player/main.c
+index 2fbb19d..5d96d20 100644
+--- a/player/main.c
++++ b/player/main.c
+@@ -178,6 +178,7 @@ void mp_print_version(struct mp_log *log, int always)
+ void mp_destroy(struct MPContext *mpctx)
+ {
+     mp_shutdown_clients(mpctx);
++    ahead_close(mpctx); // a last command may have opened it
+ 
+     mp_uninit_ipc(mpctx->ipc_ctx);
+     mpctx->ipc_ctx = NULL;
+diff --git a/player/playloop.c b/player/playloop.c
+index 88579cf..4e73bb6 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -817,6 +817,7 @@ static void handle_update_cache(struct MPContext *mpctx)
+ 
+     if (s.eof && !busy)
+         prefetch_next(mpctx);
++    ahead_update(mpctx);
+ 
+     if (force_update) {
+         mpctx->cache_update_pts = mpctx->playback_pts;
+@@ -1427,6 +1428,7 @@ void idle_loop(struct MPContext *mpctx)
+             demux_packet_pool_clear(demux_packet_pool_get(mpctx->global));
+             need_reinit = false;
+         }
++        ahead_update(mpctx);
+         mp_idle(mpctx);
+     }
+ }
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 57a9645..c5bc7c6 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -180,6 +180,7 @@ struct curl_ctx {
+     int num_given_up;
+     int64_t curt_until;        // a segment that is refused now is asked for once
+     bool hold;                 // ask no server again, see curl-ask
++    bool is_ahead;             // that holds until somebody watches what comes
+     char *ipv4_host;           // its IPv6 took a request and never answered it
+     struct folder {            // where segments (and keys) come from
+         char *url;             // up to the last slash
+@@ -197,6 +198,8 @@ struct curl_ctx {
+     // Set when libcurl cannot be used anymore.
+     const char *error;
+     atomic_bool failed;
++
++    atomic_bool cant_rest;     // see mp_curl_cant_rest()
+ };
+ 
+ // Per-stream state, owned by the curl thread.
+@@ -241,6 +244,7 @@ struct priv {
+     bool told;                 // the log says that the server is lost,
+     bool told_refused;         // that it refuses,
+     bool told_all;             // and that this isn't about a single segment
++    bool rests;                // its connection is closed, see MP_CURL_ASK_REST
+     int64_t last_try;          // time of the last request
+     int64_t next_try;          // time of the next one, while in ctx->waiting
+     int64_t refused_since;     // server is there but no help since then, or 0
+@@ -396,7 +400,8 @@ static void run_cmd(void *arg)
+                 forget_network(ctx);
+             // Another file, not one that is added to the file that waits.
+             if (!c->p->demuxer && !is_awaited(ctx)) {
+-                ctx->hold = ctx->refuses_all = false;
++                ctx->hold = ctx->is_ahead;
++                ctx->refuses_all = false;
+                 ctx->curt_until = 0;
+                 TA_FREEP(&ctx->ipv4_host);
+                 forget_folders(ctx);
+@@ -424,7 +429,12 @@ static void run_cmd(void *arg)
+         MP_TRACE(c->p, "resuming curl transfer\n");
+         c->p->paused = false;
+         mp_mutex_unlock(&c->p->mtx);
+-        curl_easy_pause(c->p->curl, CURLPAUSE_CONT);
++        if (c->p->rests) {
++            c->p->rests = false;
++            start_request(c->p);
++        } else {
++            curl_easy_pause(c->p->curl, CURLPAUSE_CONT);
++        }
+         break;
+     case CMD_SEEK:
+         MP_TRACE(c->p, "seeking to %" PRIu64 "\n", c->pos);
+@@ -433,6 +443,7 @@ static void run_cmd(void *arg)
+             curl_multi_remove_handle(ctx->multi, c->p->curl);
+             c->p->active = false;
+         }
++        c->p->rests = false;
+         mp_mutex_lock(&c->p->mtx);
+         if (c->drop)
+             c->p->head = c->p->tail = c->p->count = 0;
+@@ -1813,6 +1824,7 @@ struct ask {
+ // isn't seekable has to live with the connection that it has.
+ static void ask_anew(struct priv *p)
+ {
++    p->needs_ipv6 = false;
+     if (!p->active || !is_patient(p) || (p->probed && !p->seekable))
+         return;
+     curl_multi_remove_handle(p->ctx->multi, p->curl);
+@@ -1827,10 +1839,96 @@ static void ask_anew(struct priv *p)
+     start_request(p);
+ }
+ 
++// What it has read is enough for now. The next read that finds room for more goes
++// on from the byte that is missing, as after a full buffer.
++static void rest(struct priv *p)
++{
++    if (!p->active || !p->probed || !is_patient(p))
++        return;
++    if (!p->seekable) {
++        mp_mutex_lock(&p->mtx);
++        uint64_t room = p->buffer_size - p->count;
++        mp_mutex_unlock(&p->mtx);
++        if (p->content_size < 0 ||
++            p->request_start + p->request_received + room < p->content_size)
++            atomic_store(&p->ctx->cant_rest, true);
++        return;
++    }
++    curl_multi_remove_handle(p->ctx->multi, p->curl);
++    p->active = false;
++    p->rests = true;
++    p->request_start += p->request_received;
++    p->request_received = 0;
++    mp_mutex_lock(&p->mtx);
++    p->paused = true;
++    mp_cond_broadcast(&p->cond);
++    mp_mutex_unlock(&p->mtx);
++    MP_VERBOSE(p, "Resting at %" PRIu64 "\n", p->request_start);
++}
++
++static void for_each_transfer(struct curl_ctx *ctx, void (*fn)(struct priv *p))
++{
++    CURL **handles = curl_multi_get_handles(ctx->multi);
++    for (int n = 0; handles && handles[n]; n++) {
++        struct priv *p = NULL;
++        curl_easy_getinfo(handles[n], CURLINFO_PRIVATE, &p);
++        if (p)
++            fn(p);
++    }
++    curl_free(handles);
++}
++
++// A request that has waited for its answer for long may never get one, and until
++// now nobody watched. Whoever does must not wait longer than for a new one. If
++// anything has come, be it that the file is elsewhere, the server is at work.
++static void ask_late(struct priv *p)
++{
++    long status = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_RESPONSE_CODE, &status);
++    if (!p->active || p->probed || status ||
++        mp_time_ns() - p->last_try < MP_TIME_S_TO_NS(5))
++        return;
++    curl_multi_remove_handle(p->ctx->multi, p->curl);
++    p->active = false;
++    forget_network(p->ctx);
++    MP_VERBOSE(p, "No answer yet, asking on a new connection\n");
++    start_request(p);
++}
++
++static void run_ask_ahead(struct curl_ctx *ctx, enum mp_curl_ask how)
++{
++    if (how == MP_CURL_ASK_REST) {
++        for_each_transfer(ctx, rest);
++        forget_network(ctx);
++        return;
++    }
++    ctx->hold = ctx->is_ahead = how == MP_CURL_ASK_AHEAD;
++    if (how == MP_CURL_ASK_AHEAD)
++        return;
++    // For who watches now all of it begins here.
++    for (int n = 0; n < ctx->num_waiting; n++) {
++        struct priv *p = ctx->waiting[n];
++        p->next_try = 0;
++        p->num_tries = p->num_refused = p->num_silent = 0;
++        p->refused_since = 0;
++        p->told = false;
++        mp_mutex_lock(&p->mtx);
++        if (p->lost_since)
++            p->lost_since = mp_time_ns();
++        mp_mutex_unlock(&p->mtx);
++    }
++    for_each_transfer(ctx, ask_late);
++}
++
+ static void run_ask(void *arg)
+ {
+     struct ask *ask = arg;
+     struct curl_ctx *ctx = ask->ctx;
++    if (ask->how >= MP_CURL_ASK_AHEAD) {
++        if (!atomic_load_explicit(&ctx->failed, memory_order_relaxed))
++            run_ask_ahead(ctx, ask->how);
++        return;
++    }
+     // New connections alone don't end a hold.
+     if (ask->how != MP_CURL_ASK_ANEW)
+         ctx->hold = ask->how == MP_CURL_ASK_HOLD;
+@@ -1854,16 +1952,7 @@ static void run_ask(void *arg)
+         return;
+     forget_network(ctx);
+     TA_FREEP(&ctx->ipv4_host);
+-    CURL **handles = curl_multi_get_handles(ctx->multi);
+-    for (int n = 0; handles && handles[n]; n++) {
+-        struct priv *p = NULL;
+-        curl_easy_getinfo(handles[n], CURLINFO_PRIVATE, &p);
+-        if (p) {
+-            p->needs_ipv6 = false;
+-            ask_anew(p);
+-        }
+-    }
+-    curl_free(handles);
++    for_each_transfer(ctx, ask_anew);
+ }
+ 
+ void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how)
+@@ -1873,6 +1962,11 @@ void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how)
+     mp_dispatch_enqueue_autofree(ask->ctx->dispatch, run_ask, ask);
+ }
+ 
++bool mp_curl_cant_rest(struct mpv_global *global)
++{
++    return atomic_load(&global->curl->cant_rest);
++}
++
+ // stream_curl implementation
+ 
+ // Sleep until the curl thread has changed something. Caller must hold p->mtx.
+@@ -1906,10 +2000,22 @@ static int curl_fill_buffer(struct stream *s, void *buffer, int max_len)
+     mp_mutex_lock(&p->mtx);
+ 
+     p->gave_way = false;
++    bool resumed = false;
+     while (p->count == 0 && !p->stream_eof && !p->stream_error &&
+            !p->gave_way &&
+            !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+     {
++        // Nothing runs that could bring more: its connection was closed, see
++        // MP_CURL_ASK_REST. That may happen while this waits, too.
++        if (!p->paused) {
++            resumed = false;
++        } else if (!resumed) {
++            resumed = true;
++            mp_mutex_unlock(&p->mtx);
++            cmd_async(p, CMD_UNPAUSE);
++            mp_mutex_lock(&p->mtx);
++            continue;
++        }
+         p->gave_way = !wait_for_news(p);
+     }
+ 
+diff --git a/stream/stream_curl.h b/stream/stream_curl.h
+index ed15de0..3fed368 100644
+--- a/stream/stream_curl.h
++++ b/stream/stream_curl.h
+@@ -34,11 +34,19 @@ enum mp_curl_ask {
+     MP_CURL_ASK_NOW,    // ask all of them now, but not those that are busy
+     MP_CURL_ASK_ANEW,   // the same, and on new connections where transfers run
+     MP_CURL_ASK_HOLD,   // don't ask those that have refused, until the next call
++    // Not for the user:
++    MP_CURL_ASK_AHEAD,  // a hold for good: nobody watches what comes yet
++    MP_CURL_ASK_REST,   // close connections until somebody reads on
++    MP_CURL_ASK_TAKEN,  // the end of both: now it is watched
+ };
+ 
+ // Returns at once, and does nothing where nobody is waited for.
+ void mp_curl_ask(struct mpv_global *global, enum mp_curl_ask how);
+ 
++// Whether a stream has kept its connection after MP_CURL_ASK_REST, as it can't go
++// on from its middle on another one, and has more to come than there is room for.
++bool mp_curl_cant_rest(struct mpv_global *global);
++
+ // Open `url` via mpv's libcurl backend and wrap it as a fresh AVIOContext.
+ // On success returns 0, fills *pb_out with the new context, and sets *data to
+ // an opaque handle that must later be passed to mp_curl_avio_close() to

@@ -1,0 +1,9 @@
+# What a build and the tools leave behind
+.DS_Store
+.dart_tool/
+.flutter-plugins-dependencies
+.idea/
+*.iml
+/build/
+/coverage/
+/pubspec.lock

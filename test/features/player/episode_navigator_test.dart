@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/features/player/domain/episode_navigator.dart';
 
 void main() {
@@ -62,6 +62,54 @@ void main() {
       expect(r.isFinalEpisode, isTrue);
     });
 
+    test('with more episodes to come, the end of the list is unknown', () {
+      final episodes = [ep(1, 1), ep(1, 2)];
+      NextEpisodeLookup after(Episode current) => nextEpisodeFor(
+        item: show(episodes),
+        current: current,
+        videoUrl: '',
+        moreEpisodes: true,
+      );
+
+      expect(after(episodes[0]).next, episodes[1]);
+      final last = after(episodes[1]);
+      expect(last.next, isNull);
+      expect(last.currentFound, isFalse);
+      expect(last.isFinalEpisode, isFalse, reason: 'the series goes on');
+      expect(last.isUnknown, isTrue);
+      expect(after(episodes[0]).isUnknown, isFalse);
+    });
+
+    test('goes past what is to be passed, and says how many that were', () {
+      final episodes = [for (var n = 1; n <= 6; n++) ep(1, n), ep(2, 1)];
+      NextEpisodeLookup after(int number, {required Set<int> passed}) =>
+          nextEpisodeFor(
+            item: show(episodes),
+            current: episodes[number - 1],
+            videoUrl: '',
+            passes: (episode) =>
+                episode.season == 1 && passed.contains(episode.episode),
+          );
+      final far = after(2, passed: {3, 4});
+      expect((far.next?.episode, far.passed), (5, 2));
+      final near = after(2, passed: {1, 2, 4});
+      expect((near.next?.episode, near.passed), (3, 0));
+      final over = after(4, passed: {5, 6});
+      expect((over.next?.season, over.passed), (2, 2));
+    });
+
+    test('goes on to the very next where nothing but passed ones are left', () {
+      final episodes = [for (var n = 1; n <= 4; n++) ep(1, n)];
+      final r = nextEpisodeFor(
+        item: show(episodes),
+        current: episodes[1],
+        videoUrl: '',
+        passes: (episode) => episode.episode > 2,
+      );
+      expect((r.next?.episode, r.passed), (3, 0));
+      expect(r.isFinalEpisode, isFalse, reason: 'the series is not over');
+    });
+
     // The distinction the old path collapsed: it returned null for both, and
     // its caller deleted the whole series from history on null.
     test('an unlocatable current episode is unknown, NOT final', () {
@@ -73,6 +121,7 @@ void main() {
       expect(r.next, isNull);
       expect(r.currentFound, isFalse);
       expect(r.isFinalEpisode, isFalse);
+      expect(r.isUnknown, isTrue);
     });
 
     test('falls back to the route token when no episode was passed', () {
@@ -85,20 +134,23 @@ void main() {
       expect(r.next?.episode, 2);
     });
 
-    test('falls back to season/episode numbers when the url does not match', () {
-      final episodes = [ep(1, 1), ep(1, 2), ep(1, 3)];
-      final r = nextEpisodeFor(
-        item: show(episodes),
-        current: Episode(
-          name: 'other copy',
-          url: 'a-different-url',
-          season: 1,
-          episode: 2,
-        ),
-        videoUrl: '',
-      );
-      expect(r.next?.episode, 3);
-    });
+    test(
+      'falls back to season/episode numbers when the url does not match',
+      () {
+        final episodes = [ep(1, 1), ep(1, 2), ep(1, 3)];
+        final r = nextEpisodeFor(
+          item: show(episodes),
+          current: Episode(
+            name: 'other copy',
+            url: 'a-different-url',
+            season: 1,
+            episode: 2,
+          ),
+          videoUrl: '',
+        );
+        expect(r.next?.episode, 3);
+      },
+    );
 
     test('a movie has no next episode and is never final', () {
       final r = nextEpisodeFor(
@@ -108,11 +160,17 @@ void main() {
       );
       expect(r.next, isNull);
       expect(r.isFinalEpisode, isFalse);
+      expect(r.isUnknown, isFalse, reason: 'its end is the end');
     });
 
     test('an item with no episode list is unknown, not final', () {
-      final r = nextEpisodeFor(item: show(const []), current: null, videoUrl: '');
+      final r = nextEpisodeFor(
+        item: show(const []),
+        current: null,
+        videoUrl: '',
+      );
       expect(r.isFinalEpisode, isFalse);
+      expect(r.isUnknown, isTrue);
     });
   });
 
@@ -205,18 +263,21 @@ void main() {
       );
     });
 
-    test('an episode that cannot be located answers null, not the last one', () {
-      // The honest answer, and the one that renders no button: guessing here
-      // would hand the viewer an episode they were not watching near.
-      expect(
-        previousEpisodeFor(
-          item: show(season),
-          current: ep(9, 9),
-          videoUrl: 'nothing-like-it',
-        ),
-        isNull,
-      );
-    });
+    test(
+      'an episode that cannot be located answers null, not the last one',
+      () {
+        // The honest answer, and the one that renders no button: guessing here
+        // would hand the viewer an episode they were not watching near.
+        expect(
+          previousEpisodeFor(
+            item: show(season),
+            current: ep(9, 9),
+            videoUrl: 'nothing-like-it',
+          ),
+          isNull,
+        );
+      },
+    );
 
     test('it crosses a season boundary backwards', () {
       final two = [ep(1, 1), ep(1, 2), ep(2, 1)];

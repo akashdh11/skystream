@@ -1,13 +1,12 @@
 // Hermetic tests for the local media proxy.
 //
-// The proxy sits on the playback path for every header-gated stream and every
-// ClearKey DASH stream. Everything here runs against a loopback `HttpServer`
-// standing in for the CDN, so the assertions are about what the proxy puts on
-// the wire: how many connections it opens, and whether it will talk to a
-// server whose certificate does not validate.
+// The proxy sits on the playback path for every header-gated stream. Everything
+// here runs against a loopback `HttpServer` standing in for the CDN, so the
+// assertions are about what the proxy puts on the wire: how many connections it
+// opens, and whether it will talk to a server whose certificate does not
+// validate.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skystream/core/services/local_proxy_service.dart';
@@ -128,11 +127,10 @@ void main() {
       );
     });
 
-    // One pooled client per autoUncompress mode for the life of the service,
-    // never one per request. The factory seam asserts that directly rather
-    // than inferring it from socket behaviour.
-    test('builds one pooled client per content mode, not one per request',
-        () async {
+    // One pooled client for the life of the service, never one per request.
+    // The factory seam asserts that directly rather than inferring it from
+    // socket behaviour.
+    test('builds one pooled client for films and playlists, not one per request', () async {
       final cdn = await origin((request) {
         final isPlaylist = request.uri.path.endsWith('.m3u8');
         final body = utf8.encode(
@@ -167,46 +165,45 @@ void main() {
         proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/playlist.m3u8'),
       );
       expect(playlist.status, 200);
-      // A second client, because autoUncompress is a client-level flag that
-      // has to be true for playlists and false for binary video.
-      expect(clientsBuilt, 2);
-
-      await _get(proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/other.m3u8'));
-      expect(clientsBuilt, 2, reason: 'the playlist client is pooled too');
-    });
-
-    test('shutdown releases the pooled clients so the next start rebuilds them',
-        () async {
-      final cdn = await origin((request) {
-        request.response
-          ..statusCode = 200
-          ..headers.contentLength = 2
-          ..add(utf8.encode('ok'));
-        request.response.close();
-      });
-
-      var clientsBuilt = 0;
-      proxy = LocalProxyService(
-        httpClientFactory: () {
-          clientsBuilt++;
-          return HttpClient();
-        },
-      );
-      await proxy.startServer();
-      await _get(proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/a.ts'));
+      // The same client: what a playlist comes packed in is unpacked after it.
       expect(clientsBuilt, 1);
-
-      await proxy.shutdown();
-      await proxy.startServer();
-      await _get(proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/b.ts'));
-      expect(
-        clientsBuilt,
-        2,
-        reason: 'shutdown must drop the pooled client, not keep serving a '
-            'closed one',
-      );
-      expect(cdn.connectionCount, 2);
     });
+
+    test(
+      'shutdown releases the pooled clients so the next start rebuilds them',
+      () async {
+        final cdn = await origin((request) {
+          request.response
+            ..statusCode = 200
+            ..headers.contentLength = 2
+            ..add(utf8.encode('ok'));
+          request.response.close();
+        });
+
+        var clientsBuilt = 0;
+        proxy = LocalProxyService(
+          httpClientFactory: () {
+            clientsBuilt++;
+            return HttpClient();
+          },
+        );
+        await proxy.startServer();
+        await _get(proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/a.ts'));
+        expect(clientsBuilt, 1);
+
+        await proxy.shutdown();
+        await proxy.startServer();
+        await _get(proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/b.ts'));
+        expect(
+          clientsBuilt,
+          2,
+          reason:
+              'shutdown must drop the pooled client, not keep serving a '
+              'closed one',
+        );
+        expect(cdn.connectionCount, 2);
+      },
+    );
   });
 
   group('TLS validation', () {
@@ -219,17 +216,14 @@ void main() {
         ..useCertificateChainBytes(utf8.encode(_selfSignedCert))
         ..usePrivateKeyBytes(utf8.encode(_selfSignedKey));
 
-      final cdn = await origin(
-        (request) {
-          final body = utf8.encode('intercepted-video-bytes');
-          request.response
-            ..statusCode = 200
-            ..headers.contentLength = body.length
-            ..add(body);
-          request.response.close();
-        },
-        security: security,
-      );
+      final cdn = await origin((request) {
+        final body = utf8.encode('intercepted-video-bytes');
+        request.response
+          ..statusCode = 200
+          ..headers.contentLength = body.length
+          ..add(body);
+        request.response.close();
+      }, security: security);
 
       proxy = LocalProxyService();
       await proxy.startServer();
@@ -244,75 +238,179 @@ void main() {
       expect(
         result.status,
         HttpStatus.badGateway,
-        reason: 'an untrusted certificate must fail the fetch, not be waved '
+        reason:
+            'an untrusted certificate must fail the fetch, not be waved '
             'through',
       );
       expect(result.body, isNot(contains('intercepted-video-bytes')));
       expect(
         cdn.requestedPaths,
         isEmpty,
-        reason: 'the handshake must fail before any request (carrying the '
+        reason:
+            'the handshake must fail before any request (carrying the '
             'session cookie) reaches the impostor',
       );
     });
   });
 
-  group('ClearKey DASH path', () {
-    // The CENC handler shares the pooled client. A live manifest refreshes
-    // every minimumUpdatePeriod, so the rewrite has to hold across repeated
-    // fetches and those refreshes must reuse the connection.
-    const manifest = '''
-<MPD type="dynamic" minimumUpdatePeriod="PT2S">
-  <Period>
-    <AdaptationSet mimeType="video/mp4">
-      <Representation id="11" bandwidth="1499968">
-        <SegmentTemplate timescale="25000"
-          media="index_video_11_0_\$Number\$.mp4?m=1732249790"
-          initialization="index_video_11_0_init.mp4?m=1732249790"
-          startNumber="11329051"/>
-      </Representation>
-    </AdaptationSet>
-  </Period>
-</MPD>''';
+  group('facade', () {
+    const real = 'https://cdn.test/hls/master.m3u8?token=abc';
+    const sticky = {
+      'Cookie': 'session=1; cf_clearance=2; other=3',
+      'Referer': 'https://site.test/',
+      'User-Agent': 'PluginAgent/1.0',
+    };
 
-    test('rewrites the manifest and reuses one connection across refreshes',
-        () async {
+    test('a request without the launch token is refused', () async {
       final cdn = await origin((request) {
-        final body = utf8.encode(manifest);
         request.response
           ..statusCode = 200
-          ..headers.contentType = ContentType('application', 'dash+xml')
-          ..headers.contentLength = body.length
-          ..add(body);
+          ..write('film');
         request.response.close();
       });
-
       proxy = LocalProxyService();
       await proxy.startServer();
 
-      final url = proxy.getDecryptingDashUrl(
-        'http://127.0.0.1:${cdn.port}/stream.mpd',
-        key: Uint8List.fromList(List.filled(16, 0xAB)),
-        keyId: Uint8List.fromList(List.filled(16, 0xCD)),
+      final address = Uri.parse(
+        proxy.getProxyUrl('http://127.0.0.1:${cdn.port}/film.mp4'),
+      );
+      final token = address.queryParameters['t'];
+      expect(token, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect((await _get('$address')).status, 200);
+
+      Uri without(Uri uri) =>
+          uri.replace(queryParameters: {...uri.queryParameters}..remove('t'));
+      Uri wrong(Uri uri) =>
+          uri.replace(queryParameters: {...uri.queryParameters, 't': '0' * 32});
+      expect((await _get('${without(address)}')).status, 403);
+      expect((await _get('${wrong(address)}')).status, 403);
+
+      final inline = Uri.parse(proxy.serveM3u8('#EXTM3U\n'));
+      expect(inline.queryParameters['t'], token);
+      expect((await _get('$inline')).status, 200);
+      expect((await _get('${without(inline)}')).status, 403);
+
+      expect(cdn.requestedPaths, [
+        '/film.mp4',
+      ], reason: 'a refused request never reaches the source');
+    });
+
+    test("a v2 address is taken apart into its source, the source's headers "
+        'and its cookie rules', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = proxy.getProxyUrl(
+        real,
+        headers: sticky,
+        options: ProxyOptions(
+          keepCookies: ['session'],
+          mirrorHosts: ['mirror.test'],
+          referer: 'https://site.test/',
+        ),
+        clearanceCookies: ['cf_clearance'],
       );
 
-      late String body;
-      for (var i = 0; i < 4; i++) {
-        final result = await _get(url);
-        expect(result.status, 200, reason: 'manifest refresh $i');
-        body = result.body;
-      }
+      final unwrapped = proxy.unwrapAddress(Uri.parse(address))!;
 
-      expect(body, contains('/cenc?url='));
-      // VLC substitutes the token textually before requesting a segment, so a
-      // percent-encoded dollar means it silently never asks for anything.
-      expect(body, contains(r'$Number$'));
-      expect(body, isNot(contains('%24')));
+      // One hop: the source itself, not another proxy address.
+      expect(unwrapped.url, Uri.parse(real));
+      expect(unwrapped.inline, isFalse);
+      // Every header, the Cookie whole: the rules say which cookies go on.
+      expect(unwrapped.headers, sticky);
+      expect(unwrapped.rules.keep, ['session', 'cf_clearance']);
+      expect(unwrapped.rules.mirrorHosts, ['mirror.test']);
+      expect(unwrapped.rules.referer, 'https://site.test/');
+      expect(unwrapped.rules.hdOn, isFalse);
+    });
+
+    test('a v1 address keeps the clearance', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = proxy.getProxyUrl(
+        real,
+        headers: sticky,
+        clearanceCookies: ['cf_clearance'],
+      );
+
+      final unwrapped = proxy.unwrapAddress(Uri.parse(address))!;
+
+      expect(unwrapped.url, Uri.parse(real));
+      expect(unwrapped.headers['Cookie'], sticky['Cookie']);
+      expect(unwrapped.rules.keep, [
+        'cf_clearance',
+      ], reason: 'v1 names no cookies: the clearance alone goes on');
+    });
+
+    test("the proxy's default Referer is in the rules too", () async {
+      // The proxy sends the options' Referer, else the target's own origin: a
+      // facade address keeps that meaning (review I6).
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = proxy.getProxyUrl(
+        'https://cdn.test:8443/hls/master.m3u8?token=1',
+        headers: const {'Cookie': 'session=1'},
+        options: ProxyOptions(keepCookies: ['session']),
+      );
+
+      final unwrapped = proxy.unwrapAddress(Uri.parse(address))!;
+
+      expect(unwrapped.rules.referer, 'https://cdn.test/');
+    });
+
+    test('an inline playlist is unwrapped as inline', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = Uri.parse(proxy.serveM3u8('#EXTM3U\n#EXT-X-ENDLIST\n'));
+
+      final unwrapped = proxy.unwrapAddress(address)!;
+
+      expect(unwrapped.inline, isTrue);
+      // It is read from this proxy, with this launch's token.
+      expect(unwrapped.url, address);
+      expect(unwrapped.headers, isEmpty);
+    });
+
+    test('hd in keepCookies sets hdOn', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = proxy.getProxyUrl(
+        real,
+        headers: sticky,
+        options: ProxyOptions(keepCookies: ['hd', 'session']),
+      );
+
+      final unwrapped = proxy.unwrapAddress(Uri.parse(address))!;
+
+      expect(unwrapped.rules.hdOn, isTrue);
+      expect(unwrapped.rules.keep, ['hd', 'session']);
+    });
+
+    test('an address whose source is a file on this device is not '
+        'unwrapped', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final address = proxy.getProxyUrl('file:///etc/hosts', headers: sticky);
+
+      expect(proxy.unwrapAddress(Uri.parse(address)), isNull);
+    });
+
+    test('an address from another launch is not unwrapped', () async {
+      proxy = LocalProxyService();
+      await proxy.startServer();
+      final other = LocalProxyService();
+      await other.startServer();
+      addTearDown(other.shutdown);
+      final theirs = Uri.parse(other.getProxyUrl(real, headers: sticky));
+      final ours = Uri.parse(proxy.getProxyUrl(real, headers: sticky));
+
+      expect(proxy.unwrapAddress(theirs), isNull);
       expect(
-        cdn.connectionCount,
-        1,
-        reason: 'manifest refreshes must not each cost a handshake',
+        proxy.unwrapAddress(theirs.replace(port: ours.port)),
+        isNull,
+        reason: 'our port, another launch\'s token',
       );
+      expect(proxy.unwrapAddress(Uri.parse(real)), isNull);
+      expect(proxy.unwrapAddress(ours), isNotNull);
     });
   });
 }

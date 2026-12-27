@@ -3,19 +3,27 @@
 # native plugin was first compiled during a manual release build.
 #
 # WHAT GATES A MERGE, AND WHY IT IS SPLIT THIS WAY
-#   Every pull request:  analyze, test, the Riverpod Lint step, the three
-#     vendored Dart packages, the Go torrent server, a debug build of Android
-#     and Linux, and the Linux integration smoke test.
-#     All of that is 1x-billed ubuntu and finishes inside ~20 minutes.
+#   Every pull request:  tool/check.sh (codegen, the format check, analyze and
+#     the tests), the Riverpod Lint step, three of the kept packages,
+#     cs3_engine's own tests (tool/check_cs3_engine.sh), the Go torrent server,
+#     the server for sync and watch parties,
+#     a debug build of Android and Linux, and the Linux integration smoke test.
+#     All of that is 1x-billed ubuntu and finishes inside ~20 minutes, but
+#     for a change of what libmpv is built from (libmpv.yml): that takes hours.
+#   Pull requests that touch anything a golden picture is drawn from: also the
+#     goldens, on an ARM runner (kit-goldens.yml).
 #   Pull requests that touch anything a native toolchain compiles or links
-#     (packages/**, android/**, ios/**, macos/**, windows/**, linux/**,
-#     pubspec.*, this file): also Windows, macOS and iOS. That is the set that
-#     covers the vendored vlc_player C++/Kotlin/Swift, which is the code most
-#     likely to break on one platform only.
-#   Push to master, the nightly schedule, and manual dispatch: all five
-#     shipping platforms unconditionally, so a break that no path filter could
-#     predict - a transitive pub bump, an Xcode or NDK image roll, a CocoaPods
-#     release - is caught within a day rather than at the next release build.
+#     (the five kept packages and the player's three engines under packages/,
+#     android/**, ios/**, macos/**, windows/**, linux/**, pubspec.*, this
+#     file): also Windows, macOS and iOS. That is the set that covers the
+#     packages' C and C++, which is the code most likely to break on one
+#     platform only.
+#   Push to master and manual dispatch: all five shipping platforms
+#     unconditionally, so a break that no path filter could predict is caught
+#     before a release is built. There is no daily run: between two pushes
+#     nothing of ours changes. An Xcode or NDK image roll can still break the
+#     build meanwhile, so start this by hand when the last run is weeks old
+#     (Actions > CI > Run workflow).
 # macOS runners bill at 10x and are the slowest; they are the only thing kept
 # off the common path. Android and Linux are 1x and run on everything.
 
@@ -25,9 +33,6 @@ on:
   pull_request:
   push:
     branches: [master]
-  schedule:
-    # 06:00 UTC daily, on master. Runs the full five-platform matrix.
-    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -42,7 +47,10 @@ env:
   # Pinned rather than floating on `stable`: the analyzer, the lint set and the
   # gen-l10n output all move with the SDK, so an unpinned runner would rewrite
   # the baseline under us and fail a PR that touched nothing.
-  FLUTTER_VERSION: 3.47.7
+  FLUTTER_VERSION: 3.50.4
+  # No app for Windows or Linux is built without the libmpv made for it
+  # (packages/sky_player_mpv/cmake/bundled_libmpv.cmake). Nothing else reads it.
+  SKY_PLAYER_MPV_REQUIRE_BUNDLED: '1'
 
 jobs:
   analyze-and-test:
@@ -65,22 +73,25 @@ jobs:
           restore-keys: ${{ runner.os }}-pub-
 
       # Two different kinds of generated code, and only one of them is checked
-      # in. lib/l10n/generated/** is committed, so gen-l10n here is a drift
-      # check (see the next step). *.g.dart is gitignored, so without
-      # build_runner the analyzer reports thousands of phantom
-      # undefined_identifier errors - it has to run before analyze, not after.
+      # in. lib/l10n/generated/** is committed, so gen-l10n here, and
+      # tool/texts.dart, which writes the texts as the app loads them, are a drift
+      # check (see the next step), and the coverage step reads the report it
+      # writes. *.g.dart is gitignored, and without it the analyzer reports
+      # thousands of phantom undefined_identifier errors: tool/check.sh (the
+      # Check step) writes it for the app and every workspace member before it
+      # analyses.
       - name: Install Dependencies
         run: |
           flutter pub get
           flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart tool/texts.dart
 
-      # An ARB edited without re-running gen-l10n ships nothing: the app reads
-      # the committed Dart, not the .arb. Cheap to catch, invisible otherwise.
+      # An ARB edited without re-running the two ships nothing: the app reads
+      # the committed files, not the .arb. Cheap to catch, invisible otherwise.
       - name: Check gen-l10n Output Is Committed
         run: |
           if ! git diff --exit-code --stat -- lib/l10n/generated; then
-            echo "::error::lib/l10n/generated is stale. Run 'flutter gen-l10n' and commit the result."
+            echo "::error::lib/l10n/generated is stale. Run 'flutter gen-l10n', then 'dart tool/texts.dart', and commit the result."
             exit 1
           fi
 
@@ -97,9 +108,8 @@ jobs:
           # commits before the other 39 landed in a single bulk import, and
           # they still carry the fewest values left verbatim in English.
           TOP_TIER = {'hi', 'kn'}
-          # Every locale is short the same 51 keys from the player migration.
-          # The ratchet may fall, never rise; drop it as translations land.
-          BACKLOG = 50
+          # Both have every key. The ratchet may fall, never rise.
+          BACKLOG = 0
 
           report = pathlib.Path('build/l10n_untranslated.json')
           if not report.exists():
@@ -145,7 +155,7 @@ jobs:
       #
       # Each is a FORK at a higher version than upstream - this one was named
       # flutter_js at 0.9.0 against pub's 0.8.7 (a different engine, Bellard
-      # QuickJS rather than QuickJS-NG), and vlc_player is 2.1.3 vs 2.1.2.
+      # QuickJS rather than QuickJS-NG).
       - name: Vendored Forks Resolve From Path
         run: |
           python3 - <<'PY'
@@ -153,7 +163,7 @@ jobs:
 
           lock = pathlib.Path('pubspec.lock').read_text()
           bad = []
-          for pkg in ('flutter_js_ng', 'vlc_player', 'flutter_torrent_server'):
+          for pkg in ('flutter_js_ng', 'flutter_torrent_server'):
               m = re.search(r'^  %s:\n(?:.*\n)*?    source: (\w+)' % pkg, lock, re.M)
               if not m:
                   bad.append(f'{pkg}: not in pubspec.lock at all')
@@ -165,17 +175,35 @@ jobs:
           sys.exit(1 if bad else 0)
           PY
 
-      - name: Analyze
-        run: flutter analyze
+      # The extension-engine tests drive QuickJS over FFI. Under FLUTTER_TEST
+      # the vendored fork opens the library named by LIBQUICKJSC_TEST_PATH, and
+      # nothing in a host test run builds one, so without this step every FFI
+      # test fails with "cannot open shared object file". The script is the
+      # one tool/check.sh runs on a Mac (see its header for the build).
+      - name: Build QuickJS Test Bridge
+        run: |
+          set -euo pipefail
+          lib="$(tool/quickjs/build_host_lib.sh)"
+          echo "LIBQUICKJSC_TEST_PATH=$lib" >> "$GITHUB_ENV"
+
+      # The check a contributor runs before review (docs/CONTRIBUTING.md), so a
+      # pull request is held to the same gate: codegen, the format check over
+      # new code, `flutter analyze`, the app's tests and each workspace
+      # member's. The goldens skip here, on x64: the job below compares them.
+      - name: Check
+        run: tool/check.sh
 
       # riverpod_lint is an analysis_server_plugin, declared under the top-level
       # `plugins:` key in analysis_options.yaml, and this is the step that
-      # reliably runs it. `flutter analyze` above loads the plugin too, but
-      # stops listening once the server's own analysis ends, so it reports
-      # whichever plugin findings happen to arrive before that - none on a warm
-      # cache, a random few on a cold one. A run failed that way on two infos
-      # the plugin had been reporting here for weeks. `dart analyze` waits for
-      # the plugin, so this is where its findings are gated, every time.
+      # reliably runs it. `flutter analyze`, which tool/check.sh runs above,
+      # loads the plugin too, but stops listening once the server's own analysis
+      # ends, so it reports whichever plugin findings happen to arrive before
+      # that - none on a warm cache, a random few on a cold one. A run failed
+      # that way on two infos the plugin had been reporting here for weeks.
+      # `dart analyze` waits for the plugin, so this is where its findings are
+      # gated, every time. It runs after the check because it needs the
+      # generated code, which the check's codegen step writes for every
+      # workspace member.
       #
       # This replaces `dart run custom_lint`, which found zero plugins
       # (riverpod_lint 3.x has no custom_lint dependency), so these rules had
@@ -190,49 +218,22 @@ jobs:
       - name: Riverpod Lint
         run: dart analyze --fatal-infos
 
-      # The extension-engine tests drive QuickJS over FFI, and under
-      # FLUTTER_TEST the vendored fork resolves it per platform: macOS reads
-      # the symbols out of the test process, Linux opens a real .so named by
-      # LIBQUICKJSC_TEST_PATH. Nothing in a host test run builds that .so - it
-      # is normally produced by a Linux *app* build - so without this step
-      # every FFI test fails with "cannot open shared object file", and the
-      # plugin-sandbox tests that fail are the ones asserting one extension
-      # cannot harvest another's token.
-      #
-      # Built directly rather than through packages/flutter_js_ng/linux, whose
-      # CMake target links flutter and GTK to be a plugin. The FFI needs only
-      # the bridge and QuickJS itself, so this is the same source list with the
-      # plugin wrapper dropped, and it needs no Flutter artifacts. The .c files
-      # are compiled as C and the bridge as C++, which is what that CMakeLists
-      # does via `project(... LANGUAGES CXX C)`.
-      - name: Build QuickJS Test Bridge
-        run: |
-          set -euo pipefail
-          cd packages/flutter_js_ng
-          out="$RUNNER_TEMP/qjs"
-          mkdir -p "$out"
-          # No CONFIG_BIGNUM and no cutils/libbf: quickjs-ng dropped libbf and
-          # made cutils header-only; dtoa.c took over the number formatting.
-          defs='-DCONFIG_VERSION="2024-01-01" -DQUICKJS -D_GNU_SOURCE'
-          for f in dtoa libregexp libunicode quickjs; do
-            gcc -c -fPIC -O1 -std=gnu17 -funsigned-char -Wno-unused-but-set-variable \
-              $defs -Icxx/quickjs -o "$out/$f.o" "cxx/quickjs/$f.c"
-          done
-          g++ -c -fPIC -O1 -std=c++17 $defs -Icxx/quickjs -Icxx \
-            -o "$out/bridge.o" cxx/libfastdev_quickjs_runtime.cpp
-          g++ -shared -o "$out/libquickjs_c_bridge_plugin.so" "$out"/*.o -lm -ldl -lpthread
-          # Fail here rather than as a confusing FFI error inside the suite.
-          nm -D --defined-only "$out/libquickjs_c_bridge_plugin.so" | grep -q ' jsNewRuntime$'
-          echo "LIBQUICKJSC_TEST_PATH=$out/libquickjs_c_bridge_plugin.so" >> "$GITHUB_ENV"
+  # The golden pictures, the app's and the kit's, compared with their masters by
+  # the workflow that draws them, so on the one platform that does: ARM Linux.
+  goldens:
+    name: Goldens
+    needs: changes
+    if: needs.changes.outputs.goldens == 'true'
+    uses: ./.github/workflows/kit-goldens.yml
+    with:
+      compare: true
 
-      - name: Test
-        run: flutter test
-
-  # The two vendored Dart packages, in parallel with the app suite rather than
-  # appended to it. Both are path dependencies, so each needs its own
-  # package_config; the root analysis_options excludes packages/**, so this job
-  # is the only place either is analysed. Neither has generated code, so
-  # neither needs a build_runner step.
+  # Three of the kept packages, in parallel with the app suite rather than
+  # appended to it. Each is a path dependency, so each needs its own
+  # package_config; the root analysis_options excludes the five kept packages
+  # (it analyses only the workspace members under packages/), so this job is
+  # the only place these three are analysed. None has generated code, so none
+  # needs a codegen step.
   #
   # flutter_js_ng now has its own analysis_options.yaml (flutter_lints, without
   # the root's strict-* flags, which were what turned vendored upstream style
@@ -249,7 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [vlc_player, flutter_torrent_server, flutter_js_ng]
+        package: [device_levels, flutter_torrent_server, flutter_js_ng]
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -279,35 +280,101 @@ jobs:
             flutter test
           fi
 
-  # The Go source the TorrServer binaries and the Android .aar are built from.
-  # Nothing else in this workflow compiles it, and `go test` is seconds.
-  torrent-server-go:
-    name: TorrServer (Go)
+  # The server for sync and watch parties (server/README.md), against
+  # Cloudflare's own runtime on the runner itself: nothing is put online, and
+  # no account or secret is needed. `--ignore-scripts`: the runtime is a plain
+  # file in a package.
+  server:
+    name: Sync and Party Server
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: packages/flutter_torrent_server/go_src
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-node@v6
         with:
-          go-version-file: packages/flutter_torrent_server/go_src/go.mod
-          cache-dependency-path: packages/flutter_torrent_server/go_src/go.sum
-
-      # go_src vendors its dependencies, so both commands run offline.
-      - name: Build
-        run: go build ./...
-
-      # `go test` runs a subset of `go vet` first. One check is dropped: the
-      # vendored upstream web/api/utils/link.go:52 calls fmt.Errorf with
-      # arguments and no format directives, which fails the `printf` analyser
-      # and has done since the initial commit. Every other default vet check is
-      # kept, so a newly introduced vet failure still turns this job red.
+          node-version: 24
       - name: Test
-        run: go test -vet=atomic,bool,buildtags,errorsas,ifaceassert,nilfunc,stringintconv,tests ./...
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts
+          npm test
 
-  # Decides how wide the build matrix below is. See the header comment.
+  # cs3_engine's own tests, which tool/check.sh leaves out (plan 2F, Ruling
+  # 2F-14): the engine's Gradle tests, the Android plugin's JVM tests on
+  # Robolectric, and the Dart package's analysis and tests, through
+  # tool/check_cs3_engine.sh, the checkpoint every task that touches the
+  # package runs. The engine's framework-gen reads android.jar for API 36 from
+  # the SDK, which a plain Gradle build does not download the way AGP does, so
+  # the platform is installed explicitly, with the build-tools beside it.
+  cs3-engine:
+    name: CloudStream Engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Cache Pub Dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: ${{ runner.os }}-pub-
+
+      # The engine builds with JDK 17 or newer (BUILD_INSTRUCTIONS.md); 21, as
+      # the desktop runtime's legs pin.
+      - name: Set Up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK Platform 36
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      # The Android plugin's tests run inside the app's Gradle build, which
+      # reads the plugin list pub writes. Its gitignored wrapper and
+      # local.properties the check writes itself (flutter build apk
+      # --config-only), building nothing, so no codegen is needed here.
+      - name: Install Flutter Dependencies
+        run: flutter pub get
+
+      # Robolectric fetches its Android jar for the level the plugin's
+      # robolectric.properties names the first time it runs, as the build
+      # job's Android leg caches it.
+      - name: Cache Robolectric
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-cs3-${{ hashFiles('packages/cs3_engine/android/build.gradle.kts', 'packages/cs3_engine/android/src/test/resources/robolectric.properties') }}
+          restore-keys: ${{ runner.os }}-robolectric-
+
+      - name: Check
+        run: tool/check_cs3_engine.sh
+
+  # TorrServer's artifacts for this commit, and the Go module's gates
+  # (go-artifacts.yml). Every build job below needs this call: the artifacts
+  # are not committed, and no app is built without its TorrServer. iOS's
+  # xcframework only when an iOS leg runs (macOS runners bill at 10x).
+  go:
+    name: Go
+    needs: changes
+    uses: ./.github/workflows/go-artifacts.yml
+    with:
+      ios: ${{ needs.changes.outputs.ios == 'true' }}
+
+  # libmpv for the Linux and the Windows app (libmpv.yml), which are not built
+  # without it. It takes minutes from its cache, and hours only when what it is
+  # built from has changed.
+  libmpv:
+    name: libmpv
+    uses: ./.github/workflows/libmpv.yml
+
   changes:
     name: Pick Build Matrix
     runs-on: ubuntu-latest
@@ -315,6 +382,8 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
       linux: ${{ steps.pick.outputs.linux }}
+      ios: ${{ steps.pick.outputs.ios }}
+      goldens: ${{ steps.pick.outputs.goldens }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -340,29 +409,34 @@ jobs:
           # tree; the smoke test is the only thing here that proves a plugin
           # does not misbehave the moment it registers.
           #
-          # `torrserver` is the one binary from assets/torrserver/ this target
-          # actually uses; "" means it uses none. `out` is where the build
-          # lands, for the artifact upload. Both mirror release.yml so the gate
-          # exercises the artifact users install. `java_arch` is the JDK the
+          # `go_artifact` is the TorrServer artifact this target ships (the one
+          # desktop binary, Android's library or iOS's xcframework, from
+          # go-artifacts.yml) and `go_expect` its path in the package. `out` is
+          # where the build lands, for the artifact upload. Both mirror
+          # release.yml so the gate exercises the artifact users install. `java_arch` is the JDK the
           # desktop builds make CloudStream's Java runtime from (see the
           # "Bundle CloudStream's Java Runtime" step); "" means none, as
           # Android compiles the engine in and iOS embeds its own VM.
-          ANDROID='{"name":"Android","os":"ubuntu-latest","build":"flutter build apk --debug","smoke":"","torrserver":"","out":"build/app/outputs/flutter-apk","java_arch":""}'
-          LINUX='{"name":"Linux","os":"ubuntu-26.04","build":"flutter build linux --debug","smoke":"linux","torrserver":"TorrServer-linux-amd64","out":"build/linux/x64/debug/bundle","java_arch":"x64"}'
+          ANDROID='{"name":"Android","os":"ubuntu-latest","build":"flutter build apk --debug --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"","go_artifact":"torrserver-android","go_expect":"android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar","out":"build/app/outputs/flutter-apk","java_arch":""}'
+          LINUX='{"name":"Linux","os":"ubuntu-26.04","build":"flutter build linux --debug --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"linux","go_artifact":"torrserver-linux-amd64","go_expect":"assets/torrserver/TorrServer-linux-amd64","out":"build/linux/x64/debug/bundle","java_arch":"x64"}'
           # windows-2022, not windows-latest: the release and preview workflows
           # both pin windows-2022 (MSVC 17). On windows-latest the gate would
-          # compile the vendored vlc_player C++ with Visual Studio 2026 / MSVC
+          # compile the packages' C and C++ with Visual Studio 2026 / MSVC
           # 18 - a toolset no shipped build ever uses, so a break in either
           # direction goes unnoticed until release day.
-          WINDOWS='{"name":"Windows","os":"windows-2022","build":"flutter build windows --debug","smoke":"windows","torrserver":"TorrServer-windows-amd64.exe","out":"build/windows/x64/runner/Debug","java_arch":"x64"}'
-          MACOS='{"name":"macOS","os":"macos-latest","build":"flutter build macos --debug","smoke":"macos","torrserver":"TorrServer-darwin-arm64","out":"build/macos/Build/Products/Debug","java_arch":"aarch64"}'
-          IOS='{"name":"iOS","os":"macos-latest","build":"flutter build ios --debug --no-codesign","smoke":"","torrserver":"","out":"build/ios/iphoneos","java_arch":""}'
+          WINDOWS='{"name":"Windows","os":"windows-2022","build":"flutter build windows --debug --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"windows","go_artifact":"torrserver-windows-amd64","go_expect":"assets/torrserver/TorrServer-windows-amd64.exe","out":"build/windows/x64/runner/Debug","java_arch":"x64"}'
+          # xcode-27, not macos-latest: that one has Xcode 26 and no newer one, and
+          # the player's engine is made for 27 (docs/installation.md of
+          # AetherEngine tests 26 for iOS and tvOS alone, when it can). Every
+          # workflow takes the same one.
+          MACOS='{"name":"macOS","os":"xcode-27","build":"flutter build macos --debug --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"macos","go_artifact":"torrserver-darwin-arm64","go_expect":"assets/torrserver/TorrServer-darwin-arm64","out":"build/macos/Build/Products/Debug-preview","java_arch":"aarch64"}'
+          IOS='{"name":"iOS","os":"xcode-27","build":"flutter build ios --debug --no-codesign --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"","go_artifact":"torrserver-ios","go_expect":"ios/TorrServer.xcframework","out":"build/ios/iphoneos","java_arch":""}'
           # The second architecture release.yml ships for Linux and macOS.
           # Without these the gate proves only that x64 Linux and arm64 macOS
           # compile, and an arm64-only or x86_64-only break stays invisible
           # until release day -- which is the one day it cannot be absorbed.
           #
-          # Push and nightly only (see the event check below): they double the two
+          # Pushes and runs by hand only (see the event check below): they double the two
           # slowest legs, and a pull request already covers the primary
           # architecture of every platform.
           #
@@ -371,8 +445,8 @@ jobs:
           # exercises the command that actually produces the shipped x64 app.
           # It gets no smoke test: the resulting binary is x86_64 and the
           # runner is arm64.
-          LINUX_ARM64='{"name":"Linux-arm64","os":"ubuntu-26.04-arm","build":"flutter build linux --debug","smoke":"linux","torrserver":"TorrServer-linux-arm64","out":"build/linux/arm64/debug/bundle","java_arch":"aarch64"}'
-          MACOS_X64='{"name":"macOS-x64","os":"macos-latest","build":"flutter build macos --debug --config-only && cd macos && xcodebuild -workspace Runner.xcworkspace -configuration Debug -scheme Runner -derivedDataPath ../build/macos ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build","smoke":"","torrserver":"TorrServer-darwin-amd64","out":"build/macos/Build/Products/Debug","java_arch":"x64"}'
+          LINUX_ARM64='{"name":"Linux-arm64","os":"ubuntu-26.04-arm","build":"flutter build linux --debug --dart-define=SKYSTREAM_CHANNEL=preview","smoke":"linux","go_artifact":"torrserver-linux-arm64","go_expect":"assets/torrserver/TorrServer-linux-arm64","out":"build/linux/arm64/debug/bundle","java_arch":"aarch64"}'
+          MACOS_X64='{"name":"macOS-x64","os":"xcode-27","build":"flutter build macos --debug --config-only --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview && cd macos && xcodebuild -workspace Runner.xcworkspace -configuration Debug-preview -scheme preview -derivedDataPath ../build/macos ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build","smoke":"","go_artifact":"torrserver-darwin-amd64","go_expect":"assets/torrserver/TorrServer-darwin-amd64","out":"build/macos/Build/Products/Debug-preview","java_arch":"x64"}'
           # Linux builds in a job of its own, inside a container (build-linux
           # below), so its legs are a matrix of their own.
           CORE="[$ANDROID]"
@@ -381,25 +455,50 @@ jobs:
 
           if [ "$EVENT_NAME" != 'pull_request' ]; then
             echo "Event is $EVENT_NAME: building every shipping platform and arch."
-            echo "matrix=$SHIPPED" >> "$GITHUB_OUTPUT"
-            echo "linux=[$LINUX,$LINUX_ARM64]" >> "$GITHUB_OUTPUT"
+            {
+              echo "matrix=$SHIPPED"
+              echo "linux=[$LINUX,$LINUX_ARM64]"
+              # smoke-mobile's iOS leg, beside the build's.
+              echo "ios=true"
+              echo "goldens=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "linux=[$LINUX]" >> "$GITHUB_OUTPUT"
 
           # Anything that can change what a native toolchain compiles or links.
-          NATIVE='^(packages/|android/|ios/|macos/|windows/|linux/|pubspec\.(yaml|lock)$|\.github/workflows/ci\.yml$)'
+          # Of packages/, the five kept packages and the player's three engines
+          # hold native code; the workspace members are Dart, and a plugin one
+          # adds changes pubspec.lock.
+          NATIVE='^(packages/(flutter_torrent_server|cs3_engine|flutter_js_ng|challenge_browser|device_levels|sky_player_android|sky_player_darwin|sky_player_mpv)/|android/|ios/|macos/|windows/|linux/|pubspec\.(yaml|lock)$|\.github/workflows/ci\.yml$)'
           CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
           echo "Changed files:"
           echo "$CHANGED"
 
-          if echo "$CHANGED" | grep -Eq "$NATIVE"; then
+          # A here-string, not a pipe: grep -q stops reading at its first match,
+          # so a long list's echo would die of SIGPIPE, and under pipefail that
+          # reads as no match.
+          if grep -Eq "$NATIVE" <<<"$CHANGED"; then
             echo "Native-relevant paths changed: building every shipping platform."
             echo "matrix=$FULL" >> "$GITHUB_OUTPUT"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "Dart-only change: Windows, macOS and iOS are left to the"
-            echo "push-to-master and nightly runs."
+            echo "run after a push to master."
             echo "matrix=$CORE" >> "$GITHUB_OUTPUT"
+            echo "ios=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Anything a golden picture is drawn from or compared by: any Dart
+          # file, whatever else is in the app's folders and the workspace
+          # members' (a master, a font, an ARB), what the packages resolve to,
+          # and what runs the goldens.
+          GOLDENS='\.dart$|^(assets|lib|test)/|^packages/(nightfall|sky_[a-z]+|sky_player_platform_interface)/|^[^/]+\.(yaml|lock)$|^tool/goldens\.sh$|^\.github/workflows/(ci|kit-goldens)\.yml$'
+          if grep -Eq "$GOLDENS" <<<"$CHANGED"; then
+            echo "goldens=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No golden picture is drawn from these files: not compared."
+            echo "goldens=false" >> "$GITHUB_OUTPUT"
           fi
 
   # One debug build per shipping platform. Debug, and deliberately without
@@ -408,7 +507,9 @@ jobs:
   # secrets.
   build:
     name: Build ${{ matrix.name }}
-    needs: changes
+    needs: [changes, go, libmpv]
+    # Without a libmpv only Windows fails, at "Get libmpv".
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.go.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -445,11 +546,11 @@ jobs:
           java-version: '25'
           cache: gradle
 
-      - name: Select Latest Xcode
+      - name: Select Xcode
         if: runner.os == 'macOS'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
 
       - name: Cache Pub Dependencies
         uses: actions/cache@v6
@@ -461,18 +562,18 @@ jobs:
           key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock', 'packages/*/pubspec.yaml') }}
           restore-keys: ${{ runner.os }}-pub-
 
-      # MobileVLCKit (iOS) and VLCKit (macOS) are large binary frameworks that
-      # CocoaPods refetches on every pod install, and download.videolan.org is
-      # a single point of failure for both legs: it is the only place they are
-      # published. No mirror carries /pub/cocoapods/ (the pool replicates
-      # /pub/videolan/ only, so mirrors 404 on the pod tarballs), VLCKit has no
-      # GitHub release assets, and its SPM manifest points at the same host.
-      # So unlike the Windows runtime there is nothing to fail over to, and
-      # when that host went down on 2026-09-20 pod install died on
-      # `curl (7) Failed to connect` and took both legs with it. Until the
-      # tarballs are rehosted somewhere we control, a warm downloader cache is
-      # the only thing that carries these legs through an upstream outage.
-      # Keyed on the lockfiles, which pin the framework versions.
+      # The player's engine for iOS and macOS comes as Swift packages, with an
+      # FFmpeg of about 100 MB from a GitHub release, and Xcode fetches them for
+      # every build. A warm cache carries these legs through an outage there.
+      # Keyed on the file that pins the versions.
+      - name: Cache Swift Packages
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-swiftpm-${{ hashFiles('packages/sky_player_darwin/darwin/sky_player_darwin/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swiftpm-
+
       - name: Cache CocoaPods
         if: runner.os == 'macOS'
         uses: actions/cache@v6
@@ -488,53 +589,32 @@ jobs:
       - name: Enable Desktop Targets
         run: flutter config --enable-linux-desktop --enable-macos-desktop --enable-windows-desktop
 
+      # tool/codegen.dart runs gen-l10n, then build_runner for the app and every
+      # workspace member.
       - name: Install Flutter Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Mirror what ships. assets/torrserver/ holds six prebuilt TorrServer
-      # binaries (~104 MB) and the package pubspec globs the whole directory,
-      # so every build embeds all six unless they are trimmed first.
-      #
-      # This used to run for Android only, which left the three desktop legs
-      # building something no user ever gets: release.yml and preview.yml keep
-      # exactly the one binary the target needs and delete the other five, so
-      # the desktop artifact the gate exercised was ~85 MB heavier than the
-      # shipped one and had five binaries beside it that are not there in
-      # production.
-      #
-      # An empty `torrserver` means the platform uses none at all, which is
-      # true of Android and iOS: packages/flutter_torrent_server/pubspec.yaml
-      # registers FlutterTorrentServerDesktop for linux, macos and windows
-      # only, and the two mobile platforms go through a native pluginClass
-      # that never reads these files.
-      - name: Trim TorrServer Binaries
-        env:
-          KEEP: ${{ matrix.torrserver }}
-        run: |
-          set -euo pipefail
-          cd packages/flutter_torrent_server/assets/torrserver
-          if [ -z "$KEEP" ]; then
-            rm -f TorrServer-*
-          else
-            # Loud, not silent: a renamed binary would otherwise delete every
-            # candidate and fail later as a confusing runtime error.
-            test -f "$KEEP" || { echo "::error::$KEEP not found in assets/torrserver/"; exit 1; }
-            find . -type f ! -name "$KEEP" -delete
-          fi
-          ls -l
+      # Mirror what ships: TorrServer as go-artifacts.yml built it for this
+      # commit, the one binary or library this target uses and no other
+      # TorrServer file (the package pubspec globs assets/torrserver/, so a
+      # build embeds whatever is there).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: ${{ matrix.go_expect }}
 
-      # The JavaScriptCore engine runs only on Apple, and the `flutter test`
-      # job above is ubuntu-latest, which takes the QuickJS path - so the
-      # @TestOn('mac-os') routing test has no machine to run on. A @TestOn
-      # mismatch is not even reported as a skip: the run just prints "All tests
-      # passed", which is how a process-killing SIGSEGV in the JSC bridge
-      # survived. This leg is the only place it can execute.
-      - name: JavaScriptCore Unit Tests
-        if: matrix.name == 'macOS'
-        run: flutter test test/core/extensions/engine/jsc_context_routing_test.dart
+      # The player's libmpv, as libmpv.yml built and checked it for this commit.
+      - name: Get libmpv
+        if: matrix.name == 'Windows'
+        uses: ./.github/actions/libmpv
+        with:
+          system: windows
+          arch: x64
+          key: ${{ needs.libmpv.outputs.windows }}
 
       # CloudStream extensions run on Java on the desktop. Like release.yml, the
       # build carries a trimmed Java runtime made from this JDK
@@ -561,8 +641,8 @@ jobs:
       # reviewer try a pull request on an OS they have no toolchain for.
       #
       # Tarred rather than handed to upload-artifact as a directory: the macOS
-      # and iOS .app bundles and the Linux bundle contain symlinks (VLCKit's
-      # framework alone has six), and upload-artifact follows symlinks, which
+      # and iOS .app bundles and the Linux bundle contain symlinks (each
+      # macOS framework has several), and upload-artifact follows symlinks, which
       # both inflates the upload and produces a bundle that no longer works
       # when unpacked.
       #
@@ -577,8 +657,9 @@ jobs:
         run: |
           set -euo pipefail
           # The desktop paths mirror release.yml with the mode segment swapped
-          # (release -> debug). If Flutter ever moves them, print where the
-          # build actually landed rather than leaving a bare "missing" error.
+          # (release -> debug; on macOS Release-production -> Debug-preview).
+          # If Flutter ever moves them, print where the build actually landed
+          # rather than leaving a bare "missing" error.
           if [ ! -d "$OUT" ]; then
             echo "::error::no build output at $OUT"
             echo "build/ contains:"
@@ -597,6 +678,51 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # The Android JVM unit tests of the app, of device_levels and of the
+      # player's engine (on Robolectric), which no other gate runs. They run after
+      # the debug build, which writes the gitignored Gradle wrapper they run with,
+      # and after its upload, so a failing test still leaves the build to open.
+      # Robolectric fetches its
+      # Android jars, about 500 MB for the two levels robolectric.properties
+      # names, the first time it runs: they are cached, keyed on the files that
+      # pin its version and those levels.
+      - name: Cache Robolectric
+        if: matrix.name == 'Android'
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('android/app/build.gradle.kts', 'android/app/src/test/resources/robolectric.properties', 'packages/sky_player_android/android/build.gradle.kts') }}
+          restore-keys: ${{ runner.os }}-robolectric-
+
+      - name: Android Unit Tests
+        if: matrix.name == 'Android'
+        working-directory: android
+        run: ./gradlew :app:testPreviewDebugUnitTest :device_levels:testDebugUnitTest :sky_player_android:testDebugUnitTest --console=plain
+
+      # Gradle writes the reports under the root build folder, where Flutter
+      # puts the app's.
+      - name: Upload Android Unit Test Report
+        if: failure() && matrix.name == 'Android'
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unit-test-report
+          path: |
+            build/app/reports/tests/testPreviewDebugUnitTest
+            build/device_levels/reports/tests/testDebugUnitTest
+            build/sky_player_android/reports/tests/testDebugUnitTest
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # The Swift tests of the player's engine on Apple's systems. tool/check.sh
+      # above runs on Linux, where the package's own test of them skips. The
+      # core needs no download and no framework, so this takes a minute or two.
+      - name: Swift Unit Tests
+        if: matrix.name == 'macOS'
+        working-directory: packages/sky_player_darwin/darwin/sky_player_darwin
+        env:
+          SKY_PLAYER_CORE_ONLY: '1'
+        run: swift test
+
       # The only step in this workflow that RUNS the app. `flutter test` alone
       # executes on flutter_tester, where no plugin is registered, so nothing a
       # plugin does at registration is observable there - which is exactly how
@@ -605,15 +731,30 @@ jobs:
       # being pointed at an unwritable user-data folder inside Program Files.
       # Both compiled cleanly. See integration_test/app_smoke_test.dart.
       #
-      # integration_test/cloudstream/ is left out: those tests reach live sites
-      # and install extensions, so they run on request (CS3_E2E) and skip
-      # without it. So are integration_test/clearance/, which solves bot checks
-      # on live sites (CLEARANCE_E2E), integration_test/sign_in/, which opens
-      # the system browser (SIGN_IN_E2E), integration_test/checks/ and
-      # integration_test/search/, which reach live scrapers and add-ons
-      # (CHECKS_E2E, NUVIO_LIVE, UNIVERSAL_SEARCH_E2E), and
+      # integration_test/cloudstream/ is left out: its suites, which reached
+      # live sites and installed extensions, left with v2's screens (plan 1K),
+      # and the ones Phase 2 writes there run on request too (CS3_E2E). So are
+      # integration_test/clearance/, which solves bot checks on live sites
+      # (CLEARANCE_E2E), integration_test/sign_in/, which opens the system
+      # browser (SIGN_IN_E2E), and
       # integration_test/device/, which needs a real screen, audio route or
-      # GNOME session (DEVICE_CONTROLS_E2E; the Linux wakelock test).
+      # GNOME session (DEVICE_CONTROLS_E2E; the Linux wakelock test). So is
+      # integration_test/perf/: the performance suites (plan 1J) run in their
+      # own workflow. And integration_test/core_loop/, by its path: it needs a
+      # fresh install, the CloudStream fixture's server and real playback,
+      # and these legs share one install across their files (plan 2K, Ruling
+      # 2K-7). And integration_test/titles/, likewise: plan 3K's title kinds
+      # suite needs a fresh install, real playback and its made-up define
+      # (Ruling 3K-25, I1). And integration_test/home/, likewise: plan 3D's
+      # Home suites need fresh installs, two runs on one install and the app's
+      # own data (Ruling 3D-21). And integration_test/search/, likewise: plan
+      # 3G's Search suite needs a fresh install, its own servers and the app's
+      # own data (Ruling 3G-114). And integration_test/explore/, likewise: plan
+      # 3F's Explore suite needs a fresh install, its own servers and the app's
+      # own data (Ruling 3F-28). integration_test/compat/ stays in, skipped by
+      # its define: without COMPAT_E2E every case skips and nothing is set up,
+      # so this step builds, starts and skips it. compat.yml runs it, with the
+      # network.
       #
       # One file per `flutter test` on the desktops: a desktop run launches the
       # app once, and every file after the first failed to start it ("Error
@@ -626,10 +767,15 @@ jobs:
         run: |
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/checks/*' -not -path 'integration_test/search/*' -not -path 'integration_test/device/*' | sort)
+            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
+          # The Xcode project has a scheme per flavor and none without one, so
+          # macOS names its flavor. Windows and Linux need none: the define
+          # gives every desktop the preview channel.
+          flavor=()
+          if [ "$DEVICE" = macos ]; then flavor=(--flavor preview); fi
           failed=0
           for test in "${TESTS[@]}"; do
-            flutter test --no-pub "$test" -d "$DEVICE" || failed=1
+            flutter test --no-pub "${flavor[@]}" --dart-define=SKYSTREAM_CHANNEL=preview "$test" -d "$DEVICE" || failed=1
           done
           exit $failed
 
@@ -641,7 +787,7 @@ jobs:
   # the build job's; their reasons are in its comments.
   build-linux:
     name: Build ${{ matrix.name }}
-    needs: changes
+    needs: [changes, go, libmpv]
     runs-on: ${{ matrix.os }}
     container: ubuntu:22.04
     timeout-minutes: 60
@@ -695,9 +841,9 @@ jobs:
           echo "$RUNNER_TOOL_CACHE/flutter/bin" >> "$GITHUB_PATH"
 
       # Same set the release workflow installs, which is the only evidence we
-      # have that it is sufficient. libvlc-dev is what the vendored vlc_player
-      # plugin links against; libsecret-1-dev is flutter_secure_storage_linux.
-      # package:jni is an FFI plugin here and looks for a JDK, but its CMake
+      # have that it is sufficient. libsecret-1-dev is
+      # flutter_secure_storage_linux; libasound2-dev brings the ALSA library
+      # that the player's libmpv links with. package:jni is an FFI plugin here and looks for a JDK, but its CMake
       # falls through to an empty target when one is absent, so it needs no
       # apt package of its own. g++ because packages/flutter_js_ng compiles
       # QuickJS with gcc and g++ by name (the runner images have them, the
@@ -709,7 +855,7 @@ jobs:
           apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
           apt-get install -y --no-install-recommends \
             clang g++ cmake ninja-build pkg-config \
-            libgtk-3-dev liblzma-dev libvlc-dev libasound2-dev libsecret-1-dev \
+            libgtk-3-dev liblzma-dev libasound2-dev libsecret-1-dev \
             libwebkit2gtk-4.1-dev \
             xvfb xauth
 
@@ -726,18 +872,22 @@ jobs:
       - name: Install Flutter Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      - name: Trim TorrServer Binaries
-        env:
-          KEEP: ${{ matrix.torrserver }}
-        run: |
-          set -euo pipefail
-          cd packages/flutter_torrent_server/assets/torrserver
-          test -f "$KEEP" || { echo "::error::$KEEP not found in assets/torrserver/"; exit 1; }
-          find . -type f ! -name "$KEEP" -delete
-          ls -l
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: ${{ matrix.go_expect }}
+
+      # The player's libmpv, as libmpv.yml built and checked it for this commit.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: linux
+          arch: ${{ matrix.java_arch }}
+          key: ${{ needs.libmpv.outputs.linux }}
 
       - name: Set Up Java For CloudStream's Runtime
         uses: actions/setup-java@v6
@@ -775,14 +925,20 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # The data and cache folders a production SkyStream has, named for the
+      # binary, found the way path_provider finds them. path_provider falls back
+      # to them when the application ID's own folders don't exist, so with them
+      # in place integration_test/app_channel_test.dart proves that a preview
+      # build makes and uses its own.
       - name: Smoke Test ${{ matrix.name }}
         run: |
+          mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/skystream" "${XDG_CACHE_HOME:-$HOME/.cache}/skystream"
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/checks/*' -not -path 'integration_test/search/*' -not -path 'integration_test/device/*' | sort)
+            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
           failed=0
           for test in "${TESTS[@]}"; do
-            xvfb-run -a flutter test --no-pub "$test" -d linux || failed=1
+            xvfb-run -a flutter test --no-pub --dart-define=SKYSTREAM_CHANNEL=preview "$test" -d linux || failed=1
           done
           exit $failed
 
@@ -795,6 +951,7 @@ jobs:
   # already makes by leaving Windows, macOS and iOS off Dart-only PRs.
   smoke-mobile:
     name: Smoke Test ${{ matrix.name }}
+    needs: go
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -804,8 +961,12 @@ jobs:
         include:
           - name: Android
             os: ubuntu-latest
+            go_artifact: torrserver-android
+            go_expect: android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar
           - name: iOS
-            os: macos-latest
+            os: xcode-27
+            go_artifact: torrserver-ios
+            go_expect: ios/TorrServer.xcframework
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -822,11 +983,11 @@ jobs:
           java-version: '25'
           cache: gradle
 
-      - name: Select Latest Xcode
+      - name: Select Xcode
         if: runner.os == 'macOS'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
 
       - name: Cache Pub Dependencies
         uses: actions/cache@v6
@@ -835,18 +996,18 @@ jobs:
           key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock', 'packages/*/pubspec.yaml') }}
           restore-keys: ${{ runner.os }}-pub-
 
-      # MobileVLCKit (iOS) and VLCKit (macOS) are large binary frameworks that
-      # CocoaPods refetches on every pod install, and download.videolan.org is
-      # a single point of failure for both legs: it is the only place they are
-      # published. No mirror carries /pub/cocoapods/ (the pool replicates
-      # /pub/videolan/ only, so mirrors 404 on the pod tarballs), VLCKit has no
-      # GitHub release assets, and its SPM manifest points at the same host.
-      # So unlike the Windows runtime there is nothing to fail over to, and
-      # when that host went down on 2026-09-20 pod install died on
-      # `curl (7) Failed to connect` and took both legs with it. Until the
-      # tarballs are rehosted somewhere we control, a warm downloader cache is
-      # the only thing that carries these legs through an upstream outage.
-      # Keyed on the lockfiles, which pin the framework versions.
+      # The player's engine for iOS and macOS comes as Swift packages, with an
+      # FFmpeg of about 100 MB from a GitHub release, and Xcode fetches them for
+      # every build. A warm cache carries these legs through an outage there.
+      # Keyed on the file that pins the versions.
+      - name: Cache Swift Packages
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-swiftpm-${{ hashFiles('packages/sky_player_darwin/darwin/sky_player_darwin/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swiftpm-
+
       - name: Cache CocoaPods
         if: runner.os == 'macOS'
         uses: actions/cache@v6
@@ -860,16 +1021,15 @@ jobs:
       - name: Install Flutter Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Same trim the build matrix does, with no `if:` because it applies to
-      # both legs of this job. It used to run for Android only, so the iOS
-      # smoke test booted an app carrying all six desktop binaries -- ~104 MB
-      # that FlutterTorrentServerDesktop is not even registered to read on
-      # iOS (see packages/flutter_torrent_server/pubspec.yaml).
-      - name: Trim TorrServer Binaries
-        run: rm -f packages/flutter_torrent_server/assets/torrserver/TorrServer-*
+      # The same as the build matrix: this leg's TorrServer and nothing else.
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: ${{ matrix.go_expect }}
 
       # KVM, or the emulator falls back to software rendering and times out.
       - name: Enable KVM
@@ -891,8 +1051,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          # Not the on-request suites (cloudstream/, clearance/, sign_in/, checks/, search/, device/); see the desktop smoke step.
-          script: flutter test --no-pub $(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/checks/*' -not -path 'integration_test/search/*' -not -path 'integration_test/device/*')
+          # Not the on-request suites (cloudstream/, clearance/, sign_in/, device/), perf/, core_loop/, titles/, home/, search/ or explore/; see the desktop smoke step.
+          script: flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview $(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*')
 
       - name: Boot iOS Simulator
         if: matrix.name == 'iOS'
@@ -907,9 +1067,9 @@ jobs:
 
       - name: Smoke Test iOS
         if: matrix.name == 'iOS'
-        # Not the on-request suites (cloudstream/, clearance/, sign_in/, checks/, search/, device/); see the desktop smoke step.
+        # Not the on-request suites (cloudstream/, clearance/, sign_in/, device/), perf/, core_loop/, titles/, home/, search/ or explore/; see the desktop smoke step.
         run: |
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/checks/*' -not -path 'integration_test/search/*' -not -path 'integration_test/device/*' | sort)
-          flutter test --no-pub "${TESTS[@]}" -d "$SIM_UDID"
+            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
+          flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview "${TESTS[@]}" -d "$SIM_UDID"

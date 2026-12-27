@@ -37,4 +37,22 @@ void main() {
     });
     expect(status.progress, 0.5);
   });
+
+  test('the files are the server\'s, the first one without a number', () {
+    final files = torrentEntriesOf([
+      {'path': 'Film/poster.jpg', 'length': 10},
+      {'id': 1, 'path': 'Film/Film.MP4', 'length': 1000},
+      {'id': 2, 'path': 'Film/Trailer.m4v'},
+      {'id': 3},
+      {'id': 4, 'path': ''},
+      'junk',
+    ]);
+    expect(files.map((f) => (f.index, f.path, f.sizeBytes, f.isVideo)), [
+      (0, 'Film/poster.jpg', 10, false),
+      (1, 'Film/Film.MP4', 1000, true),
+      (2, 'Film/Trailer.m4v', null, true),
+    ]);
+    expect(torrentEntriesOf(null), isEmpty);
+    expect(torrentEntriesOf('not a list'), isEmpty);
+  });
 }

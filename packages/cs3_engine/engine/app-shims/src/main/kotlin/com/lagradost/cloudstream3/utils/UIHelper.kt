@@ -5,7 +5,7 @@ import android.content.Context
 import android.util.TypedValue
 
 /**
- * The part of CloudStream's UIHelper extensions call: FStream's settings colour their views with it. Off
+ * The part of CloudStream's UIHelper extensions call: FBrook's settings colour their views with it. Off
  * Android the theme resolves no attributes, so the colour reads 0, as an unset one does on Android.
  */
 object UIHelper {

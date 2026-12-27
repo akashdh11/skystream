@@ -1,41 +1,47 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart'
+    show DeviceFacts, Episode, MultimediaItem;
+import 'package:skystream/common/device/device_facts_provider.dart';
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
 import 'package:skystream/core/providers/device_info_provider.dart';
 import 'package:skystream/core/providers/device_memory.dart';
 import 'package:skystream/core/storage/history_repository.dart';
-import 'package:skystream/core/storage/storage_service.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/input/player_readout.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
+import 'package:skystream/common/tracking/watch_tracker.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
-import 'package:vlc_player/vlc_player.dart';
+
+import '../../support/fake_watch_tracker.dart';
+import '../../support/memory_preferences.dart';
+import '../../support/no_storage.dart';
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
+import 'vlc_screen_harness.dart'
+    show aroundPages, engineStandIn, sendSnapshot, snapshot;
 
 /// Entering picture-in-picture must not restart the film.
 ///
-/// It used to. The playing stage had a second build branch returning a bare
-/// `VlcPlayer` for PiP, so the widget occupying that slot changed the moment
-/// the window shrank: Flutter rebuilt the element, `VlcPlayer.dispose`
-/// detached, the native player died, and the controller re-opened its media
-/// from the position it was originally opened at. Fifty minutes into an
-/// episode, PiP put the viewer back at the beginning.
+/// It used to. The playing stage had a second build branch for PiP that
+/// returned the bare video, so the widget occupying that slot changed the
+/// moment the window shrank: Flutter rebuilt the element, and the player behind
+/// it died with its place. Fifty minutes into an episode, PiP put the viewer
+/// back at the beginning.
 ///
-/// The only honest proof is element identity - that the *same* `VlcPlayer`
-/// State object is still there afterwards, because that is what owns the
-/// attachment to the engine. Asserting that the video "is still on screen"
-/// would pass against the broken build too.
+/// The only honest proof is element identity - that the *same* surface is still
+/// there afterwards. Asserting that the video "is still on screen" would pass
+/// against the broken build too.
 ///
-/// The subject is playback that is actually running, which means the engine
-/// has to be reachable from the test: until the first frame lands the screen
-/// covers the video with its opening overlay and there is no chrome to hide.
-/// The texture path is the one that names its own view - `create` answers with
-/// the id - so the test knows which event channel to speak on. The
-/// platform-view path takes its id from Flutter's process-global registry and
-/// publishes it nowhere.
+/// The subject is playback that is actually running: until the first frame
+/// lands the screen covers the video with its opening overlay and there is no
+/// chrome to hide.
 const MethodChannel _pip = MethodChannel('dev.akash.skystream.player/pip');
-const MethodChannel _vlc = MethodChannel('vlc_player');
+const MethodChannel _deviceLevels = MethodChannel('device_levels');
 
 /// The screen asks before each open whether the device is on Wi-Fi, for the
 /// quality preference in force, and connectivity_plus never answers in a test
@@ -43,9 +49,6 @@ const MethodChannel _vlc = MethodChannel('vlc_player');
 const MethodChannel _connectivity = MethodChannel(
   'dev.fluttercommunity.plus/connectivity',
 );
-
-const int _viewId = 1;
-const EventChannel _events = EventChannel('vlc_player/events/$_viewId');
 
 final TargetPlatformVariant _texturePlatform = TargetPlatformVariant.only(
   TargetPlatform.windows,
@@ -64,25 +67,18 @@ final ByteData? _wakelockReply = const StandardMessageCodec().encodeMessage(
   <Object?>[null],
 );
 
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    // The engine and the platform view host answer with nothing. Unmocked
-    // they throw MissingPluginException from an unawaited future, which lands
-    // on the test rather than on the call site.
-    messenger.setMockMethodCallHandler(_vlc, (call) async {
-      if (call.method == 'create') {
-        return <String, Object?>{'viewId': _viewId, 'textureId': _viewId};
-      }
-      return null;
-    });
-    messenger.setMockStreamHandler(
-      _events,
-      MockStreamHandler.inline(onListen: (arguments, sink) {}),
-    );
+    // The channels around the engine answer with nothing. Unmocked they throw
+    // MissingPluginException from an unawaited future, which lands on the test
+    // rather than on the call site.
+    messenger.setMockMethodCallHandler(_deviceLevels, (call) async => null);
     messenger.setMockMessageHandler(
       _wakelockToggle,
       (message) async => _wakelockReply,
@@ -106,8 +102,7 @@ void main() {
   tearDown(() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(_vlc, null);
-    messenger.setMockStreamHandler(_events, null);
+    messenger.setMockMethodCallHandler(_deviceLevels, null);
     messenger.setMockMessageHandler(_wakelockToggle, null);
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
     messenger.setMockMethodCallHandler(_connectivity, null);
@@ -117,7 +112,9 @@ void main() {
   });
 
   /// Tells the screen the activity has entered or left PiP, over the same
-  /// channel `MainActivity.onPictureInPictureModeChanged` uses.
+  /// channel `MainActivity.onPictureInPictureModeChanged` uses, whichever engine
+  /// plays. One that has a small window itself says so, and the page stays beside
+  /// that: `player_small_windows_test.dart`.
   Future<void> setPipMode(WidgetTester tester, bool inPip) async {
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       _pip.name,
@@ -131,21 +128,7 @@ void main() {
   /// screen accepts as proof that a frame exists - and therefore the only way
   /// past the opening overlay to the chrome this test is about.
   Future<void> sendFirstFrame(WidgetTester tester) async {
-    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      _events.name,
-      _events.codec.encodeSuccessEnvelope(<String, Object?>{
-        'state': 'playing',
-        'position': 1500,
-        'duration': 0,
-        'volume': 100,
-        'playbackSpeed': 1.0,
-        'isReady': true,
-        'isSeekable': true,
-        'isLive': false,
-      }),
-      null,
-    );
-    // Past the controller's 250ms event throttle.
+    await sendSnapshot(tester, snapshot());
     await tester.pump(const Duration(milliseconds: 400));
   }
 
@@ -157,6 +140,17 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ?engineStandIn?.asTheEngine,
+          preferencesProvider.overrideWithValue(MemoryPreferences()),
+          deviceFactsProvider.overrideWithValue(
+            const DeviceFacts(
+              isTv: true,
+              isDesktopOs: false,
+              osLowRamFlag: false,
+              is32BitUserland: false,
+              totalRamMb: 8192,
+            ),
+          ),
           deviceProfileProvider.overrideWithValue(
             const AsyncValue.data(DeviceProfile(isTv: true)),
           ),
@@ -164,11 +158,13 @@ void main() {
             (_, _) => const PlayerSettings(),
           ),
           historyRepositoryProvider.overrideWithValue(_NoHistory()),
+          watchTrackerProvider.overrideWithValue(FakeWatchTracker()),
         ],
         child: MaterialApp(
+          builder: aroundPages,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: VlcPlayerScreen(
+          home: PlayerScreen(
             item: MultimediaItem(
               title: 'Channel One',
               url: 'https://example.com/live.m3u8',
@@ -180,14 +176,14 @@ void main() {
         ),
       ),
     );
-    // Resolution, the resume lookup, setMedia and the texture attach are all
-    // async gaps. Pumped rather than settled: the opening overlay's spinner
-    // runs until there is a frame, so there is no quiet frame to settle on.
+    // Resolution, the resume lookup and the open are all async gaps. Pumped
+    // rather than settled: the opening overlay's spinner runs until there is a
+    // frame, so there is no quiet frame to settle on.
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(
-      find.byType(VlcPlayer),
+      engineSurface,
       findsOneWidget,
       reason: 'the screen never reached the playing stage',
     );
@@ -199,26 +195,51 @@ void main() {
     variant: _texturePlatform,
     (tester) async {
       await pumpPlayingScreen(tester);
-      final player = tester.state(find.byType(VlcPlayer));
-      expect(find.byType(VlcPlayerControls), findsOneWidget);
+      final player = tester.element(engineSurface);
+      expect(find.byKey(PlayerKeys.controls), findsOneWidget);
 
       await setPipMode(tester, true);
 
       expect(
-        tester.state(find.byType(VlcPlayer)),
+        tester.element(engineSurface),
         same(player),
         reason: 'PiP rebuilt the video element, which kills the native player',
       );
       expect(
-        find.byType(VlcPlayerControls),
+        find.byKey(PlayerKeys.controls),
         findsNothing,
         reason: 'at PiP size the chrome is an unreadable smear over the frame',
       );
 
       await setPipMode(tester, false);
 
-      expect(tester.state(find.byType(VlcPlayer)), same(player));
-      expect(find.byType(VlcPlayerControls), findsOneWidget);
+      expect(tester.element(engineSurface), same(player));
+      expect(find.byKey(PlayerKeys.controls), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'the small window has nothing over the film, however large it is pulled',
+    variant: _texturePlatform,
+    (tester) async {
+      await pumpPlayingScreen(tester);
+      filmControls(tester).readout.say(const SaidVolume(40));
+      await tester.pump();
+      expect(find.text('40%'), findsOneWidget);
+
+      // The window keeps its size here, which has room for all the bars.
+      expect(
+        tester.view.physicalSize / tester.view.devicePixelRatio,
+        const Size(800, 600),
+      );
+      await setPipMode(tester, true);
+      expect(playerHooks(tester).debugFilm, isNull, reason: 'nothing over it');
+      expect(find.text('40%'), findsNothing);
+
+      await setPipMode(tester, false);
+      expect(playerHooks(tester).debugFilm, isNotNull);
 
       await tester.pumpWidget(const SizedBox());
     },
@@ -228,16 +249,16 @@ void main() {
 /// The resume lookup reads history, which ends in Hive. A test about element
 /// identity has no business standing a storage stack up, so it reads empty.
 class _NoHistory extends HistoryRepository {
-  _NoHistory() : super(StorageService());
+  _NoHistory() : super(NoStorage());
 
   @override
   List<HistoryItem> getWatchHistory() => const <HistoryItem>[];
 
   @override
-  int getPosition(String url) => 0;
-
-  @override
-  int getDuration(String url) => 0;
+  ({int positionMs, int durationMs, int updatedAtMs})? placeOf(
+    MultimediaItem item, [
+    Episode? episode,
+  ]) => null;
 
   @override
   Future<void> saveProgress(
@@ -250,5 +271,6 @@ class _NoHistory extends HistoryRepository {
     int? episode,
     String? episodeTitle,
     String? episodePosterUrl,
+    bool moves = true,
   }) async {}
 }

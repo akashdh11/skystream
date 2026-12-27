@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] client: don't lose a property's change while it is read
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+send_client_property_changes() drops the client's lock to read a property, and
+took every change up to its return as seen. One that another thread announced
+in between, after the value was read, was never told: the client keeps an old
+value until the property changes again.
+
+The window's size showed it. The core reads osd-dimensions when the window has
+resized, while the video thread sets it with its next picture. After leaving a
+maximized window on Wayland about one time in sixteen the old size stayed.
+---
+ player/client.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/player/client.c b/player/client.c
+index de977a9..9fd0604 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -1692,6 +1692,11 @@
+         if (prop->value_ts == prop->change_ts)
+             continue;
+ 
++        /* Changed for SkyStream, 2026-12-22: which change this value is for.
++         * Another one can come while the lock is dropped below, after the
++         * value was read. It has to be read again then, not taken as seen. */
++        uint64_t change_ts = prop->change_ts;
++
+         bool changed = false;
+         if (prop->format) {
+             const struct m_option *type = prop->type;
+@@ -1751,13 +1756,13 @@
+         // Avoid retriggering the change event if the property didn't change,
+         // and the previous value was actually returned to the client.
+         if (!changed && prop->value_ret_ts == prop->value_ts) {
+-            prop->value_ret_ts = prop->change_ts; // no change => no event
++            prop->value_ret_ts = change_ts; // no change => no event
+             prop->waiting_for_hook = false;
+         } else {
+             ctx->new_property_events = true;
+         }
+ 
+-        prop->value_ts = prop->change_ts;
++        prop->value_ts = change_ts;
+     }
+ 
+     if (ctx->destroying || ctx->new_property_events)

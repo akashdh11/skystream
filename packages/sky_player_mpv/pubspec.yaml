@@ -1,0 +1,47 @@
+name: sky_player_mpv
+description: "The Windows and Linux player engine: mpv, in a window of its own."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_player_platform_interface:
+    path: ../sky_player_platform_interface
+  collection: ^1.19.1
+  # The media controls of a Linux desktop (MPRIS). Pure Dart.
+  dbus: ^0.8.1
+  ffi: ^2.2.0
+  meta: any
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  fake_async: ^1.3.3
+
+flutter:
+  plugin:
+    platforms:
+      # dartPluginClass: Flutter calls SkyPlayerMpv.registerWith() at start-up.
+      # ffiPlugin: the app's build runs the CMakeLists.txt of linux/ or
+      # windows/, which puts libmpv next to the program.
+      # Not macOS: the app plays with another engine there.
+      linux:
+        dartPluginClass: SkyPlayerMpv
+        ffiPlugin: true
+      windows:
+        dartPluginClass: SkyPlayerMpv
+        ffiPlugin: true
+  assets:
+    # The fonts of the controls and the subtitles mpv draws: it reads them from
+    # this folder beside the program, and Dart measures the controls with the
+    # same files. The phones don't carry them, and macOS has them for
+    # development only.
+    - path: assets/osd_fonts/
+      platforms: [windows, linux, macos]

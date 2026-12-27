@@ -2,32 +2,23 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/widgets/player_activation.dart';
+import 'package:skystream/features/player/presentation/view_models/player_shortcuts.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 
-/// Guards the rule that made Skip Intro, Play now, Cancel and Start Over dead
-/// controls on a game controller: **a player control that activates on Select
-/// must activate on a controller's A as well.**
+/// Guards a rule: **a control of the player that is pressed with a remote's OK is
+/// pressed with a game controller's A too.**
 ///
-/// A D-pad "OK" is not one key. A television remote sends
-/// `LogicalKeyboardKey.select`, a keyboard sends enter or space, and a Shield
-/// remote, an Xbox or PlayStation pad, and every Android TV device whose HID
-/// layer reports DPAD_CENTER as BUTTON_A send `LogicalKeyboardKey.gameButtonA`.
-/// Nothing higher up rescues a miss: WidgetsApp binds gameButtonA to an
-/// ActivateIntent but its default actions map ships no ActivateAction, and in
-/// these widgets the `Focus` sits above the `InkWell`, so the InkWell's own
-/// `Actions` map is a descendant of the focused node and is never reached. The
-/// failure is therefore total and silent - and it looked random, because the
-/// bottom bar (Material `TextButton`s, whose `Actions` really is an ancestor)
-/// kept working while the overlays did not.
+/// OK is not one key. A television's remote sends `LogicalKeyboardKey.select`, a
+/// keyboard Enter or Space, and a Shield remote, an Xbox or PlayStation pad and
+/// every Android TV box that takes DPAD_CENTER for BUTTON_A send
+/// `LogicalKeyboardKey.gameButtonA`. A control that forgets the last one is dead
+/// on those, and nothing says so.
 ///
-/// This is a line-oriented heuristic over formatted source, not an AST. For
-/// each `LogicalKeyboardKey.select` it reads forward to the end of the
-/// enclosing condition - the first line that opens a block, at most eight
-/// lines - and requires `LogicalKeyboardKey.gameButtonA` inside that slice.
-/// The clean way to satisfy it is not to spell the keys out at all but to call
-/// [isPlayerActivation], which is why the shared predicate is pinned below
-/// too: a guard over source text is worthless if the helper it points at can
-/// quietly lose a key.
+/// The source is read line by line. For each `LogicalKeyboardKey.select` it looks
+/// as far as the end of the condition or the entry, at most eight lines, and
+/// wants `LogicalKeyboardKey.gameButtonA` in there too. The way to have it right
+/// is not to name the keys but to ask [PlayerKey], so what that says is held below
+/// too.
 void main() {
   test('every player control that takes Select also takes a controller A', () {
     final Directory root = Directory('lib/features/player');
@@ -59,36 +50,48 @@ void main() {
       offenders,
       isEmpty,
       reason:
-          'these handlers answer a remote but not a game controller. Call '
-          'isPlayerActivation(key) from '
-          'lib/features/player/presentation/widgets/player_activation.dart '
-          'instead of spelling the keys out:\n${offenders.join('\n')}',
+          'these answer a remote but not a game controller. Ask '
+          'PlayerKey.flutter(key) instead of naming the keys:\n'
+          '${offenders.join('\n')}',
     );
   });
 
-  group('isPlayerActivation', () {
-    test('takes all four activation keys', () {
-      expect(isPlayerActivation(LogicalKeyboardKey.select), isTrue);
-      expect(isPlayerActivation(LogicalKeyboardKey.enter), isTrue);
-      expect(isPlayerActivation(LogicalKeyboardKey.space), isTrue);
-      expect(
-        isPlayerActivation(LogicalKeyboardKey.gameButtonA),
-        isTrue,
-        reason: 'the key the whole guard above exists for',
-      );
+  /// What [key] does on a button of the player that has the focus.
+  KeyDoes? on(LogicalKeyboardKey key) {
+    final known = PlayerKey.flutter(key);
+    if (known == null) return null;
+    return PlayerShortcuts.of(
+      known,
+      KeyPhase.down,
+      const KeyScene(remote: true, focus: PlayerStop.options),
+    ).does;
+  }
+
+  group('a button of the player that has the focus', () {
+    test('is pressed by all four keys', () {
+      for (final key in [
+        LogicalKeyboardKey.select,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.space,
+        LogicalKeyboardKey.gameButtonA,
+      ]) {
+        expect(on(key), KeyDoes.press, reason: key.debugName);
+      }
     });
 
-    test('claims nothing a control has to leave to traversal', () {
-      expect(isPlayerActivation(LogicalKeyboardKey.arrowUp), isFalse);
-      expect(isPlayerActivation(LogicalKeyboardKey.arrowDown), isFalse);
-      expect(isPlayerActivation(LogicalKeyboardKey.arrowLeft), isFalse);
-      expect(isPlayerActivation(LogicalKeyboardKey.arrowRight), isFalse);
-      // Back is the escape hatch out of every overlay; an activation that
-      // swallowed it would trap the remote.
-      expect(isPlayerActivation(LogicalKeyboardKey.goBack), isFalse);
-      expect(isPlayerActivation(LogicalKeyboardKey.escape), isFalse);
-      // B is Cancel on a controller, not Select.
-      expect(isPlayerActivation(LogicalKeyboardKey.gameButtonB), isFalse);
+    test('is not pressed by what moves, nor by what goes back', () {
+      for (final key in [
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.goBack,
+        LogicalKeyboardKey.escape,
+        // B is Cancel on a controller.
+        LogicalKeyboardKey.gameButtonB,
+      ]) {
+        expect(on(key), isNot(KeyDoes.press), reason: key.debugName);
+      }
     });
   });
 }

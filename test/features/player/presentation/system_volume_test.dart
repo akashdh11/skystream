@@ -3,27 +3,27 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/features/player/presentation/system_volume.dart';
+import 'package:skystream/features/player/data/system_volume.dart';
 
-/// The player's system volume, through the player's own plugin on Android and
+/// The player's system volume, through the app's own plugin on Android and
 /// iOS.
 ///
 /// flutter_volume_controller's iOS listener set the app's audio session to
 /// `.ambient` as it started (a film went silent a second in) and deactivated
-/// the session as it stopped, under a film still playing (libVLC's audio output
-/// stopped, and leaving the player froze the app). Found on an iPad,
+/// the session as it stopped, under a film still playing (its sound stopped,
+/// and leaving the player froze the app). Found on an iPad,
 /// 2026-10-10.
 ///
 /// A swipe writes the level many times a second, and the platform reports each
-/// write back a moment later, as VLC's players see it too: one write goes at a
+/// write back a moment later: one write goes at a
 /// time, the reports of the app's own writes are dropped, and once the writes
 /// settle the level that stood is read once.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  const methods = MethodChannel('vlc_player');
-  const events = EventChannel('vlc_player/system_volume');
+  const methods = MethodChannel('device_levels');
+  const events = EventChannel('device_levels/volume');
 
   late List<MethodCall> calls;
   late Future<Object?> Function(MethodCall call) answer;
@@ -55,7 +55,7 @@ void main() {
 
   for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
     test('on ${target.name}, the level is read, watched and set through the '
-        "player's plugin", () async {
+        "app's plugin", () async {
       debugDefaultTargetPlatformOverride = target;
       mockPlatformStream();
       final volume = PlatformSystemVolume();

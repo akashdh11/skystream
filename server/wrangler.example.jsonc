@@ -1,0 +1,19 @@
+// How the server is put online. Copy this to wrangler.jsonc, which git doesn't see, and fill in the database's id: README.md
+// has the steps. No account, no id and no secret belongs into this file.
+{
+  "name": "sync-and-party",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  // Stays when a domain of one's own comes beside it: the apps of today go on asking here.
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "sync-and-party", "database_id": "" }],
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "PartyRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PartyRoom"] }],
+  // Once a day: old spaces, codes and counts go.
+  "triggers": { "crons": ["17 3 * * *"] },
+  // "sync", "party" or both turn that part off.
+  "vars": { "OFF": "" },
+  // Nothing about anybody is logged.
+  "observability": { "enabled": false }
+}

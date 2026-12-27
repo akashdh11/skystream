@@ -1,0 +1,21 @@
+{
+  "name": "sync-and-party",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "description": "The server for sync between devices and for watch parties: one Cloudflare Worker.",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "start": "node start.js",
+    "setup": "node setup.js",
+    "remove": "node setup.js remove",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
+  }
+}

@@ -50,9 +50,8 @@ func init() {
 		{"text/ssa", ".ssa"},
 	} {
 		for _, ext := range strings.Split(t.extensions, ",") {
-			err := mime.AddExtensionType(ext, t.mimeType)
-			if err != nil {
-				panic(err)
+			if err := mime.AddExtensionType(ext, t.mimeType); err != nil {
+				log.Printf("Could not register %s for %s: %s", t.mimeType, ext, err)
 			}
 		}
 	}

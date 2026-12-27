@@ -1,0 +1,318 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: the times of a stream's own subtitles
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the files it changes. For FFmpeg n9.1. FFmpeg reads X-TIMESTAMP-MAP itself
+since 2026-11-04 (b4738344cd, 609972d4cc, 729de963f9, ef53ec02d8 in hls.c,
+039335d9bc in webvttdec.c), after 9.1 was cut: with a release that has them this
+patch can go, if its test is green without it. Look at the silent minutes then:
+whether a subtitle playlist is read no further ahead than the film.
+Its test: test/ffi/real_hls_subtitles_test.dart, on a real mpv.
+
+The subtitles of an HLS stream come in WebVTT parts, and three things about
+them were wrong:
+
+- A part says with X-TIMESTAMP-MAP which time of the film's MPEG-TS clock its
+  own times count from (RFC 8216, 3.5). It was not read, so each line came too
+  early by what that clock shows at the film's beginning: 1.4 s after FFmpeg's
+  own muxer, 10 s after Apple's tools. A stream whose lines count in days, as
+  live ones do, had none at all. A part without that line counts from zero, as
+  the standard says and as it was.
+- The first line that was read was taken for the beginning of its playlist. In
+  a film whose first line comes after 45 s, a jump to a place that was not
+  loaded yet left the subtitles out for 45 s.
+- Parts without a line were read one after the other until one had a line, and
+  the film waited meanwhile: seven seconds for five silent minutes. Of a
+  playlist that has its end, a part is read now when it begins no more than a
+  target duration after what is read of the film, both counted by the durations
+  in their playlists; the film's own clock may begin anew at a break. And one
+  part more for each of the film's, for a playlist that says that its parts are
+  longer than they are. That helps while the film plays on. After a jump far
+  into the film such a playlist can still leave its lines out: with 7 s said for
+  parts of 6 s, after a jump to 300 s.
+
+And a subtitle that fails neither ends the film nor holds it up: a live playlist
+of theirs that fails is asked for again at its usual pace and not with each
+packet, and one that has nothing new for a thousand packets of the film is not
+given up. A part is still fetched while the film waits, so a slow one can hold
+it up, as before.
+
+The webvtt demuxer only tells what it read, in its option timestamp_map, and
+only hls uses it: a subtitle file by itself has its own times as before. But an
+empty line between WEBVTT and X-TIMESTAMP-MAP no longer ends the file there.
+---
+ libavformat/hls.c       | 120 ++++++++++++++++++++++++++++++++++++++++++++++--
+ libavformat/webvttdec.c |  27 ++++++++++-
+ 2 files changed, 141 insertions(+), 6 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index e4a91ad..060c5b1 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -189,6 +189,8 @@ struct playlist {
+     int n_init_sections;
+     struct segment **init_sections;
+     int is_subtitle; /* Indicates if it's a subtitle playlist */
++    /* See place_in_playlist() and read_subtitle_packet(). */
++    int64_t placed_seq_no, placed_from, placed_at, film_was_at;
+ 
+     /* Some HLS streams repeat the current timed-ID3 metadata at every segment
+      * boundary so late-joining clients get a fresh copy. Track the last seen
+@@ -418,6 +420,8 @@ static struct playlist *new_playlist(HLSContext *c, const char *url,
+     pls->ts_offset = AV_NOPTS_VALUE;
+     pls->seek_timestamp = AV_NOPTS_VALUE;
+     pls->first_read_seq_no = -1;
++    pls->placed_seq_no = -1;
++    pls->film_was_at = -1;
+ 
+     pls->is_id3_timestamped = -1;
+     pls->id3_mpegts_timestamp = AV_NOPTS_VALUE;
+@@ -1854,6 +1858,10 @@ reload:
+                 if (ret != AVERROR_EXIT)
+                     av_log(v->parent, AV_LOG_WARNING, "Failed to reload playlist %d\n",
+                            v->index);
++                /* Changed for SkyStream, 2026-12-23: the film goes on, and asks
++                 * here with each packet. */
++                if (v->is_subtitle)
++                    v->last_load_time = av_gettime_relative();
+                 return ret;
+             }
+             /* If we need to reload the playlist again below (if
+@@ -1871,7 +1879,11 @@ reload:
+             v->last_seq_no = v->cur_seq_no;
+             v->m3u8_hold_counters = 0;
+         } else if (v->last_seq_no == v->cur_seq_no) {
+-            v->m3u8_hold_counters++;
++            /* Changed for SkyStream, 2026-12-23: a subtitle playlist is asked
++             * here with each packet of the film, and its next part may be a
++             * thousand packets away. */
++            if (!v->is_subtitle)
++                v->m3u8_hold_counters++;
+             if (v->m3u8_hold_counters >= c->m3u8_hold_counters) {
+                 return AVERROR_EOF;
+             }
+@@ -2107,12 +2119,87 @@ static int init_subtitle_context(struct playlist *pls)
+     return ret;
+ }
+ 
++/* Changed for SkyStream, 2026-12-23: where part @p seq_no of a playlist begins,
++ * by the durations of those before it. */
++static int64_t place_in_playlist(struct playlist *v, int64_t seq_no)
++{
++    if (v->placed_seq_no != seq_no || v->placed_from != v->start_seq_no) {
++        v->placed_at = 0;
++        for (int64_t i = 0; i < v->n_segments && i < seq_no - v->start_seq_no; i++)
++            v->placed_at = av_sat_add64(v->placed_at, v->segments[i]->duration);
++        v->placed_seq_no = seq_no;
++        v->placed_from   = v->start_seq_no;
++    }
++    return v->placed_at;
++}
++
++/* Changed for SkyStream, 2026-12-23: the end of the part that the film reads
++ * now, counted in the same way: its own times may begin anew at a break. It is
++ * INT64_MAX for a live film, whose playlist begins elsewhere, and -1 where
++ * nothing but subtitles is wanted. */
++static int64_t film_read_to(HLSContext *c)
++{
++    int64_t end = -1;
++
++    for (int i = 0; i < c->n_playlists; i++) {
++        struct playlist *pls = c->playlists[i];
++        if (!pls->needed || pls->is_subtitle)
++            continue;
++        if (!pls->finished)
++            return INT64_MAX;
++        end = FFMAX(end, place_in_playlist(pls, pls->cur_seq_no + 1));
++    }
++    return end;
++}
++
++/* Changed for SkyStream, 2026-12-23: a cue's time counts from the time that
++ * its part's X-TIMESTAMP-MAP names, or from zero without one, on the clock of
++ * the film's MPEG-TS packets. That clock has 33 bits: of the times that are the
++ * same in them the one nearest to the part's place is meant. */
++static void place_subtitle_packet(struct playlist *v)
++{
++    const int64_t wrap = 1LL << 33;
++    AVPacket *pkt = v->pkt;
++    AVRational tb = v->ctx->streams[pkt->stream_index]->time_base;
++    HLSContext *c = v->parent->priv_data;
++    int64_t map = 0, at = c->first_timestamp, late;
++
++    if (pkt->pts == AV_NOPTS_VALUE ||
++        av_opt_get_int(v->ctx->priv_data, "timestamp_map", 0, &map) < 0)
++        return;
++    if (at != AV_NOPTS_VALUE) {
++        at   = av_sat_add64(at, place_in_playlist(v, v->cur_seq_no));
++        late = av_sat_sub64(av_rescale_q(at, AV_TIME_BASE_Q, MPEG_TIME_BASE_Q),
++                            av_sat_add64(av_rescale_q(pkt->pts, tb, MPEG_TIME_BASE_Q), map));
++        map  = av_sat_add64(map, av_rescale(late, 1, wrap) * wrap);
++    }
++    pkt->pts = av_sat_add64(pkt->pts, av_rescale_q(map, MPEG_TIME_BASE_Q, tb));
++    pkt->dts = pkt->pts;
++}
++
++/* Changed for SkyStream, 2026-12-23: AVERROR(EAGAIN) while the film hasn't
++ * begun, which says what the cues' times mean, and while the next part isn't
++ * due: parts without a line would be read one after the other, and the film
++ * would wait for them. */
+ static int read_subtitle_packet(struct playlist *v, AVPacket *pkt)
+ {
+     HLSContext *c = v->parent->priv_data;
++    int64_t film = film_read_to(c);
+     int ret;
+ 
++    if (film >= 0 && c->first_timestamp == AV_NOPTS_VALUE)
++        return AVERROR(EAGAIN);
++
+ restart:
++    if (!v->ctx && v->finished && film >= 0) {
++        /* One more for each part of the film, for a playlist that says that its
++         * parts are longer than they are. */
++        if (av_sat_sub64(place_in_playlist(v, v->cur_seq_no), film) > v->target_duration &&
++            v->film_was_at == film)
++            return AVERROR(EAGAIN);
++        v->film_was_at = film;
++    }
++
+     ret = reload_playlist(v, c);
+     if (ret < 0)
+         return ret;
+@@ -2128,6 +2215,7 @@ restart:
+ 
+     ret = av_read_frame(v->ctx, v->pkt);
+     if (!ret) {
++        place_subtitle_packet(v);
+         return ret;
+     }
+     ff_format_io_close(v->parent, &v->input);
+@@ -2944,9 +3032,13 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+                 int64_t ts_diff;
+                 AVRational tb;
+                 struct segment *seg = NULL;
+-                if (pls->is_subtitle)
++                if (pls->is_subtitle) {
+                     ret = read_subtitle_packet(pls, pls->pkt);
+-                else
++                    /* Changed for SkyStream, 2026-12-23: the film goes on
++                     * without subtitles that fail or aren't due. */
++                    if (ret < 0 && ret != AVERROR_EXIT)
++                        break;
++                } else
+                     ret = av_read_frame(pls->ctx, pls->pkt);
+                 if (ret < 0) {
+                     if (!avio_feof(&pls->pb.pub) && ret != AVERROR_EOF)
+@@ -2960,7 +3052,10 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+                     fill_timing_for_id3_timestamped_stream(pls);
+                 }
+ 
+-                if (pls->pkt->dts != AV_NOPTS_VALUE &&
++                /* Changed for SkyStream, 2026-12-23: subtitles have the film's
++                 * own times, and their first cue may come long after their
++                 * first part's beginning: no offset is measured by it. */
++                if (pls->pkt->dts != AV_NOPTS_VALUE && !pls->is_subtitle &&
+                     (pls->ts_offset == AV_NOPTS_VALUE ||
+                      (!c->first_timestamp_locked &&
+                       c->first_timestamp_pls == pls &&
+@@ -3020,6 +3115,21 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+                 if (pls->seek_timestamp == AV_NOPTS_VALUE)
+                     break;
+ 
++                /* Changed for SkyStream, 2026-12-23: a cue that is still up at
++                 * the place belongs to it. Only the first part that is read
++                 * can have some that are over. */
++                if (pls->is_subtitle) {
++                    tb = get_timebase(pls);
++                    if (pls->cur_seq_no != pls->first_read_seq_no ||
++                        av_rescale_q(av_sat_add64(pls->pkt->pts, pls->pkt->duration), tb,
++                                     AV_TIME_BASE_Q) > pls->seek_timestamp) {
++                        pls->seek_timestamp = AV_NOPTS_VALUE;
++                        break;
++                    }
++                    av_packet_unref(pls->pkt);
++                    continue;
++                }
++
+                 if (pls->seek_stream_index < 0 ||
+                     pls->seek_stream_index == pls->pkt->stream_index) {
+ 
+@@ -3118,7 +3228,7 @@ static int hls_read_packet(AVFormatContext *s, AVPacket *pkt)
+         av_packet_move_ref(pkt, pls->pkt);
+         pkt->stream_index = st->index;
+ 
+-        if (pkt->dts != AV_NOPTS_VALUE)
++        if (pkt->dts != AV_NOPTS_VALUE && !pls->is_subtitle)
+             c->cur_timestamp = av_rescale_q(pkt->dts,
+                                             ist->time_base,
+                                             AV_TIME_BASE_Q);
+diff --git a/libavformat/webvttdec.c b/libavformat/webvttdec.c
+index 4ca1e93..5211285 100644
+--- a/libavformat/webvttdec.c
++++ b/libavformat/webvttdec.c
+@@ -28,6 +28,7 @@
+ #include "demux.h"
+ #include "internal.h"
+ #include "subtitles.h"
++#include "libavutil/avstring.h"
+ #include "libavutil/bprint.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/opt.h"
+@@ -36,6 +37,7 @@ typedef struct {
+     const AVClass *class;
+     FFDemuxSubtitlesQueue q;
+     int kind;
++    int64_t timestamp_map; /* what X-TIMESTAMP-MAP adds to each cue, in 1/90000 s */
+ } WebVTTContext;
+ 
+ static int webvtt_probe(const AVProbeData *p)
+@@ -58,6 +60,24 @@ static int64_t read_ts(const char *s)
+     return AV_NOPTS_VALUE;
+ }
+ 
++/* Changed for SkyStream, 2026-12-23: the X-TIMESTAMP-MAP of an HLS part (RFC
++ * 8216, 3.5), MPEGTS:n and LOCAL:time in either order. */
++static void read_timestamp_map(WebVTTContext *webvtt, const char *header)
++{
++    const char *map = strstr(header, "X-TIMESTAMP-MAP="), *mpegts, *local;
++    char line[128];
++    int64_t cue = 0;
++
++    if (!map)
++        return;
++    av_strlcpy(line, map, FFMIN(sizeof(line), strcspn(map, "\r\n") + 1));
++    mpegts = strstr(line, "MPEGTS:");
++    local  = strstr(line, "LOCAL:");
++    if (!mpegts || (local && (cue = read_ts(local + 6)) == AV_NOPTS_VALUE))
++        return;
++    webvtt->timestamp_map = (strtoll(mpegts + 7, NULL, 10) & ((1LL << 33) - 1)) - cue * 90;
++}
++
+ static int webvtt_read_header(AVFormatContext *s)
+ {
+     WebVTTContext *webvtt = s->priv_data;
+@@ -95,7 +115,11 @@ static int webvtt_read_header(AVFormatContext *s)
+         /* ignore header chunk */
+         if (!strncmp(p, "\xEF\xBB\xBFWEBVTT", 9) ||
+             !strncmp(p, "WEBVTT", 6) ||
+-            !strncmp(p, "STYLE", 5) ||
++            !strncmp(p, "X-TIMESTAMP-MAP=", 16)) {
++            read_timestamp_map(webvtt, p);
++            continue;
++        }
++        if (!strncmp(p, "STYLE", 5) ||
+             !strncmp(p, "REGION", 6) ||
+             !strncmp(p, "NOTE", 4))
+             continue;
+@@ -203,6 +227,7 @@ static const AVOption options[] = {
+         { "captions",     "WebVTT captions kind",     0, AV_OPT_TYPE_CONST, { .i64 = AV_DISPOSITION_CAPTIONS },     INT_MIN, INT_MAX, KIND_FLAGS, .unit = "webvtt_kind" },
+         { "descriptions", "WebVTT descriptions kind", 0, AV_OPT_TYPE_CONST, { .i64 = AV_DISPOSITION_DESCRIPTIONS }, INT_MIN, INT_MAX, KIND_FLAGS, .unit = "webvtt_kind" },
+         { "metadata",     "WebVTT metadata kind",     0, AV_OPT_TYPE_CONST, { .i64 = AV_DISPOSITION_METADATA },     INT_MIN, INT_MAX, KIND_FLAGS, .unit = "webvtt_kind" },
++    { "timestamp_map", "What X-TIMESTAMP-MAP adds to each cue, in 1/90000 s", OFFSET(timestamp_map), AV_OPT_TYPE_INT64, { .i64 = 0 }, INT64_MIN, INT64_MAX, KIND_FLAGS|AV_OPT_FLAG_EXPORT|AV_OPT_FLAG_READONLY },
+     { NULL }
+ };
+ 
+-- 
+2.50

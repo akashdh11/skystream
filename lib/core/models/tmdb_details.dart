@@ -1,6 +1,6 @@
 import 'package:html_unescape/html_unescape.dart';
-import '../config/tmdb_config.dart';
-import '../domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
+
 import '../utils/image_fallbacks.dart';
 
 // Reuse unescape from parent or create local
@@ -307,6 +307,8 @@ class TmdbDetails extends MultimediaItem {
     String? addonUrl,
     String? streamAddonUrl,
     String? addonType,
+    // Its own number is what it is: accepted for the override, and always kept.
+    bool keepTmdbId = true,
     // Subclass specific fields:
     int? id,
     String? mediaType,

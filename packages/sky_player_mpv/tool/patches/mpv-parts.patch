@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Mon, 28 Dec 2026 18:00:00 +0000
+Subject: [PATCH] stream_curl: find out whether a server sends parts of a file
+
+Written for SkyStream, 2026-12-28, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0, on top of mpv-waiting.patch.
+
+Some servers send all of a file for "bytes=0-", and don't say that they send any
+part of it, though they do. Such a film couldn't be sought in. The command
+"curl-ask part" asks for one byte range of it, on a connection of its own. The log
+says what came of it. If the server sends parts, the file can be sought in as soon
+as it is opened again.
+
+While a film that was opened ahead rests, a segment on a server without ranges kept
+its connection, since nobody can go on in its middle. Up to 16 MB of it are taken in
+now, and no connection is kept after that.
+
+Its tests: test/engine/real_whole_test.dart and real_ahead_test.dart, on a real mpv.
+---
+ player/command.c     |  3 +-
+ stream/stream_curl.c | 82 ++++++++++++++++++++++++++++++++++++++++++--
+ stream/stream_curl.h |  1 +
+ 3 files changed, 83 insertions(+), 3 deletions(-)
+
+diff --git a/player/command.c b/player/command.c
+index 0c28223..ede211a 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -8080,7 +8080,8 @@ const struct mp_cmd_def mp_cmds[] = {
+             {"how", OPT_CHOICE(v.i,
+                 {"now", MP_CURL_ASK_NOW},
+                 {"anew", MP_CURL_ASK_ANEW},
+-                {"hold", MP_CURL_ASK_HOLD})},
++                {"hold", MP_CURL_ASK_HOLD},
++                {"part", MP_CURL_ASK_PART})},
+         },
+     },
+ #endif
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index cbda3c8..22eb51c 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -181,6 +181,7 @@ struct curl_ctx {
+     int num_given_up;
+     int64_t curt_until;        // a segment that is refused now is asked for once
+     bool hold;                 // ask no server again, see curl-ask
++    char *in_parts;            // the last file that ask_for_part() got a part of
+     bool is_ahead;             // that holds until somebody watches what comes
+     char *ipv4_host;           // its IPv6 took a request and never answered it
+     struct folder {            // where segments (and keys) come from
+@@ -263,6 +264,8 @@ struct priv {
+     CURL *check;               // see begin_check() and look_at_silence()
+     bool checks_first;         // that is asked for before this one, not after it
+     bool doubts;               // it asks for the same as this one, beside it
++    int64_t asks_part;         // it asks for the file from here on, see ask_for_part()
++    bool is_whole;             // the file came as a whole, and as it is
+     int num_doubts;            // how often that was done since the last byte
+     int64_t last_doubt;        // time of the last one
+     bool only_this;            // it was answered, but not with what is missing
+@@ -343,6 +346,7 @@ static void end_check(struct priv *p)
+     p->check = NULL;
+     p->checks_first = false;
+     p->doubts = false;
++    p->asks_part = 0;
+ }
+ 
+ static void stop_waiting(struct priv *p)
+@@ -1067,6 +1071,13 @@ static void check_http_reply(struct priv *p, long resp, int64_t range_start,
+     }
+ }
+ 
++// Has the server sent a part of this file, though it sends all of it when asked for
++// it from the start?
++static bool is_in_parts(struct priv *p)
++{
++    return !p->demuxer && p->ctx->in_parts && strcmp(p->ctx->in_parts, p->url) == 0;
++}
++
+ // Empty line is the end of the header. Skip intermediate 1xx and 3xx responses,
+ // we care about the final one.
+ static void on_http_header(struct priv *p, struct bstr line)
+@@ -1137,6 +1148,7 @@ static void on_http_header(struct priv *p, struct bstr line)
+     // which our caller can't translate, so they are non-seekable.
+     const char *ce = header_value(p->curl, "Content-Encoding");
+     bool compressed = ce && ce[0] && strcasecmp(ce, "identity") != 0;
++    p->is_whole = resp == 200 && !compressed && !mp_icy_active(p->icy) && !p->demuxer;
+     const char *ar = header_value(p->curl, "Accept-Ranges");
+     bool accept_ranges = ar && strcasecmp(ar, "bytes") == 0;
+ 
+@@ -1144,7 +1156,7 @@ static void on_http_header(struct priv *p, struct bstr line)
+     // byte ranges, so trust either. ICY metadata is interleaved with the body,
+     // so byte ranges from the server don't line up with consumer offsets.
+     p->seekable = !compressed && !mp_icy_active(p->icy) &&
+-                  (resp == 206 || accept_ranges);
++                  (resp == 206 || accept_ranges || is_in_parts(p));
+ 
+     if (p->seekable) {
+         // Content-Range carries the full size on a partial response. On any
+@@ -1538,7 +1550,17 @@ static void on_checked(struct priv *p, CURLcode code)
+     bool first = p->checks_first;
+     bool doubts = p->doubts;
+     int64_t after = retry_after(p->check);
++    int64_t part = p->asks_part;
+     end_check(p);
++    if (part) {
++        if (resp == 206 && from == part) {
++            talloc_replace(p->ctx, p->ctx->in_parts, p->url);
++            MP_WARN(p, "The server sends the file in parts, too\n");
++        } else {
++            MP_WARN(p, "The server sends the file only as a whole\n");
++        }
++        return;
++    }
+     if (doubts) {
+         // drop_callback() ends the transfer at the first byte.
+         on_doubt(p, code == CURLE_WRITE_ERROR, resp, from);
+@@ -1882,6 +1904,7 @@ static void start_request(struct priv *p)
+     curl_easy_setopt(p->curl, CURLOPT_IPRESOLVE,
+                      p->only_ipv4 ? (long)CURL_IPRESOLVE_V4
+                                   : (long)CURL_IPRESOLVE_WHATEVER);
++    curl_easy_setopt(p->curl, CURLOPT_FORBID_REUSE, 0L); // see rest()
+     watch_silence(p);
+     p->request_received = 0;
+     p->reply_end = -1;
+@@ -2182,11 +2205,46 @@ static void ask_anew(struct priv *p)
+     start_request(p);
+ }
+ 
++// Nobody can go on in the middle of a segment if its server knows no ranges. So all
++// of it is taken in now, and its connection is free after that.
++#define LARGEST_SEGMENT (16 << 20)
++
++static bool take_all(struct priv *p)
++{
++    curl_off_t size = -1;
++    curl_easy_getinfo(p->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &size);
++    if (!p->demuxer || size < 0 || size > LARGEST_SEGMENT)
++        return false;
++    mp_mutex_lock(&p->mtx);
++    size_t all = p->count + MPMAX(size - (int64_t)p->request_received, 0);
++    if (all > p->buffer_size) {
++        uint8_t *buffer = talloc_size(p, all);
++        size_t head_chunk = MPMIN(p->buffer_size - p->head, p->count);
++        memcpy(buffer, p->buffer + p->head, head_chunk);
++        memcpy(buffer + head_chunk, p->buffer, p->count - head_chunk);
++        talloc_free(p->buffer);
++        p->buffer = buffer;
++        p->buffer_size = all;
++        p->head = 0;
++        p->tail = p->count;
++    }
++    p->paused = false;
++    mp_mutex_unlock(&p->mtx);
++    curl_easy_pause(p->curl, CURLPAUSE_CONT);
++    return true;
++}
++
+ // What it has read is enough for now. The next read that finds room for more goes
+ // on from the byte that is missing, as after a full buffer.
+ static void rest(struct priv *p)
+ {
+-    if (!p->active || !p->probed || !is_patient(p))
++    if (!p->active)
++        return;
++    // Whatever goes on to its end keeps no connection after that.
++    curl_easy_setopt(p->curl, CURLOPT_FORBID_REUSE, 1L);
++    if (!p->probed || !is_patient(p))
++        return;
++    if (!p->seekable && take_all(p))
+         return;
+     if (!p->seekable) {
+         mp_mutex_lock(&p->mtx);
+@@ -2226,6 +2284,21 @@ static void ask_late(struct priv *p)
+     start_request(p);
+ }
+ 
++// Some servers send all of a file when it is asked for from the start, and don't say
++// that they send any part of it. Only a request for one tells. What is open stays as
++// it is: whoever wants to go there opens the file again, see is_in_parts().
++static void ask_for_part(struct priv *p)
++{
++    curl_off_t size = -1;
++    curl_easy_getinfo(p->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &size);
++    if (!p->probed || !p->is_whole || p->seekable || size < 2)
++        return;
++    char range[32];
++    snprintf(range, sizeof(range), "%" PRId64 "-", (int64_t)size / 2);
++    if (ask_beside(p, p->url, range, 10, false))
++        p->asks_part = size / 2;
++}
++
+ static void run_ask_ahead(struct curl_ctx *ctx, enum mp_curl_ask how)
+ {
+     if (how == MP_CURL_ASK_REST) {
+@@ -2260,6 +2333,11 @@ static void run_ask(void *arg)
+             run_ask_ahead(ctx, ask->how);
+         return;
+     }
++    if (ask->how == MP_CURL_ASK_PART) {
++        if (!atomic_load_explicit(&ctx->failed, memory_order_relaxed))
++            for_each_transfer(ctx, ask_for_part);
++        return;
++    }
+     // New connections alone don't end a hold.
+     if (ask->how != MP_CURL_ASK_ANEW)
+         ctx->hold = ask->how == MP_CURL_ASK_HOLD;
+diff --git a/stream/stream_curl.h b/stream/stream_curl.h
+index 3fed368..b4024ca 100644
+--- a/stream/stream_curl.h
++++ b/stream/stream_curl.h
+@@ -34,6 +34,7 @@ enum mp_curl_ask {
+     MP_CURL_ASK_NOW,    // ask all of them now, but not those that are busy
+     MP_CURL_ASK_ANEW,   // the same, and on new connections where transfers run
+     MP_CURL_ASK_HOLD,   // don't ask those that have refused, until the next call
++    MP_CURL_ASK_PART,   // ask for a part of a file that has come as a whole
+     // Not for the user:
+     MP_CURL_ASK_AHEAD,  // a hold for good: nobody watches what comes yet
+     MP_CURL_ASK_REST,   // close connections until somebody reads on

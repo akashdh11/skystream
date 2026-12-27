@@ -1,23 +1,27 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- Legacy storage perms — only relevant on API ≤ 28 (WRITE) and ≤ 32
-         (READ). On newer Android we use MediaStore / scoped storage via the
-         system file picker. Capping suppresses Play Console warnings and is
-         a no-op on older devices (audit B6). -->
+    <!-- Up to Android 10 (API 29) downloads go into the shared Download folder
+         with the storage permission; on 10 that needs
+         requestLegacyExternalStorage as well, which 11 and later ignore. From
+         Android 11 on it is the access to all files, asked for only where a
+         folder can't be written without it
+         (lib/common/downloads/download_folder.dart). -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" xmlns:tools="http://schemas.android.com/tools" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Up to Android 12 the phone remote hears no TV without it, and no TV
+         hears the phone (Nearby.kt). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <!-- TV devices don't have touchscreens; declaring this optional is
@@ -26,13 +30,15 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
-        android:label="SkyStream"
+        android:label="${appLabel}"
         android:name="dev.akash.cs3engine.android.ExtensionHostApplication"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:networkSecurityConfig="@xml/network_security_config"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:requestLegacyExternalStorage="true"
+        android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="true">
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -50,7 +56,7 @@
             android:banner="@drawable/banner"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|colorMode|navigation|touchscreen"
             android:hardwareAccelerated="true"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
@@ -67,22 +73,84 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
+            <!-- skystreamapp://open/<location> opens that location of the app,
+                 whether it runs or not (lib/app/router/). MainActivity hands the
+                 link to Flutter (FlutterFragment's handleDeeplinking).
+                 Both flavors answer the scheme, so Android asks which app when
+                 the preview and the release are both installed. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="skystreamapp" android:host="open"/>
+            </intent-filter>
         </activity>
+        <!-- WorkManagerStart starts WorkManager: with its own starter, a device
+             without room would end the app at every start. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+            <meta-data
+                android:name="dev.akash.skystream.WorkManagerStart"
+                android:value="androidx.startup" />
+        </provider>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+        <!-- What keeps the process for the downloads, and what brings them back (DownloadHosts.kt
+             says which of them when). Only the system calls them, and it may without an export. -->
+        <service
+            android:name=".downloads.TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".downloads.TransferJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- The button in the downloads' notification (DownloadNotice.kt). -->
+        <receiver
+            android:name=".downloads.PausePressed"
+            android:exported="false" />
+        <!-- It is off, and BringsBack.kt turns it on only while something is to go on: a box with
+             nothing to load starts nothing after a restart. -->
+        <receiver
+            android:name=".downloads.BringsBack"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
 
+        <!-- The small icon of the app's notifications. The packages that show
+             one read it from here. -->
+        <meta-data
+            android:name="dev.akash.skystream.notification_icon"
+            android:resource="@drawable/ic_notification" />
+
         <!-- Explicitly enable Impeller -->
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
             android:value="true"
             tools:replace="android:value" />
+
+        <!-- The player's surface needs Hybrid Composition as it always was. A Flutter that isn't
+             on its stable branch may switch to the experimental HCPP. -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableHcpp"
+            android:value="false" />
 
     </application>
     <!-- Required to query activities that can process text, see:
@@ -103,6 +171,16 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" />
         </intent>
+        <!-- Who opens the window for choosing a download folder -->
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+        <!-- Who opens the Wi-Fi settings, where a network's sign-in is -->
+        <intent>
+            <action android:name="android.settings.WIFI_SETTINGS" />
+        </intent>
+        <!-- Whether the browser engine can be updated from the store -->
+        <package android:name="com.android.vending" />
         <!-- External video players -->
         <package android:name="org.videolan.vlc" />
         <package android:name="com.mxtech.videoplayer.ad" />
@@ -112,6 +190,7 @@
         <package android:name="app.marlboroadvance.mpvex" />
         <package android:name="com.instantbits.cast.webvideo" />
         <package android:name="com.instantbits.cast.webvideo.premium" />
+        <package android:name="com.apexsolutionslab.movento" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="video/*" />

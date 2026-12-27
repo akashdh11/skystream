@@ -597,8 +597,15 @@ protocol PageHostApi {
   /// Shows the page over [frame] inside the app window, or hides it again when [frame] is null.
   /// Windows and Linux only.
   func setFrame(pageId: Int64, frame: PageFrame?) throws
+  /// What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+  /// only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+  /// out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+  /// over it.
+  func setGround(pageId: Int64, color: Int64?) throws
   /// Moves keyboard focus into the page: to its first focusable element when [forward], else its last.
   func focus(pageId: Int64, forward: Bool) throws
+  /// Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only.
+  func refocus(pageId: Int64) throws
   /// Moves keyboard focus out of the page, back to Flutter's view, if the page has it.
   func blur(pageId: Int64) throws
   /// Stops the main frame from going to any URL that starts with one of [prefixes], redirects
@@ -826,6 +833,26 @@ class PageHostApiSetup {
     } else {
       setFrameChannel.setMessageHandler(nil)
     }
+    /// What shows in the page's place until it has painted something: [color] (ARGB), and null from then on. Windows
+    /// only gives it to the page's window as its ground, and white again after. Linux leaves that window unseen and
+    /// out of the pointer's reach, and the app draws there. Elsewhere the page is a platform view, and the app draws
+    /// over it.
+    let setGroundChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.challenge_browser.PageHostApi.setGround\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      setGroundChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let pageIdArg = args[0] as! Int64
+        let colorArg: Int64? = nilOrValue(args[1])
+        do {
+          try api.setGround(pageId: pageIdArg, color: colorArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      setGroundChannel.setMessageHandler(nil)
+    }
     /// Moves keyboard focus into the page: to its first focusable element when [forward], else its last.
     let focusChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.challenge_browser.PageHostApi.focus\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -842,6 +869,22 @@ class PageHostApiSetup {
       }
     } else {
       focusChannel.setMessageHandler(nil)
+    }
+    /// Moves keyboard focus into the page again, to where the page's own focus was last. Desktops only.
+    let refocusChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.challenge_browser.PageHostApi.refocus\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      refocusChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let pageIdArg = args[0] as! Int64
+        do {
+          try api.refocus(pageId: pageIdArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      refocusChannel.setMessageHandler(nil)
     }
     /// Moves keyboard focus out of the page, back to Flutter's view, if the page has it.
     let blurChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.challenge_browser.PageHostApi.blur\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)

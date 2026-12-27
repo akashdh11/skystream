@@ -1,27 +1,26 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skystream/features/player/domain/track_language.dart';
 
-/// What language a track is in, read from what the engine says about it.
+/// What language a track is in, read from its name.
 ///
-/// On a device the engine's track list carries no language at all - every
-/// native sends `language: null` - so a track's name is what is left: libVLC's
-/// `Track 2 - [Hindi]`, a source's own `Hindi DD 5.1 - [Hindi]`, a release
-/// group's `Tam 5.1`, or a name in the language's own script.
+/// A track that carries no tag has its name left to say it: `Track 2 -
+/// [Hindi]`, a source's own `Hindi DD 5.1 - [Hindi]`, a release group's `Tam
+/// 5.1`, or a name in the language's own script.
 void main() {
   group('a track name', () {
-    test('is read for the language libVLC put in its brackets', () {
+    test('is read for the language in its brackets', () {
       expect(languageCodeOfTrackName('Track 2 - [Hindi]'), 'hi');
       expect(languageCodeOfTrackName('Hindi DD 5.1 - [Hindi]'), 'hi');
       expect(languageCodeOfTrackName('Track 1 - [English]'), 'en');
     });
 
-    test('names the language libVLC calls Panjabi', () {
+    test('names Punjabi where it is spelled Panjabi', () {
       expect(languageCodeOfTrackName('Track 2 - [Panjabi]'), 'pa');
     });
 
     test('takes the brackets over the description beside them', () {
-      // libVLC's brackets are the language the source declared; the words in
-      // front are whatever its maker typed.
+      // The brackets are the language the source declared; the words in front
+      // are whatever its maker typed.
       expect(languageCodeOfTrackName('Hindi (dub) - [English]'), 'en');
     });
 
@@ -113,7 +112,7 @@ void main() {
       expect(languageNameForCode('or'), 'Odia');
     });
 
-    test('is what libVLC calls Oriya', () {
+    test('is what Oriya is', () {
       expect(languageCodeOfTrackName('Track 3 - [Oriya]'), 'or');
     });
 
@@ -122,27 +121,82 @@ void main() {
     });
   });
 
-  group('the codes libVLC is asked for a language by', () {
+  group('the codes the engine is asked for a language by', () {
     test('are its ISO 639-2 codes and its ISO 639-1 code', () {
-      expect(vlcLanguageCodes('hi'), <String>['hin', 'hi']);
-      expect(vlcLanguageCodes('de'), <String>['ger', 'deu', 'de']);
+      expect(everyCodeOf('hi'), <String>['hin', 'hi']);
+      expect(everyCodeOf('de'), <String>['ger', 'deu', 'de']);
     });
 
     test('are the same whichever of them names it', () {
-      expect(vlcLanguageCodes('ger'), <String>['ger', 'deu', 'de']);
-      expect(vlcLanguageCodes('pt-BR'), vlcLanguageCodes('pt'));
+      expect(everyCodeOf('ger'), <String>['ger', 'deu', 'de']);
+      expect(everyCodeOf('pt-BR'), everyCodeOf('pt'));
     });
 
-    test('include a retired code libVLC still files apart', () {
-      // libVLC 3 lists Hebrew twice, as `he` and as `iw`, and matches a track
-      // tagged `iw` only by the second.
-      expect(vlcLanguageCodes('he'), containsAllInOrder(<String>['heb', 'iw']));
+    test('include a retired code', () {
+      // An old file still tags Hebrew `iw`.
+      expect(everyCodeOf('he'), containsAllInOrder(<String>['heb', 'iw']));
     });
 
     test('are none for a tag that names no language known here', () {
-      expect(vlcLanguageCodes(null), isEmpty);
-      expect(vlcLanguageCodes('und'), isEmpty);
-      expect(vlcLanguageCodes('qaa'), isEmpty);
+      expect(everyCodeOf(null), isEmpty);
+      expect(everyCodeOf('und'), isEmpty);
+      expect(everyCodeOf('qaa'), isEmpty);
+    });
+  });
+
+  group('the variant of a language', () {
+    test('is its region or its script, in one spelling', () {
+      for (final (tag, code, variant) in [
+        ('pt-BR', 'pt', 'BR'),
+        ('por_br', 'pt', 'BR'),
+        ('pob', 'pt', 'BR'),
+        ('Brazilian Portuguese', 'pt', 'BR'),
+        ('es-419', 'es', '419'),
+        ('es-AR', 'es', '419'),
+        ('es-es', 'es', 'ES'),
+        ('zh-Hant-HK', 'zh', 'Hant'),
+        ('zh_TW', 'zh', 'Hant'),
+        ('zh-CN', 'zh', 'Hans'),
+        ('sr-latn-RS', 'sr', 'Latn'),
+        ('en-GB', 'en', 'GB'),
+        ('eng', 'en', null),
+        ('en-forced', 'en', null),
+        ('und', 'en', null),
+        ('', 'en', null),
+        (null, 'en', null),
+      ]) {
+        expect(languageVariantIn(tag, code), variant, reason: '$tag');
+      }
+    });
+
+    test('is what the name says where the tag names none', () {
+      for (final (tag, name, all) in [
+        ('por', 'Brazilian', 'pt-BR'),
+        ('por', 'Português (Brasil)', 'pt-BR'),
+        ('pt-PT', 'Brazilian', 'pt-PT'),
+        ('spa', 'Latino 5.1', 'es-419'),
+        ('es', 'es-419', 'es-419'),
+        ('spa', 'Castellano', 'es-ES'),
+        ('chi', '繁體中文', 'zh-Hant'),
+        ('chi', '简体', 'zh-Hans'),
+        ('fre', 'VFQ', 'fr-CA'),
+        ('eng', 'English (US)', 'en-US'),
+        // A word, and the language itself.
+        ('eng', 'Between us', 'en'),
+        ('por', 'PT', 'pt'),
+        ('spa', 'ES 2.0', 'es'),
+        ('jpn', 'Latin', 'ja'),
+      ]) {
+        final code = languageCodeOf(tag)!;
+        expect(withLanguageVariant(code, tag: tag, name: name), all);
+      }
+    });
+
+    test('is asked for before the language alone', () {
+      expect(everyTagOf('pt_br'), ['pt-BR', ...everyCodeOf('pt')]);
+      expect(everyTagOf('por'), everyCodeOf('pt'));
+      expect(everyTagOf('qaa-BR'), isEmpty);
+      expect(everyTagOf(null), isEmpty);
     });
   });
 
@@ -201,5 +255,14 @@ void main() {
         expect(languageCodeOf(name), code);
       }
     });
+  });
+
+  // The table a Stremio subtitle is named by (plan 2I, Ruling 2I-6), as v2
+  // named an add-on's subtitles.
+  test('languageNameOf names a code or tag the table knows, else null', () {
+    expect(languageNameOf('eng'), 'English');
+    expect(languageNameOf('en'), 'English');
+    expect(languageNameOf('hin'), 'Hindi');
+    expect(languageNameOf('zz'), isNull);
   });
 }

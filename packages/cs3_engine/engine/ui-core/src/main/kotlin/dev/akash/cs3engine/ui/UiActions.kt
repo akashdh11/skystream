@@ -19,6 +19,10 @@ object UiActions {
             "click" -> click(view)
             "longClick" -> view.performLongClick()
             "check" -> {
+                UiTree.drawnSwitch(view)?.let { on ->
+                    if (on != (value == true)) click(view)
+                    return
+                }
                 val toggle = view as? CompoundButton ?: throw IllegalArgumentException("node ${view.javaClass.simpleName} is no toggle")
                 if (toggle.isChecked != (value == true)) toggle.performClick()
             }

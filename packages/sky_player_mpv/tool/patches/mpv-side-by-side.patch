@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_curl: let lavf ask for several playlists before the
+ first answer
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, and for patches/ffmpeg-hls-side-by-side.patch,
+which is of no use without it.
+
+A nested stream that is opened with the option "no_wait" is there at once. Its
+request is on its way on curl's thread, and the first read waits for the reply:
+it takes over the type and the last address, or fails as the open would have. Such
+a stream can only be read from its beginning on. Without the option all is as it
+was.
+
+Its test: test/engine/real_lists_test.dart, on a real mpv.
+---
+ stream/stream_curl.c | 81 +++++++++++++++++++++++++++++---------------
+ 1 file changed, 54 insertions(+), 27 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index 8288de2..5b68b91 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -80,6 +80,7 @@ struct curl_open_args {
+     int64_t end_offset;
+     struct demuxer *demuxer; // the demuxer that reads the nested stream
+     bool opening;            // the demuxer isn't open yet
++    bool no_wait;            // see take_reply()
+ };
+ 
+ struct curl_opts {
+@@ -241,6 +242,7 @@ struct priv {
+     bool gives_way;      // a wait may be given up for a seek of the demuxer
+     bool gave_way;       // the last one was
+     bool watching;       // CMD_WATCH was sent
++    bool no_wait;        // opened before its reply was there, see take_reply()
+ };
+ 
+ // Curl thread
+@@ -1522,6 +1524,42 @@ static void curl_close(struct stream *s)
+     }
+ }
+ 
++// Waits for the header of the reply, and takes over what it says of the stream.
++//
++// Changed for SkyStream, 2026-12-26: curl_open() did this itself. lavf/hls.c asks
++// for several playlists side by side now, with the option "no_wait". Then the
++// stream is there at once, and its first read comes here.
++static int take_reply(stream_t *s)
++{
++    struct priv *p = s->priv;
++
++    mp_mutex_lock(&p->mtx);
++    while (!p->probed && !p->gave_way &&
++           !atomic_load_explicit(&p->aborted, memory_order_relaxed))
++    {
++        p->gave_way = !wait_for_news(p);
++    }
++    mp_mutex_unlock(&p->mtx);
++
++    if (p->gave_way) {
++        mp_cancel_trigger(s->cancel); // so that it isn't logged as an error
++        return STREAM_ERROR;
++    }
++
++    // libcurl may have failed while the request was in flight.
++    if (!p->stream_ok && curl_failed(s->global->curl, s->log, MSGL_ERR))
++        return STREAM_NO_MATCH;
++    if (!p->stream_ok || atomic_load(&p->aborted))
++        return STREAM_ERROR;
++
++    bstr mime = bstr_strip(bstr_split(bstr0(p->content_type), ";", NULL));
++    if (mime.len)
++        s->mime_type = bstrto0(s, mime);
++    s->server_filename = talloc_strdup(s, p->server_filename);
++    s->effective_url = talloc_strdup(s, p->effective_url);
++    return STREAM_OK;
++}
++
+ static int curl_open(stream_t *s, const struct stream_open_args *args)
+ {
+     if (s->mode != STREAM_READ)
+@@ -1568,6 +1606,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         // lavf closes a segment for a seek. But a file that holds a whole track
+         // stays open, and a read error in it would stick.
+         p->gives_way = p->opts->patience && !oa->opening;
++        p->no_wait = oa->no_wait;
+     }
+ 
+     mp_mutex_init(&p->mtx);
+@@ -1587,38 +1626,18 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+ 
+     cmd_sync(p, CMD_ADD, 0, false);
+ 
+-    mp_mutex_lock(&p->mtx);
+-    while (!p->probed && !p->gave_way &&
+-           !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+-    {
+-        p->gave_way = !wait_for_news(p);
+-    }
+-    mp_mutex_unlock(&p->mtx);
+-
+-    if (p->gave_way) {
+-        mp_cancel_trigger(s->cancel); // so that it isn't logged as an error
+-        return STREAM_ERROR;
++    if (!p->no_wait) {
++        int r = take_reply(s);
++        if (r != STREAM_OK)
++            return r;
++        s->seekable = p->seekable;
+     }
+ 
+-    // libcurl may have failed while the request was in flight.
+-    if (!p->stream_ok && curl_failed(s->global->curl, s->log, MSGL_ERR))
+-        return STREAM_NO_MATCH;
+-    if (!p->stream_ok || atomic_load(&p->aborted))
+-        return STREAM_ERROR;
+-
+-    bstr mime = bstr_strip(bstr_split(bstr0(p->content_type), ";", NULL));
+-    if (mime.len)
+-        s->mime_type = bstrto0(s, mime);
+-    s->server_filename = talloc_strdup(s, p->server_filename);
+-
+-    s->effective_url = talloc_strdup(s, p->effective_url);
+-
+-    s->seekable = p->seekable;
+     s->is_network = true;
+     s->streaming = true;
+     s->fast_skip = true;
+     s->fill_buffer = curl_fill_buffer;
+-    s->seek = p->seekable ? curl_seek : NULL;
++    s->seek = s->seekable ? curl_seek : NULL;
+     s->get_size = curl_get_size;
+     s->control = curl_control;
+     s->close = curl_close;
+@@ -1711,11 +1730,18 @@ static bool is_protocol_allowed(struct mp_log *log, bstr scheme,
+ static int curl_avio_read(void *opaque, uint8_t *buf, int size)
+ {
+     struct curl_avio_cookie *c = opaque;
++    struct priv *p = c->stream->priv;
++    if (p->no_wait) {
++        if (take_reply(c->stream) != STREAM_OK)
++            return p->gave_way ? AVERROR_EXIT : AVERROR(EIO);
++        p->no_wait = false;
++        if (c->stream->effective_url)
++            c->location = c->stream->effective_url;
++    }
+     int ret = stream_read_partial(c->stream, buf, size);
+     if (ret > 0)
+         return ret;
+     // This must not look like the end: lavf/dashdec.c drops a track there.
+-    struct priv *p = c->stream->priv;
+     return p->gave_way ? AVERROR_EXIT : AVERROR_EOF;
+ }
+ 
+@@ -1786,6 +1812,7 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+             oa.offset = strtoll(e->value, NULL, 10);
+         if ((e = av_dict_get(*options, "end_offset", NULL, 0)))
+             oa.end_offset = strtoll(e->value, NULL, 10);
++        oa.no_wait = av_dict_get(*options, "no_wait", NULL, 0);
+     }
+ 
+     if (!is_protocol_allowed(demuxer->log, cs->scheme, whitelist, blacklist))

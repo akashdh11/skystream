@@ -442,6 +442,14 @@ Dialogue: Marked=0,0:00:01.00,0:00:02.00,*Default,,0000,0000,0000,,{\a10}Middle
   group('HLS subtitle playlists', () {
     final base = Uri.parse('https://cdn.example/subs/en/index.m3u8?token=1');
 
+    test("a part's address keeps its escapes as the site wrote them", () {
+      final parts = hlsSubtitleSegments(
+        '#EXTM3U\n#EXTINF:4,\n1.vtt?acl=%2f*&u=%7eme\n',
+        Uri.parse('https://h.test/s/en.m3u8'),
+      )!;
+      expect('${parts.single.url}', 'https://h.test/s/1.vtt?acl=%2f*&u=%7eme');
+    });
+
     test('lists segments with their start times, resolved to the playlist', () {
       final segments = hlsSubtitleSegments('''
 #EXTM3U
@@ -463,6 +471,43 @@ seg2.vtt
         Duration.zero,
         const Duration(seconds: 6),
         const Duration(milliseconds: 10500),
+      ]);
+    });
+
+    // Windows offers another machine the person's sign-in.
+    test('has no part on another machine, and from the web no file at all', () {
+      List<String> parts(String playlist) => [
+        for (final segment in hlsSubtitleSegments('''
+#EXTM3U
+#EXTINF:6.0,
+file://host/share/0.vtt
+#EXTINF:6.0,
+file:////host/share/1.vtt
+#EXTINF:6.0,
+file:///subs/2.vtt
+#EXTINF:6.0,
+//host/share/3.vtt
+#EXTINF:6.0,
+4.vtt
+#EXTINF:6.0,
+https://cdn.example/5.vtt
+''', Uri.parse(playlist))!)
+          segment.url.toString(),
+      ];
+      expect(parts('https://host/subs/index.m3u8'), [
+        'https://host/share/3.vtt',
+        'https://host/subs/4.vtt',
+        'https://cdn.example/5.vtt',
+      ]);
+      expect(parts('file:///subs/index.m3u8'), [
+        'file:///subs/2.vtt',
+        'file:///subs/4.vtt',
+        'https://cdn.example/5.vtt',
+      ]);
+      // The viewer's own playlist, on a machine they chose themselves.
+      expect(parts('file://nas/subs/index.m3u8'), [
+        'file://nas/subs/4.vtt',
+        'https://cdn.example/5.vtt',
       ]);
     });
 
@@ -612,7 +657,8 @@ seg2.vtt
       },
     );
 
-    test('joins a playlist, skipping a segment that fails', () async {
+    test('joins a playlist, skipping a segment that fails, and says that it '
+        "isn't whole", () async {
       final cues = await loadSubtitleCues(
         Uri.parse('https://x/subs.m3u8'),
         serve({
@@ -627,9 +673,28 @@ seg2.vtt
         'Zero',
         'Two',
       ]);
+      expect((cues.failure, cues.whole), (null, false));
     });
 
-    test('reads a playlist of one whole file, the NetMirror shape', () async {
+    test('silent parts are no reason to give the file up while others are '
+        'missing', () async {
+      final files = {
+        'https://x/subs.m3u8':
+            '#EXTM3U\n#EXTINF:10,\n0.vtt\n#EXTINF:10,\n1.vtt\n#EXT-X-ENDLIST\n',
+        'https://x/0.vtt': 'WEBVTT\n',
+        'https://x/1.vtt': null,
+      };
+      Future<SubtitleLoad> load() =>
+          loadSubtitleCues(Uri.parse('https://x/subs.m3u8'), serve(files));
+
+      final part = await load();
+      expect(part.cues, isEmpty);
+      expect((part.failure, part.whole), (null, false));
+      files['https://x/1.vtt'] = 'WEBVTT\n';
+      expect((await load()).failure, SubtitleLoadFailure.unreadable);
+    });
+
+    test('reads a playlist of one whole file, the NetPebble shape', () async {
       final cues = await loadSubtitleCues(
         Uri.parse('https://x/subs.m3u8'),
         serve({
@@ -658,7 +723,7 @@ seg2.vtt
         await loadSubtitleCues(
           Uri.parse('https://x/subs.m3u8'),
           serve(files, log),
-          from: const Duration(seconds: 65),
+          place: () => const Duration(seconds: 65),
         );
 
         final order = log.skip(1).map((url) => url.pathSegments.last).toList();
@@ -667,6 +732,53 @@ seg2.vtt
         expect(order.indexOf('7.vtt'), lessThan(order.indexOf('5.vtt')));
       },
     );
+
+    test('goes on from where the viewer jumps to, and tells how far the lines '
+        'are here', () async {
+      final log = <Uri>[];
+      final files = <String, String?>{
+        'https://x/subs.m3u8': [
+          '#EXTM3U',
+          for (var i = 0; i < 40; i++) ...['#EXTINF:10,', '$i.vtt'],
+          '#EXT-X-ENDLIST',
+        ].join('\n'),
+        for (var i = 0; i < 40; i++)
+          // The twelfth is lost.
+          'https://x/$i.vtt': i == 12
+              ? null
+              : 'WEBVTT\n\n00:0${i ~/ 6}:${i % 6}0.500 --> '
+                    '00:0${i ~/ 6}:${i % 6}1.000\nPart $i\n',
+      };
+      final fetch = serve(files, log);
+      var place = Duration.zero;
+      SubtitleParts? parts;
+      final load = await loadSubtitleCues(
+        Uri.parse('https://x/subs.m3u8'),
+        (url) {
+          if (url.path == '/9.vtt') place = const Duration(minutes: 5);
+          return fetch(url);
+        },
+        place: () => place,
+        onProgress: (cues, now) => parts = now,
+      );
+      final order = [
+        for (final url in log.skip(1)) url.pathSegments.last.split('.').first,
+      ];
+      // What was on its way with the ninth comes, then the fifth minute.
+      expect(order.take(10), [for (var i = 0; i < 10; i++) '$i']);
+      expect(order.skip(10).take(10), [for (var i = 30; i < 40; i++) '$i']);
+      expect(order.toSet(), hasLength(40));
+
+      expect(load.whole, isFalse);
+      expect(parts!.until(Duration.zero), const Duration(minutes: 2));
+      expect(
+        parts!.until(const Duration(seconds: 119)),
+        const Duration(minutes: 2),
+      );
+      expect(parts!.until(const Duration(seconds: 125)), isNull);
+      expect(parts!.until(const Duration(seconds: 130)), SubtitleParts.theEnd);
+      expect(parts!.until(const Duration(hours: 9)), SubtitleParts.theEnd);
+    });
 
     test('stops fetching once cancelled', () async {
       final log = <Uri>[];
@@ -688,6 +800,70 @@ seg2.vtt
 
       expect(result.failure, SubtitleLoadFailure.unavailable);
       expect(log, hasLength(2));
+    });
+  });
+
+  group('cues written as a WebVTT file', () {
+    test('read back as they were', () {
+      const cues = [
+        SubtitleCue(
+          start: Duration(seconds: 1),
+          end: Duration(seconds: 3, milliseconds: 40),
+          spans: [
+            SubtitleSpan('Salt & <pepper>, '),
+            SubtitleSpan('leaning\nover', italic: true),
+            SubtitleSpan(' and loud', italic: true, bold: true),
+          ],
+        ),
+        SubtitleCue(
+          start: Duration(seconds: 2),
+          end: Duration(hours: 1, minutes: 2, seconds: 3, milliseconds: 4),
+          spans: [SubtitleSpan('a --> b')],
+          placement: SubtitlePlacement.top,
+        ),
+        SubtitleCue(
+          start: Duration(hours: 100),
+          end: Duration(hours: 100, seconds: 1),
+          spans: [SubtitleSpan('In the middle')],
+          placement: SubtitlePlacement.middle,
+        ),
+      ];
+      expect(parseSubtitles(webVttOf(cues)), cues);
+    });
+
+    test('come in the order they start', () {
+      SubtitleCue at(int second) => SubtitleCue(
+        start: Duration(seconds: second),
+        end: Duration(seconds: second + 1),
+        spans: [SubtitleSpan('$second')],
+      );
+      expect(parseSubtitles(webVttOf([at(5), at(1), at(3)])), [
+        at(1),
+        at(3),
+        at(5),
+      ]);
+    });
+
+    test('are cut at the start of the film, and never hold an empty line', () {
+      const cues = [
+        SubtitleCue(
+          start: Duration(seconds: -9),
+          end: Duration(seconds: -8),
+          spans: [SubtitleSpan('before')],
+        ),
+        SubtitleCue(
+          start: Duration(seconds: -1),
+          end: Duration(seconds: 2),
+          spans: [SubtitleSpan('one\n\ntwo')],
+        ),
+      ];
+      expect(parseSubtitles(webVttOf(cues)), const [
+        SubtitleCue(
+          start: Duration.zero,
+          end: Duration(seconds: 2),
+          spans: [SubtitleSpan('one\ntwo')],
+        ),
+      ]);
     });
   });
 }

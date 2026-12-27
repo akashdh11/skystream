@@ -1,0 +1,712 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream_curl: wait for a lost server and ask again
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+FFmpeg's readers take each failed request for a missing piece and go on with
+the next one. So a server that is away for a few seconds costs the rest of
+the film. Two new options, both off by default:
+
+--curl-patience=yes: a request that lost its server is sent again after 0, 1,
+2 and 4 s, then every 5 s, on new connections, from the byte that is missing.
+The readers only see a slow server. A server that can't be reached is waited
+for without a limit. One that is there, but answers with 408, 429 or 5xx or
+cuts the connection, gets 20 s, and one that takes the request for a segment
+and says nothing gets tries of 15, 30 and 60 s (with a silence timeout of
+15 s). A proxy that refuses to go on to the server counts as one that cuts
+the connection. A seek, a stop or the end of the player end a wait at once. A
+seek has to wait for the server only in a file that is read as a whole, and in
+a segment that was begun while the film was opening. To turn off the track
+that is waited for doesn't end the wait: seek for that.
+
+--curl-silence-timeout=<seconds>: a transfer that gets nothing for that long
+has lost its server. With --curl-patience the time doubles after each try
+without any answer, up to four times.
+
+Until a file is open neither of them does anything: opening fails as fast, and
+waits as long for a slow server, as without them. The same goes for a host
+that has never answered.
+
+It needs curl 8.20, for CURLMOPT_QUICK_EXIT.
+---
+ stream/stream_curl.c | 424 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 413 insertions(+), 11 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index ac35f76..f3ed750 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -68,12 +68,18 @@ static const struct curl_scheme curl_schemes[] = {
+     {bstr0_lit("ftps"), MP_CURL_PROTO_FTP},
+ };
+ 
++/* Changed for SkyStream, 2026-12-22: --curl-patience and --curl-silence-timeout
++ * are new. With them a lost server is waited for and asked again, where the
++ * demuxers would only see one more failed request. */
++
+ // Special args for use by lavf. Matches lavf/http.c "offset"/"end_offset" opts.
+ // `offset` is the inclusive starting byte.
+ // `end_offset` is the exclusive upper bound (0 = unbounded).
+ struct curl_open_args {
+     int64_t offset;
+     int64_t end_offset;
++    struct demuxer *demuxer; // the demuxer that reads the nested stream
++    bool opening;            // the demuxer isn't open yet
+ };
+ 
+ struct curl_opts {
+@@ -84,6 +90,8 @@ struct curl_opts {
+     double connect_timeout;
+     int64_t buffer_size;
+     int64_t max_request_size;
++    bool patience;
++    int silence_timeout;
+ };
+ 
+ // Older lavf has a bug with nested IO cleanup, so don't enable curl by default.
+@@ -117,6 +125,8 @@ const struct m_sub_options curl_conf = {
+             M_RANGE(2 * CURL_MAX_WRITE_SIZE, M_MAX_MEM_BYTES)},
+         {"max-request-size", OPT_BYTE_SIZE(max_request_size),
+             M_RANGE(0, M_MAX_MEM_BYTES)},
++        {"patience", OPT_BOOL(patience)},
++        {"silence-timeout", OPT_INT(silence_timeout), M_RANGE(0, 600)},
+         {0}
+     },
+     .defaults = &(const struct curl_opts) {
+@@ -149,6 +159,18 @@ struct curl_ctx {
+     CURLM *multi;
+     bool exit;
+ 
++    // For --curl-patience. Only touched by the curl thread.
++    struct priv **waiting;     // streams that wait to send their request again
++    int num_waiting;
++    char **hosts;              // hosts that have answered at least once
++    int num_hosts;
++    struct given_up {
++        char *url;
++        uint64_t start;
++        int64_t until;         // don't ask for it again before this time
++    } given_up[4];             // ring of the last requests given up for good
++    int num_given_up;
++
+     // Set when libcurl cannot be used anymore.
+     const char *error;
+     atomic_bool failed;
+@@ -185,6 +207,16 @@ struct priv {
+     int64_t reply_end;         // inclusive end of the reply's byte range, -1 if none
+     bool reply_rejected;       // reply is unusable, its body is dropped
+ 
++    // For --curl-patience. Only touched by the curl thread, except lost_since,
++    // which others read (and the curl thread writes) with mtx held.
++    long busy_status;          // HTTP status that is worth another try, or 0
++    int num_tries;             // requests sent since the server was lost
++    int num_silent;            // the last ones of them that got no answer
++    int64_t last_try;          // time of the last request
++    int64_t next_try;          // time of the next one, while in ctx->waiting
++    int64_t refused_since;     // server is there but no help since then, or 0
++    int64_t lost_since;        // server is lost since then, or 0
++
+     // Probe state. Set on the curl thread read by curl_open after.
+     bool probed;
+     bool stream_ok;
+@@ -200,6 +232,13 @@ struct priv {
+     bool stream_error;   // unrecoverable error
+     atomic_bool aborted; // canceled by user (mp_cancel)
+     struct mp_icy *icy;  // ICY metadata state, dormant until Icy-MetaInt seen
++
++    struct demuxer *demuxer; // reads this nested stream, else NULL, immutable
++    atomic_bool opened;  // the demuxer of a stream that isn't nested is open
++    // Only touched by the reader.
++    bool gives_way;      // a wait may be given up for a seek of the demuxer
++    bool gave_way;       // the last one was
++    bool watching;       // CMD_WATCH was sent
+ };
+ 
+ // Curl thread
+@@ -209,6 +248,7 @@ enum cmd_kind {
+     CMD_REMOVE,
+     CMD_SEEK,
+     CMD_UNPAUSE,
++    CMD_WATCH,
+     CMD_EXIT,
+ };
+ 
+@@ -222,6 +262,53 @@ struct cmd {
+ 
+ static void start_request(struct priv *p);
+ static void on_done(struct priv *p, CURLcode code);
++static int resend_requests(struct curl_ctx *ctx);
++static bool is_patient(struct priv *p);
++static void watch_silence(struct priv *p);
++static void request_failed(struct priv *p);
++
++// Connections and DNS answers from before may be dead without a sign of it.
++// Transfers that are running are not affected.
++static void forget_network(struct curl_ctx *ctx)
++{
++    curl_multi_setopt(ctx->multi, CURLMOPT_NETWORK_CHANGED,
++                      CURLMNWC_CLEAR_CONNS | CURLMNWC_CLEAR_DNS);
++}
++
++static void stop_waiting(struct priv *p)
++{
++    struct curl_ctx *ctx = p->ctx;
++    for (int n = 0; n < ctx->num_waiting; n++) {
++        if (ctx->waiting[n] == p) {
++            MP_TARRAY_REMOVE_AT(ctx->waiting, ctx->num_waiting, n);
++            break;
++        }
++    }
++}
++
++// Was this very request given up a moment ago? lavf/hls.c asks for a segment
++// that it can't get with each buffer it reads of the one before, and must not
++// wait for it each time.
++static bool is_given_up(struct priv *p)
++{
++    int64_t now = mp_time_ns();
++    for (int n = 0; n < MP_ARRAY_SIZE(p->ctx->given_up); n++) {
++        struct given_up *g = &p->ctx->given_up[n];
++        if (g->until > now && g->start == p->request_start &&
++            strcmp(g->url, p->url) == 0)
++            return true;
++    }
++    return false;
++}
++
++static void give_up(struct priv *p)
++{
++    struct curl_ctx *ctx = p->ctx;
++    int n = ctx->num_given_up++ % MP_ARRAY_SIZE(ctx->given_up);
++    talloc_replace(ctx, ctx->given_up[n].url, p->url);
++    ctx->given_up[n].start = p->request_start;
++    ctx->given_up[n].until = mp_time_ns() + MP_TIME_S_TO_NS(10);
++}
+ 
+ static void run_cmd(void *arg)
+ {
+@@ -230,9 +317,21 @@ static void run_cmd(void *arg)
+     switch (c->kind) {
+     case CMD_ADD:
+         MP_TRACE(c->p, "starting curl request at %" PRIu64 "\n", c->p->request_start);
++        if (c->p->opts->patience) {
++            // Don't let a DNS lookup that hangs hold up the end of the player.
++            curl_multi_setopt(ctx->multi, CURLMOPT_QUICK_EXIT, 1L);
++            if (!c->p->demuxer)
++                forget_network(ctx);
++        }
++        if (is_patient(c->p) && is_given_up(c->p)) {
++            MP_VERBOSE(c->p, "Gave up on this request a moment ago\n");
++            request_failed(c->p);
++            break;
++        }
+         start_request(c->p);
+         break;
+     case CMD_REMOVE:
++        stop_waiting(c->p);
+         if (c->p->active) {
+             MP_TRACE(c->p, "removing curl handle\n");
+             curl_multi_remove_handle(ctx->multi, c->p->curl);
+@@ -250,6 +349,7 @@ static void run_cmd(void *arg)
+         break;
+     case CMD_SEEK:
+         MP_TRACE(c->p, "seeking to %" PRIu64 "\n", c->pos);
++        stop_waiting(c->p);
+         if (c->p->active) {
+             curl_multi_remove_handle(ctx->multi, c->p->curl);
+             c->p->active = false;
+@@ -265,9 +365,14 @@ static void run_cmd(void *arg)
+         c->p->request_start = c->pos;
+         c->p->request_received = 0;
+         c->p->retry_count = 0;
++        c->p->num_tries = 0;
++        c->p->refused_since = 0;
+         c->p->finished = false;
+         start_request(c->p);
+         break;
++    case CMD_WATCH:
++        watch_silence(c->p);
++        break;
+     case CMD_EXIT:
+         ctx->exit = true;
+         mp_dispatch_interrupt(ctx->dispatch);
+@@ -370,7 +475,7 @@ static MP_THREAD_VOID curl_thread(void *arg)
+             on_done(p, msg->data.result);
+         }
+ 
+-        curl_multi_poll(ctx->multi, NULL, 0, 1000, NULL);
++        curl_multi_poll(ctx->multi, NULL, 0, resend_requests(ctx), NULL);
+     }
+ 
+     if (ctx->multi) {
+@@ -404,6 +509,84 @@ static bool is_http_success(long resp)
+     return resp >= 200 && resp < 300;
+ }
+ 
++// The server has a problem that may pass, it didn't refuse the request.
++static bool is_busy_status(long resp)
++{
++    return resp == 408 || resp == 429 || resp >= 500;
++}
++
++// Host and port of the last request, which a redirect may have led elsewhere.
++static bstr current_host(struct priv *p)
++{
++    const char *url = NULL;
++    curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &url);
++    bstr host = {0};
++    mp_split_proto(bstr0(url), &host);
++    host = bstr_splice(host, 0, bstrcspn(host, "/?#"));
++    return bstr_cut(host, bstrrchr(host, '@') + 1);
++}
++
++static bool is_known_host(struct priv *p)
++{
++    bstr host = current_host(p);
++    for (int n = 0; n < p->ctx->num_hosts; n++) {
++        if (bstrcasecmp0(host, p->ctx->hosts[n]) == 0)
++            return true;
++    }
++    return false;
++}
++
++// Is this about opening the file, not about playing it?
++static bool is_opening(struct priv *p)
++{
++    if (p->demuxer)
++        return demux_get_num_stream(p->demuxer) == 0;
++    return !atomic_load_explicit(&p->opened, memory_order_relaxed);
++}
++
++// Does --curl-patience hold for this stream now? What is needed to open the
++// file fails as fast as ever: the player may have another address to try. So
++// does a host that has never answered: that one isn't lost, it is wrong.
++static bool is_patient(struct priv *p)
++{
++    return p->opts->patience && !is_opening(p) && (p->probed || is_known_host(p));
++}
++
++// Let libcurl end a transfer that gets nothing for --curl-silence-timeout. A
++// paused one doesn't count for it. What is needed to open the file may take its
++// time, and a server that said nothing may only be slow, so it gets more time
++// with each try.
++static void watch_silence(struct priv *p)
++{
++    if (p->opts->silence_timeout <= 0 || is_opening(p))
++        return;
++    curl_easy_setopt(p->curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
++    curl_easy_setopt(p->curl, CURLOPT_LOW_SPEED_TIME,
++                     (long)p->opts->silence_timeout << MPMIN(p->num_silent, 2));
++}
++
++// The server is of use again (or not needed anymore), or the stream has failed
++// for good.
++static void end_wait(struct priv *p, bool ok)
++{
++    if (!ok && p->busy_status)
++        MP_ERR(p, "HTTP error %ld\n", p->busy_status);
++    if (!p->lost_since)
++        return;
++    double secs = MP_TIME_NS_TO_S(mp_time_ns() - p->lost_since);
++    if (ok) {
++        MP_WARN(p, "The server is back after %.1f s\n", secs);
++    } else {
++        MP_WARN(p, "Gave up on the server after %.1f s\n", secs);
++    }
++    p->num_tries = 0;
++    p->num_silent = 0;
++    p->refused_since = 0;
++    mp_mutex_lock(&p->mtx);
++    p->lost_since = 0;
++    mp_mutex_unlock(&p->mtx);
++}
++
+ // Append `len` bytes to the ring buffer. Caller must hold p->mtx and have
+ // verified that there is enough free space.
+ static void ring_write(void *ctx, const char *data, size_t len)
+@@ -430,6 +613,8 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+     if (atomic_load_explicit(&p->aborted, memory_order_relaxed))
+         return CURL_WRITEFUNC_ERROR;
+ 
++    end_wait(p, true);
++
+     mp_mutex_lock(&p->mtx);
+ 
+     if (p->buffer_size - p->count < bytes) {
+@@ -531,7 +716,18 @@ static void check_http_reply(struct priv *p, long resp, int64_t range_start,
+         return;
+     }
+     if (!is_http_success(resp)) {
+-        MP_ERR(p, "HTTP error %ld\n", resp);
++        if (is_busy_status(resp) && is_patient(p)) {
++            p->busy_status = resp; // on_done() decides
++        } else {
++            MP_ERR(p, "HTTP error %ld\n", resp);
++        }
++        p->reply_rejected = true;
++        return;
++    }
++    // A file may still grow, but one that is shorter is another one.
++    if (resp == 206 && range_total >= 0 && range_total < p->content_size) {
++        MP_ERR(p, "The file has %" PRId64 " bytes now, and had %" PRId64 "\n",
++               range_total, p->content_size);
+         p->reply_rejected = true;
+         return;
+     }
+@@ -565,6 +761,11 @@ static void on_http_header(struct priv *p, struct bstr line)
+ 
+     long resp = 0;
+     curl_easy_getinfo(p->curl, CURLINFO_RESPONSE_CODE, &resp);
++    // What a proxy says to CONNECT comes here too, and has no response code.
++    if (resp >= 200 && p->opts->patience && !is_known_host(p)) {
++        MP_TARRAY_APPEND(p->ctx, p->ctx->hosts, p->ctx->num_hosts,
++                         bstrdup0(p->ctx, current_host(p)));
++    }
+     if (resp < 200 || (resp >= 300 && resp < 400))
+         return;
+ 
+@@ -587,6 +788,11 @@ static void on_http_header(struct priv *p, struct bstr line)
+         goto done;
+     }
+ 
++    if (is_busy_status(resp) && is_patient(p)) {
++        p->busy_status = resp; // on_done() decides, the probe isn't over
++        return;
++    }
++
+     if (!is_http_success(resp)) {
+         MP_ERR(p, "HTTP error %ld\n", resp);
+         goto done;
+@@ -715,6 +921,138 @@ static bool is_recoverable_error(CURLcode code)
+     }
+ }
+ 
++// The server could not be reached or fell silent.
++static bool is_line_error(CURLcode code)
++{
++    switch (code) {
++    case CURLE_COULDNT_RESOLVE_PROXY:
++    case CURLE_COULDNT_RESOLVE_HOST:
++    case CURLE_COULDNT_CONNECT:
++    case CURLE_OPERATION_TIMEDOUT:
++        return true;
++    default:
++        return false;
++    }
++}
++
++// The server (or somebody in between) took the connection and broke it off.
++static bool is_cut_error(CURLcode code)
++{
++    switch (code) {
++    case CURLE_SSL_CONNECT_ERROR: // also a real refusal, see PATIENCE_LIMIT
++    case CURLE_QUIC_CONNECT_ERROR:
++    case CURLE_HTTP3:
++    case CURLE_PROXY:
++        return true;
++    default:
++        return is_recoverable_error(code) && !is_line_error(code);
++    }
++}
++
++// With --curl-patience, a server that can't be reached is asked again until it
++// is back or the stream is closed. But the trouble may be with this one file,
++// and that must not hold up the rest. So there are limits for a server that is
++// there, but answers with a busy status or cuts each connection without a new
++// byte, and for one that takes the request and then says nothing.
++#define PATIENCE_LIMIT MP_TIME_S_TO_NS(20)
++#define PATIENCE_LIMIT_SILENT MP_TIME_S_TO_NS(45)
++
++// Put off a request that has failed, to send it again later. Returns false if
++// the failure is final.
++static bool put_off(struct priv *p, CURLcode code)
++{
++    // The curl result of a rejected reply means nothing.
++    bool busy = p->busy_status != 0;
++    bool cut = !busy && !p->reply_rejected && is_cut_error(code);
++    bool line = !busy && !p->reply_rejected && is_line_error(code);
++    long proxy = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_HTTP_CONNECTCODE, &proxy);
++    if (line && code == CURLE_COULDNT_CONNECT && proxy >= 300) {
++        // A proxy is there, and refuses to go on to the server.
++        cut = true;
++        line = false;
++    }
++    if (!busy && !cut && !line)
++        return false;
++
++    // What isn't seekable can only start over, and only if nobody has seen
++    // anything of it.
++    if (p->probed && !p->seekable &&
++        (!p->stream_ok || !p->demuxer || p->request_start > p->start_offset))
++        return false;
++
++    long sent = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_REQUEST_SIZE, &sent);
++    bool silent = line && code == CURLE_OPERATION_TIMEDOUT && sent > 0;
++    p->num_silent = silent ? p->num_silent + 1 : 0;
++
++    int64_t now = mp_time_ns();
++    int64_t limit = silent ? PATIENCE_LIMIT_SILENT : PATIENCE_LIMIT;
++    if (line && !(silent && p->demuxer)) {
++        // A stream that isn't nested has nothing else to go on with.
++        p->refused_since = 0;
++    } else if (!p->refused_since) {
++        p->refused_since = now;
++    } else if (now - p->refused_since >= limit) {
++        give_up(p);
++        return false;
++    }
++
++    static const int delays[] = {0, 1, 2, 4, 5};
++    int delay = delays[MPMIN(p->num_tries, MP_ARRAY_SIZE(delays) - 1)];
++    p->next_try = MPMAX(now, p->last_try + MP_TIME_S_TO_NS(delay));
++    if (!line) {
++        curl_off_t after = 0;
++        curl_easy_getinfo(p->curl, CURLINFO_RETRY_AFTER, &after);
++        p->next_try = MPMAX(p->next_try, now + MP_TIME_S_TO_NS(after));
++        p->next_try = MPMIN(p->next_try, p->refused_since + PATIENCE_LIMIT);
++    }
++    MP_TARRAY_APPEND(p->ctx, p->ctx->waiting, p->ctx->num_waiting, p);
++
++    char reason[80];
++    if (busy) {
++        snprintf(reason, sizeof(reason), "HTTP error %ld", p->busy_status);
++    } else {
++        snprintf(reason, sizeof(reason), "%s", curl_easy_strerror(code));
++    }
++    if (p->lost_since) {
++        MP_VERBOSE(p, "Server still lost (%s), next try in %.1f s\n", reason,
++                   MP_TIME_NS_TO_S(p->next_try - now));
++        return true;
++    }
++
++    MP_WARN(p, "Lost the server (%s), waiting for it\n", reason);
++    mp_mutex_lock(&p->mtx);
++    p->lost_since = now;
++    p->paused = false;
++    mp_cond_broadcast(&p->cond); // for wait_for_news()
++    mp_mutex_unlock(&p->mtx);
++    return true;
++}
++
++// Send the requests again that are due. Returns for how long the curl thread
++// may sleep, in milliseconds.
++static int resend_requests(struct curl_ctx *ctx)
++{
++    int64_t now = mp_time_ns();
++    int64_t sleep = MP_TIME_S_TO_NS(1);
++    for (int n = ctx->num_waiting - 1; n >= 0; n--) {
++        struct priv *p = ctx->waiting[n];
++        if (p->next_try > now) {
++            sleep = MPMIN(sleep, p->next_try - now);
++            continue;
++        }
++        MP_TARRAY_REMOVE_AT(ctx->waiting, ctx->num_waiting, n);
++        p->num_tries++;
++        MP_VERBOSE(p, "Asking the server again (#%d) from %" PRIu64 "\n",
++                   p->num_tries, p->request_start);
++        if (!p->busy_status)
++            forget_network(ctx);
++        start_request(p);
++    }
++    return (sleep + MP_TIME_MS_TO_NS(1) - 1) / MP_TIME_MS_TO_NS(1);
++}
++
+ static bool check_setopt(struct priv *p, const char *name, CURLcode res)
+ {
+     if (res == CURLE_OK)
+@@ -787,9 +1125,12 @@ static void start_request(struct priv *p)
+         return;
+     }
+ 
++    watch_silence(p);
+     p->request_received = 0;
+     p->reply_end = -1;
+     p->reply_rejected = false;
++    p->busy_status = 0;
++    p->last_try = mp_time_ns();
+     CURLMcode mres = curl_multi_add_handle(p->ctx->multi, p->curl);
+     if (mres != CURLM_OK) {
+         MP_ERR(p, "Failed to start the request: %s\n", curl_multi_strerror(mres));
+@@ -817,10 +1158,17 @@ static void on_done(struct priv *p, CURLcode code)
+ {
+     bool aborted = atomic_load_explicit(&p->aborted, memory_order_relaxed);
+ 
++    bool patient = !aborted && is_patient(p);
++
+     if (!p->probed) {
++        if (patient && put_off(p, code))
++            return;
+         // Connection died before any headers arrived.
+-        if (code != CURLE_OK && !aborted)
+-            log_curl_error(p, "error", code);
++        if (!aborted) {
++            if (code != CURLE_OK && !p->busy_status)
++                log_curl_error(p, "error", code);
++            end_wait(p, false);
++        }
+         mp_mutex_lock(&p->mtx);
+         p->probed = true;
+         mp_cond_broadcast(&p->cond);
+@@ -836,6 +1184,11 @@ static void on_done(struct priv *p, CURLcode code)
+     p->request_start += received;
+     p->request_received = 0;
+ 
++    if (patient && put_off(p, code))
++        return;
++    if (!aborted)
++        end_wait(p, p->reply_rejected ? p->finished : code == CURLE_OK);
++
+     if (p->reply_rejected && !aborted) {
+         // The reply check cut the transfer short, so the curl result means
+         // nothing. This is either the end of a file of unknown size or an
+@@ -880,7 +1233,7 @@ static void on_done(struct priv *p, CURLcode code)
+ 
+     // Try to recover if the stream is seekable and the failure looks
+     // recoverable.
+-    bool recoverable = !aborted && p->seekable &&
++    bool recoverable = !aborted && p->seekable && !patient &&
+                        is_recoverable_error(code) &&
+                        p->retry_count < p->opts->max_retries;
+     if (recoverable) {
+@@ -1037,18 +1390,42 @@ static bool setup_curl(struct priv *p)
+ 
+ // stream_curl implementation
+ 
++// Sleep until the curl thread has changed something. Caller must hold p->mtx.
++// A lost server may stay away for any time, and the demuxer can neither seek
++// nor end before its reads return. So this returns false if one of them is due.
++static bool wait_for_news(struct priv *p)
++{
++    if (!p->lost_since || !p->gives_way) {
++        mp_cond_wait(&p->cond, &p->mtx);
++        return true;
++    }
++    if (demux_read_interrupted(p->demuxer))
++        return false;
++    mp_cond_timedwait(&p->cond, &p->mtx, MP_TIME_MS_TO_NS(200));
++    return true;
++}
++
+ static int curl_fill_buffer(struct stream *s, void *buffer, int max_len)
+ {
+     struct priv *p = s->priv;
+     if (max_len <= 0)
+         return 0;
+ 
++    // The request may have begun while the file was being opened, so without a
++    // limit for its silence.
++    if (!p->watching && p->opts->silence_timeout > 0 && !is_opening(p)) {
++        p->watching = true;
++        cmd_async(p, CMD_WATCH);
++    }
++
+     mp_mutex_lock(&p->mtx);
+ 
++    p->gave_way = false;
+     while (p->count == 0 && !p->stream_eof && !p->stream_error &&
++           !p->gave_way &&
+            !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+     {
+-        mp_cond_wait(&p->cond, &p->mtx);
++        p->gave_way = !wait_for_news(p);
+     }
+ 
+     size_t copy = MPMIN((size_t)max_len, p->count);
+@@ -1094,6 +1471,8 @@ static int curl_control(struct stream *s, int cmd, void *arg)
+     struct priv *p = s->priv;
+     switch (cmd) {
+     case STREAM_CTRL_GET_METADATA: {
++        // demux.c asks for this first when it has opened the file.
++        atomic_store_explicit(&p->opened, true, memory_order_relaxed);
+         mp_mutex_lock(&p->mtx);
+         struct mp_tags *tags = mp_icy_get_metadata(p->icy, s);
+         mp_mutex_unlock(&p->mtx);
+@@ -1177,6 +1556,10 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         }
+         if (oa->end_offset > 0)
+             p->request_end = oa->end_offset;
++        p->demuxer = oa->demuxer;
++        // lavf closes a segment for a seek. But a file that holds a whole track
++        // stays open, and a read error in it would stick.
++        p->gives_way = p->opts->patience && !oa->opening;
+     }
+ 
+     mp_mutex_init(&p->mtx);
+@@ -1197,10 +1580,18 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+     cmd_sync(p, CMD_ADD, 0, false);
+ 
+     mp_mutex_lock(&p->mtx);
+-    while (!p->probed && !atomic_load_explicit(&p->aborted, memory_order_relaxed))
+-        mp_cond_wait(&p->cond, &p->mtx);
++    while (!p->probed && !p->gave_way &&
++           !atomic_load_explicit(&p->aborted, memory_order_relaxed))
++    {
++        p->gave_way = !wait_for_news(p);
++    }
+     mp_mutex_unlock(&p->mtx);
+ 
++    if (p->gave_way) {
++        mp_cancel_trigger(s->cancel); // so that it isn't logged as an error
++        return STREAM_ERROR;
++    }
++
+     // libcurl may have failed while the request was in flight.
+     if (!p->stream_ok && curl_failed(s->global->curl, s->log, MSGL_ERR))
+         return STREAM_NO_MATCH;
+@@ -1317,7 +1708,11 @@ static int curl_avio_read(void *opaque, uint8_t *buf, int size)
+ {
+     struct curl_avio_cookie *c = opaque;
+     int ret = stream_read_partial(c->stream, buf, size);
+-    return ret > 0 ? ret : AVERROR_EOF;
++    if (ret > 0)
++        return ret;
++    // This must not look like the end: lavf/dashdec.c drops a track there.
++    struct priv *p = c->stream->priv;
++    return p->gave_way ? AVERROR_EXIT : AVERROR_EOF;
+ }
+ 
+ static int64_t curl_avio_seek(void *opaque, int64_t pos, int whence)
+@@ -1339,6 +1734,8 @@ static int64_t curl_avio_seek(void *opaque, int64_t pos, int whence)
+     }
+     if (pos < 0)
+         return AVERROR(EINVAL);
++    struct priv *p = c->stream->priv;
++    p->gives_way = false; // see curl_open()
+     if (!stream_seek(c->stream, pos))
+         return AVERROR(EIO);
+     return pos;
+@@ -1362,6 +1759,7 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+ 
+     struct curl_opts *opts = mp_get_config_group(NULL, demuxer->global, &curl_conf);
+     bool enabled = opts->enabled;
++    bool patience = opts->patience;
+     talloc_free(opts);
+     if (!enabled)
+         return AVERROR(ENOSYS);
+@@ -1371,7 +1769,10 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+     if (curl_failed(demuxer->global->curl, demuxer->log, MSGL_V))
+         return AVERROR(ENOSYS);
+ 
+-    struct curl_open_args oa = {0};
++    struct curl_open_args oa = {
++        .demuxer = demuxer,
++        .opening = demux_get_num_stream(demuxer) == 0,
++    };
+     if (options && *options) {
+         AVDictionaryEntry *e;
+         // lavf's http demuxer exposes initial/final byte offsets as AVOptions
+@@ -1405,7 +1806,8 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+     int r = stream_create_with_args(&args, &s);
+     if (r != STREAM_OK || !s) {
+         talloc_free(cancel);
+-        return AVERROR(EIO);
++        return patience && !oa.opening && demux_read_interrupted(demuxer)
++                   ? AVERROR_EXIT : AVERROR(EIO);
+     }
+ 
+     struct curl_avio_cookie *c = talloc_zero(NULL, struct curl_avio_cookie);

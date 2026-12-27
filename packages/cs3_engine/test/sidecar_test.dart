@@ -37,20 +37,22 @@ void main() {
 
   tearDown(() => dir.deleteSync(recursive: true));
 
-  Future<Cs3Engine> start() => Cs3Engine.start(dataDir: dir.path, java: java);
+  Future<Cs3Client> start() => Cs3Client.start(dataDir: dir.path, java: java);
 
-  Future<int> enginePid(Cs3Engine engine) async =>
-      (await engine.hello())['pid'] as int;
+  Future<int> enginePid(Cs3Client client) async {
+    final hello = await client.request('hello', const {}).result;
+    return (hello as Map<String, dynamic>)['pid'] as int;
+  }
 
   bool alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
 
-  // Dart collects any child of the app while it waits on one of its own, and libVLC waits forever
-  // for a helper it starts before each connection (libproxy's `proxy`) when something else
-  // collected it: the Linux player froze (2026-10-03). The engine must not be the app's child.
+  // Dart collects any child of the app while it waits on one of its own, and a native library that
+  // runs a helper then waits for it forever: the Linux player froze (2026-10-03). The engine must
+  // not be the app's child.
   test('on Linux, the engine is not the app\'s child', () async {
-    final engine = await start();
-    addTearDown(engine.dispose);
-    final engineId = await enginePid(engine);
+    final client = await start();
+    addTearDown(client.close);
+    final engineId = await enginePid(client);
     final parent =
         (Process.runSync('ps', ['-o', 'ppid=', '-p', '$engineId']).stdout
                 as String)
@@ -59,10 +61,10 @@ void main() {
   }, skip: !Platform.isLinux);
 
   test('an engine that ends fails the call waiting on it, and stops', () async {
-    final engine = await start();
-    addTearDown(engine.dispose);
+    final client = await start();
+    addTearDown(client.close);
     await expectLater(
-      engine.call('exit'),
+      client.request('exit', const {}).result,
       throwsA(
         isA<StateError>().having(
           (e) => e.message,
@@ -71,14 +73,14 @@ void main() {
         ),
       ),
     );
-    expect(engine.isRunning, isFalse);
+    expect(client.isRunning, isFalse);
   }, skip: Platform.isWindows);
 
-  test('dispose ends the engine', () async {
-    final engine = await start();
-    final engineId = await enginePid(engine);
-    await engine.dispose();
-    expect(engine.isRunning, isFalse);
+  test('close ends the engine', () async {
+    final client = await start();
+    final engineId = await enginePid(client);
+    await client.close();
+    expect(client.isRunning, isFalse);
     // Gone, or on its way out of the process table.
     final deadline = DateTime.now().add(const Duration(seconds: 2));
     while (alive(engineId) && DateTime.now().isBefore(deadline)) {
@@ -88,10 +90,13 @@ void main() {
   }, skip: Platform.isWindows);
 
   test('a plugin is loaded with the address it was downloaded from', () async {
-    final engine = await start();
-    addTearDown(engine.dispose);
-    await engine.loadPlugin('/plugins/a.cs3', url: 'https://repo.test/a.cs3');
-    await engine.loadPlugin('/plugins/b.cs3');
+    final client = await start();
+    addTearDown(client.close);
+    await client.request('loadPlugin', {
+      'path': '/plugins/a.cs3',
+      'url': 'https://repo.test/a.cs3',
+    }).result;
+    await client.request('loadPlugin', {'path': '/plugins/b.cs3'}).result;
     final requests = File('${dir.path}/requests.log').readAsLinesSync();
     expect(
       requests,
@@ -110,9 +115,9 @@ void main() {
   }, skip: Platform.isWindows);
 
   test("the app's language reaches the engine", () async {
-    final engine = await start();
-    addTearDown(engine.dispose);
-    await engine.setLanguage('pt-BR');
+    final client = await start();
+    addTearDown(client.close);
+    await client.request('setLanguage', {'language': 'pt-BR'}).result;
     expect(
       File('${dir.path}/requests.log').readAsLinesSync(),
       contains(contains('"method":"setLanguage","params":{"language":"pt-BR"}')),
@@ -120,9 +125,14 @@ void main() {
   }, skip: Platform.isWindows);
 
   test("a page's events reach the engine as webPage, fields and all", () async {
-    final engine = await start();
-    addTearDown(engine.dispose);
-    await engine.webPage(7, 'finished', {'url': 'https://site.test/', 'title': 'Sign in'});
+    final client = await start();
+    addTearDown(client.close);
+    await client.request('webPage', {
+      'url': 'https://site.test/',
+      'title': 'Sign in',
+      'rid': 7,
+      'type': 'finished',
+    }).result;
     expect(
       File('${dir.path}/requests.log').readAsLinesSync(),
       contains(
@@ -134,12 +144,12 @@ void main() {
   }, skip: Platform.isWindows);
 
   test(
-    'dispose kills an engine that outlives its input',
+    'close kills an engine that outlives its input',
     () async {
-      final engine = await start();
-      final engineId = await enginePid(engine);
-      await engine.call('stubborn');
-      await engine.dispose().timeout(const Duration(seconds: 10));
+      final client = await start();
+      final engineId = await enginePid(client);
+      await client.request('stubborn', const {}).result;
+      await client.close().timeout(const Duration(seconds: 10));
       final deadline = DateTime.now().add(const Duration(seconds: 3));
       while (alive(engineId) && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));

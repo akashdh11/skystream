@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"server/log"
+	"server/safego"
 	"server/settings"
 )
 
@@ -21,12 +22,12 @@ type DiskPiece struct {
 }
 
 func NewDiskPiece(p *Piece) *DiskPiece {
-	name := filepath.Join(settings.BTsets.TorrentsSavePath, p.cache.hash.HexString(), strconv.Itoa(p.Id))
+	name := filepath.Join(settings.Sets().TorrentsSavePath, p.cache.hash.HexString(), strconv.Itoa(p.Id))
 	ff, err := os.Stat(name)
 	if err == nil {
-		p.Size = ff.Size()
-		p.Complete = ff.Size() == p.cache.pieceLength
-		p.Accessed = ff.ModTime().Unix()
+		p.size.Store(ff.Size())
+		p.complete.Store(ff.Size() == p.cache.pieceLength)
+		p.accessed.Store(ff.ModTime().Unix())
 	}
 	return &DiskPiece{piece: p, name: name}
 }
@@ -43,11 +44,8 @@ func (p *DiskPiece) WriteAt(b []byte, off int64) (n int, err error) {
 	defer ff.Close()
 	n, err = ff.WriteAt(b, off)
 
-	p.piece.Size += int64(n)
-	if p.piece.Size > p.piece.cache.pieceLength {
-		p.piece.Size = p.piece.cache.pieceLength
-	}
-	p.piece.Accessed = time.Now().Unix()
+	p.piece.grow(n)
+	p.piece.accessed.Store(time.Now().Unix())
 	return
 }
 
@@ -67,9 +65,9 @@ func (p *DiskPiece) ReadAt(b []byte, off int64) (n int, err error) {
 
 	n, err = ff.ReadAt(b, off)
 
-	p.piece.Accessed = time.Now().Unix()
-	if int64(len(b))+off >= p.piece.Size {
-		go p.piece.cache.cleanPieces()
+	p.piece.accessed.Store(time.Now().Unix())
+	if int64(len(b))+off >= p.piece.size.Load() {
+		safego.Go("cache: clean", p.piece.cache.cleanPieces)
 	}
 	return n, nil
 }
@@ -78,8 +76,8 @@ func (p *DiskPiece) Release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.piece.Size = 0
-	p.piece.Complete = false
+	p.piece.size.Store(0)
+	p.piece.complete.Store(false)
 
 	os.Remove(p.name)
 }

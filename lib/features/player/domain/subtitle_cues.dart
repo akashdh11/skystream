@@ -1,11 +1,10 @@
 /// Subtitle files SkyStream draws itself, read into timed cues.
 ///
-/// libVLC draws subtitles into the picture, so they shared its fate: Zoom
-/// pushed lines off the screen, Stretch squashed them, and a file libVLC could
-/// not open - an HLS subtitle playlist, or one served only with the right
-/// headers - showed nothing at all. Side-car files are read here instead and
-/// the player screen draws them over the video at the size the viewer chose,
-/// whatever the fit. Tracks embedded in the video stay with libVLC.
+/// Drawn into the picture, lines share its fate: Zoom pushes them off the
+/// screen and Stretch squashes them. So side-car files are read here, with the
+/// headers they came with, and the player screen draws them over the video at
+/// the size the viewer chose, whatever the fit. Tracks embedded in the video
+/// are the engine's.
 ///
 /// Reads SubRip, WebVTT - HLS subtitle playlists included - and the dialogue
 /// of SubStation Alpha and Advanced SubStation Alpha: the text, its italics
@@ -17,9 +16,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:clock/clock.dart' show clock;
 import 'package:flutter/foundation.dart';
 
 import 'subtitle_code_pages.dart';
+import 'written_uri.dart' show resolveAsWritten;
 
 /// Where on the screen a cue sits.
 enum SubtitlePlacement { bottom, middle, top }
@@ -173,14 +174,57 @@ List<SubtitleCue>? parseSubtitles(String text) {
   return null;
 }
 
+/// [cues] as one WebVTT file, for an engine that reads subtitle files itself:
+/// [parseSubtitles] reads the same cues back.
+String webVttOf(Iterable<SubtitleCue> cues) {
+  final file = StringBuffer('WEBVTT\n');
+  for (final cue in SubtitleTimeline(cues).cues) {
+    if (cue.end <= Duration.zero) continue;
+    final text = StringBuffer();
+    for (final span in cue.spans) {
+      if (span.italic) text.write('<i>');
+      if (span.bold) text.write('<b>');
+      text.write(
+        span.text
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;'),
+      );
+      if (span.bold) text.write('</b>');
+      if (span.italic) text.write('</i>');
+    }
+    final line = switch (cue.placement) {
+      SubtitlePlacement.bottom => '',
+      SubtitlePlacement.middle => ' line:50%',
+      SubtitlePlacement.top => ' line:0',
+    };
+    // An empty line would end the cue.
+    final lines = text.toString().replaceAll(RegExp(r'\n\s*\n'), '\n');
+    file.write(
+      '\n${_vttTimestamp(cue.start)} --> ${_vttTimestamp(cue.end)}$line\n'
+      '$lines\n',
+    );
+  }
+  return file.toString();
+}
+
+/// `hh:mm:ss.fff`, and zero for what lies before the film's start.
+String _vttTimestamp(Duration at) {
+  final from = at.isNegative ? Duration.zero : at;
+  String digits(int value, [int width = 2]) => '$value'.padLeft(width, '0');
+  return '${digits(from.inHours)}:${digits(from.inMinutes % 60)}:'
+      '${digits(from.inSeconds % 60)}.'
+      '${digits(from.inMilliseconds % 1000, 3)}';
+}
+
 /// The code page a file that is not Unicode is read in when the viewer has
 /// chosen none: the usual legacy encoding of Western subtitle files.
 const String _kAutoCodePage = 'Windows-1252';
 
 /// The text of a subtitle file's [bytes]: UTF-8 or UTF-16 when a byte order
 /// mark says so, UTF-8 when the bytes are valid UTF-8, and otherwise the code
-/// page [encoding] names - libVLC's name for it, a key of [subtitleCodePages]
-/// - or Windows-1252 for Auto (empty) and for a name not known here.
+/// page [encoding] names - a key of [subtitleCodePages] - or Windows-1252 for
+/// Auto (empty) and for a name not known here.
 ///
 /// A byte order mark and valid UTF-8 win over [encoding]: a Unicode file read
 /// as a code page is garbage, and a chosen code page is for the files that
@@ -239,10 +283,8 @@ List<SubtitleSegment>? hlsSubtitleSegments(String text, Uri base) {
       targetSeconds =
           double.tryParse(line.substring('#EXT-X-TARGETDURATION:'.length)) ?? 0;
     } else if (!line.startsWith('#')) {
-      final Uri url;
-      try {
-        url = base.resolve(line);
-      } on FormatException {
+      final url = _partAt(line, base);
+      if (url == null) {
         pending = null;
         continue;
       }
@@ -253,6 +295,19 @@ List<SubtitleSegment>? hlsSubtitleSegments(String text, Uri base) {
     }
   }
   return segments;
+}
+
+/// The address [line] names in the playlist at [base], or null when it names
+/// none. A file counts only in a playlist that is one too, and on the same
+/// machine: Windows offers any other the person's sign-in.
+Uri? _partAt(String line, Uri base) {
+  final url = resolveAsWritten(base, line);
+  if (url == null || !url.isScheme('file')) return url;
+  final beside =
+      base.isScheme('file') &&
+      url.host == base.host &&
+      !url.path.startsWith('//');
+  return beside ? url : null;
 }
 
 /// Joins the segments of an HLS subtitle playlist, given in playlist order,
@@ -286,27 +341,69 @@ enum SubtitleLoadFailure {
   unreadable,
 }
 
-/// What reading a subtitle file came to: its cues, or why there are none.
-typedef SubtitleLoad = ({List<SubtitleCue> cues, SubtitleLoadFailure? failure});
+/// What reading a subtitle file came to: its cues, or why there are none, and
+/// whether they are all of them. Parts of a playlist can fail to arrive, and
+/// those that did can be silent: then there are no cues yet, and no failure.
+typedef SubtitleLoad = ({
+  List<SubtitleCue> cues,
+  SubtitleLoadFailure? failure,
+  bool whole,
+});
+
+/// Which parts of a subtitle playlist have come.
+@immutable
+class SubtitleParts {
+  const SubtitleParts(this._parts, this._here);
+
+  final List<SubtitleSegment> _parts;
+
+  /// The numbers of those that are here.
+  final Set<int> _here;
+
+  /// What [until] says where nothing is missing up to the end.
+  static const Duration theEnd = Duration(days: 365);
+
+  /// Whether the first one is here. The others' times may count from its clock.
+  bool get hasClock => _here.contains(0);
+
+  /// How far every line is here from [place] on, or null while the very part
+  /// at [place] isn't.
+  Duration? until(Duration place) {
+    var next = _partAtPlace(_parts, place);
+    if (!_here.contains(next)) return null;
+    while (_here.contains(next)) {
+      next++;
+    }
+    return next == _parts.length ? theEnd : _parts[next].start;
+  }
+
+  /// Whether there are more of them than in [other].
+  bool isMoreThan(SubtitleParts? other) =>
+      _here.length > (other?._here.length ?? 0);
+}
+
+int _partAtPlace(List<SubtitleSegment> parts, Duration place) =>
+    max(0, parts.lastIndexWhere((part) => part.start <= place));
 
 SubtitleLoad _failed(SubtitleLoadFailure failure) =>
-    (cues: const <SubtitleCue>[], failure: failure);
+    (cues: const <SubtitleCue>[], failure: failure, whole: false);
 
 /// Reads the subtitle file at [url]: a plain file, or an HLS subtitle playlist
 /// whose segments are fetched and joined.
 ///
 /// A playlist's cues also arrive in [onProgress] while its segments come in,
-/// nearest [from] first, so a video resumed an hour in does not wait for the
-/// hour before it. [cancelled] is asked between fetches and stops them once
-/// it says so.
+/// those at [place] and behind it first, so a video resumed an hour in does not
+/// wait for the hour before it. [place] is asked before each fetch, for the
+/// viewer may jump meanwhile. [cancelled] is asked between fetches and stops
+/// them once it says so.
 ///
 /// A file that is not Unicode is read in the code page [encoding] names - see
 /// [decodeSubtitleBytes].
 Future<SubtitleLoad> loadSubtitleCues(
   Uri url,
   SubtitleFetcher fetch, {
-  Duration from = Duration.zero,
-  void Function(List<SubtitleCue> cues)? onProgress,
+  Duration Function()? place,
+  void Function(List<SubtitleCue> cues, SubtitleParts parts)? onProgress,
   bool Function()? cancelled,
   String encoding = '',
 }) async {
@@ -322,7 +419,7 @@ Future<SubtitleLoad> loadSubtitleCues(
     if (cues == null || cues.isEmpty) {
       return _failed(SubtitleLoadFailure.unreadable);
     }
-    return (cues: cues, failure: null);
+    return (cues: cues, failure: null, whole: true);
   }
 
   final segments = hlsSubtitleSegments(text, url);
@@ -330,13 +427,30 @@ Future<SubtitleLoad> loadSubtitleCues(
     return _failed(SubtitleLoadFailure.unreadable);
   }
   final join = _SegmentJoin();
-  var fetched = 0;
+  final asked = <int>{};
+  final here = <int>{};
 
   Future<void> fetchSegment(int index) async {
+    asked.add(index);
     final segment = await _fetchQuietly(fetch, segments[index].url);
     if (segment == null || stopped()) return;
-    fetched++;
+    here.add(index);
     join.add(decodeSubtitleBytes(segment, encoding: encoding));
+  }
+
+  void tell() =>
+      onProgress?.call(List.of(join.cues), SubtitleParts(segments, {...here}));
+
+  /// From the film's place to the end, then back to the beginning.
+  int? next() {
+    final at = _partAtPlace(segments, place?.call() ?? Duration.zero);
+    for (var index = at; index < segments.length; index++) {
+      if (!asked.contains(index)) return index;
+    }
+    for (var index = at - 1; index >= 0; index--) {
+      if (!asked.contains(index)) return index;
+    }
+    return null;
   }
 
   // The first segment's timestamp map is the clock every other segment is
@@ -344,34 +458,31 @@ Future<SubtitleLoad> loadSubtitleCues(
   await fetchSegment(0);
   if (stopped()) return _failed(SubtitleLoadFailure.unavailable);
   if (segments.length > 1) {
-    onProgress?.call(List.of(join.cues));
-    var at = segments.lastIndexWhere((segment) => segment.start <= from);
-    if (at < 1) at = 1;
-    final order = [
-      for (var i = at; i < segments.length; i++) i,
-      for (var i = at - 1; i >= 1; i--) i,
-    ];
-    var next = 0;
-    final sinceProgress = Stopwatch()..start();
+    tell();
+    final sinceProgress = clock.stopwatch()..start();
     Future<void> worker() async {
-      while (next < order.length && !stopped()) {
-        await fetchSegment(order[next++]);
-        if (onProgress != null &&
-            !stopped() &&
-            sinceProgress.elapsed >= _kProgressInterval) {
+      while (!stopped()) {
+        final index = next();
+        if (index == null) return;
+        await fetchSegment(index);
+        if (!stopped() && sinceProgress.elapsed >= _kProgressInterval) {
           sinceProgress.reset();
-          onProgress(List.of(join.cues));
+          tell();
         }
       }
     }
 
     await Future.wait([for (var i = 0; i < _kSegmentFetches; i++) worker()]);
   }
-  if (stopped() || fetched == 0) {
+  if (stopped() || here.isEmpty) {
     return _failed(SubtitleLoadFailure.unavailable);
   }
-  if (join.cues.isEmpty) return _failed(SubtitleLoadFailure.unreadable);
-  return (cues: join.cues, failure: null);
+  final whole = here.length == segments.length;
+  if (!whole) tell();
+  if (join.cues.isEmpty && whole) {
+    return _failed(SubtitleLoadFailure.unreadable);
+  }
+  return (cues: join.cues, failure: null, whole: whole);
 }
 
 Future<List<int>?> _fetchQuietly(SubtitleFetcher fetch, Uri url) async {

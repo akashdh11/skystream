@@ -1,0 +1,4 @@
+tags:
+  # Tests of a real mpv in real time, whose figures a busy computer spoils.
+  # tool/check.sh runs their files by themselves, after the others.
+  alone: {}

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "apple-fmp4",
+    "kind": "link",
+    "url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8"
+  },
+  {
+    "id": "unified-live",
+    "kind": "link",
+    "url": "https://demo.unified-streaming.com/k8s/live/stable/live.isml/.m3u8",
+    "live": true
+  },
+  {
+    "id": "skystream-local",
+    "kind": "skystream",
+    "repository": "local"
+  },
+  {
+    "id": "stremio-local",
+    "kind": "stremio",
+    "manifest": "local"
+  },
+  {
+    "id": "a-link",
+    "kind": "link",
+    "url": "https://cdn.example.invalid/film/master.m3u8",
+    "headers": {
+      "Referer": "https://site.example.invalid/",
+      "Origin": "https://site.example.invalid"
+    }
+  },
+  {
+    "id": "a-cloudstream-source",
+    "kind": "cloudstream",
+    "repository": "https://example.invalid/plugins.json",
+    "plugin": "InternalName",
+    "query": "a title",
+    "prefer": "hls"
+  },
+  {
+    "id": "a-skystream-plugin",
+    "kind": "skystream",
+    "repository": "https://example.invalid/repo.json",
+    "plugin": "com.example.plugin",
+    "query": "a title"
+  },
+  {
+    "id": "a-stremio-addon",
+    "kind": "stremio",
+    "manifest": "https://addon.example.invalid/manifest.json",
+    "type": "movie",
+    "imdb": "tt0032599"
+  }
+]

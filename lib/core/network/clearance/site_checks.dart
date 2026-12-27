@@ -165,6 +165,19 @@ class SiteChecks {
     _changes.add(null);
   }
 
+  /// The browser engine is no longer too old: what stopped at that
+  /// ([CheckState.outdated]) counts as cleared, so whoever waits on it asks
+  /// again, and the site's next check is tried.
+  void engineRenewed() {
+    final stopped = [
+      for (final check in _checks.values)
+        if (check.state == CheckState.outdated) check.site,
+    ];
+    for (final site in stopped) {
+      update(site, CheckState.cleared);
+    }
+  }
+
   /// The checks met since [since], in the order they were first met; only
   /// those met by one of [sources], when given.
   List<SiteCheck> since(DateTime since, {Set<String>? sources}) => [

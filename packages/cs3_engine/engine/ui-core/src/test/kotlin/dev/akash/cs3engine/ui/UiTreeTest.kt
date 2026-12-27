@@ -165,7 +165,7 @@ class UiTreeTest {
     }
 
     @Test
-    fun `words Android left as a raw reference read as the extension's own — AnimeUnity's icon buttons`() {
+    fun `words Android left as a raw reference read as the extension's own on its icon buttons`() {
         val words = mapOf(0x7f040025 to "Salva")
         val tree = UiTree(NodeIds()) { id -> words[id] }
         val save = ImageButton(context).apply { contentDescription = "@${0x7f040025}" }

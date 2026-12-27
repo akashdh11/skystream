@@ -358,6 +358,30 @@ final class PageWebView: WKWebView {
       if resigned { focusChanged(false) }
       return resigned
     }
+
+    override func keyUp(with event: NSEvent) {
+      super.keyUp(with: event)
+      if event.keyCode == 48 { reveal() }  // Tab
+    }
+
+    /// WebKit doesn't scroll the page to a control in a frame: the frame comes into sight, or the closed shadow root
+    /// round it. A control of the document itself is left to WebKit; ":focus-within" tells it from a frame only once
+    /// the page counts as focused, a moment after the keys came in, hence the wait. A frame taller than the view stays
+    /// as it is while any of it shows: where in it the control is, nobody knows. The same script as in linux/page.cc.
+    func reveal() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+        self?.evaluateJavaScript(
+          """
+          (function(){
+            var active = document.activeElement;
+            if (!active || active === document.body || active.matches(":focus-within")) return;
+            var at = active.getBoundingClientRect();
+            if (at.height < innerHeight || at.bottom <= 0 || at.top >= innerHeight)
+              active.scrollIntoView({block: "nearest"});
+          })()
+          """, in: nil, in: .defaultClient)
+      }
+    }
   #endif
 }
 

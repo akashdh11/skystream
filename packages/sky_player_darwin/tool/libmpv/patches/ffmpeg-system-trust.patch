@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/tls_openssl: let Apple's systems decide about trust
+
+Written for SkyStream, 2026-12-22, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+OpenSSL finds no roots on iOS and macOS, so tls_verify needed a file of them:
+one that the app has to bring and to renew, and that knows nothing of a root
+the user or a company has added. With tls_verify and no ca_file, the system's
+own trust evaluation decides now, the host's name included.
+---
+ libavformat/tls_openssl.c | 58 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
+--- a/libavformat/tls_openssl.c
++++ b/libavformat/tls_openssl.c
+@@ -33,6 +33,10 @@
+ #include <openssl/err.h>
+ #include <openssl/x509v3.h>
+ 
++#ifdef __APPLE__
++#include <Security/Security.h>
++#endif
++
+ /**
+  * Convert an EVP_PKEY to a PEM string.
+  */
+@@ -649,7 +653,56 @@
+     ret = 0;
+ end:
+     return ret;
++}
++
++#ifdef __APPLE__
++/**
++ * Asks the system whether it trusts the server, as it is asked for any other
++ * connection of an app. It looks at the chain, the dates and the host's name,
++ * and knows its own roots and those that the user has added.
++ */
++static int verify_with_system(X509_STORE_CTX *store, void *opaque)
++{
++    TLSShared *s = opaque;
++    // All that the server has sent, its own certificate first.
++    STACK_OF(X509) *sent = X509_STORE_CTX_get0_untrusted(store);
++    CFMutableArrayRef chain = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
++    CFStringRef host = CFStringCreateWithCString(NULL, s->host, kCFStringEncodingUTF8);
++    SecPolicyRef policy = host ? SecPolicyCreateSSL(true, host) : NULL;
++    SecTrustRef trust = NULL;
++    int complete = chain && policy && sk_X509_num(sent) > 0;
++    int trusted = 0;
++
++    for (int i = 0; complete && i < sk_X509_num(sent); i++) {
++        unsigned char *der = NULL;
++        int size = i2d_X509(sk_X509_value(sent, i), &der);
++        CFDataRef data = size > 0 ? CFDataCreate(NULL, der, size) : NULL;
++        SecCertificateRef cert = data ? SecCertificateCreateWithData(NULL, data) : NULL;
++
++        complete = cert != NULL;
++        if (cert) {
++            CFArrayAppendValue(chain, cert);
++            CFRelease(cert);
++        }
++        if (data)
++            CFRelease(data);
++        OPENSSL_free(der);
++    }
++    if (complete && SecTrustCreateWithCertificates(chain, policy, &trust) == errSecSuccess)
++        trusted = SecTrustEvaluateWithError(trust, NULL);
++
++    if (trust)
++        CFRelease(trust);
++    if (policy)
++        CFRelease(policy);
++    if (host)
++        CFRelease(host);
++    if (chain)
++        CFRelease(chain);
++    X509_STORE_CTX_set_error(store, trusted ? X509_V_OK : X509_V_ERR_CERT_UNTRUSTED);
++    return trusted;
+ }
++#endif
+ 
+ static av_cold int openssl_init_ca_key_cert(URLContext *h)
+ {
+@@ -771,6 +824,11 @@
+ 
+     if (s->verify)
+         SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
++#ifdef __APPLE__
++    // OpenSSL has no roots there. Whoever names a file of them gets those.
++    if (s->verify && !s->ca_file && !s->listen && !s->is_dtls)
++        SSL_CTX_set_cert_verify_callback(c->ctx, verify_with_system, s);
++#endif
+ 
+     if (s->is_dtls && s->use_srtp) {
+         /**

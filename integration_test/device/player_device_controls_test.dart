@@ -1,9 +1,9 @@
 /// The player's volume and brightness on a real Android or iOS device, through
-/// vlc_player's own device calls.
+/// device_levels.
 ///
 /// ```
 /// flutter test integration_test/device/player_device_controls_test.dart -d <device> \
-///   --dart-define=DEVICE_CONTROLS_E2E=true
+///   --flavor preview --dart-define=DEVICE_CONTROLS_E2E=true
 /// ```
 ///
 /// On request only, like the CloudStream and clearance runs: it needs a real
@@ -24,10 +24,10 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:device_levels/device_levels.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:vlc_player/vlc_player.dart';
 
 const bool _rocker = bool.fromEnvironment('ROCKER');
 
@@ -45,19 +45,19 @@ void main() {
     skip: !_run,
     (tester) async {
       await tester.runAsync(() async {
-        final before = await VlcSystemVolume.read();
-        final fixed = await VlcSystemVolume.isFixed();
+        final before = await DeviceVolume.read();
+        final fixed = await DeviceVolume.isFixed();
         final reported = <double>[];
-        final changes = VlcSystemVolume.changes.listen(reported.add);
-        await VlcSystemVolume.setPlayerShown(true);
+        final changes = DeviceVolume.changes.listen(reported.add);
+        await DeviceVolume.setPlayerShown(true);
 
         // Away from wherever it was, so the write is a change.
         final asked = (before ?? 0.5) > 0.5 ? 0.2 : 0.8;
         final clock = Stopwatch()..start();
-        await VlcSystemVolume.write(asked);
+        await DeviceVolume.write(asked);
         final written = clock.elapsedMilliseconds;
         await Future<void>.delayed(const Duration(milliseconds: 800));
-        final after = await VlcSystemVolume.read();
+        final after = await DeviceVolume.read();
         final echoes = List<double>.of(reported);
 
         double? rocker;
@@ -71,8 +71,8 @@ void main() {
           rocker = reported.isEmpty ? null : reported.last;
         }
 
-        if (before != null) await VlcSystemVolume.write(before);
-        await VlcSystemVolume.setPlayerShown(false);
+        if (before != null) await DeviceVolume.write(before);
+        await DeviceVolume.setPlayerShown(false);
         await Future<void>.delayed(const Duration(milliseconds: 300));
         await changes.cancel();
         final report = {
@@ -105,17 +105,17 @@ void main() {
         // A moment after each set: iOS reports the screen's level as it gets
         // there.
         const settle = Duration(milliseconds: 400);
-        final before = await VlcScreenBrightness.read();
-        await VlcScreenBrightness.set(0.2);
+        final before = await ScreenBrightness.read();
+        await ScreenBrightness.set(0.2);
         await Future<void>.delayed(settle);
-        final set = await VlcScreenBrightness.read();
-        await VlcScreenBrightness.set(0);
+        final set = await ScreenBrightness.read();
+        await ScreenBrightness.set(0);
         await Future<void>.delayed(settle);
-        final floor = await VlcScreenBrightness.read();
-        await VlcScreenBrightness.reset();
+        final floor = await ScreenBrightness.read();
+        await ScreenBrightness.reset();
         // iOS fades the system's level back over about 0.3 s.
         await Future<void>.delayed(const Duration(milliseconds: 600));
-        final after = await VlcScreenBrightness.read();
+        final after = await ScreenBrightness.read();
         final report = {
           'test': 'brightness',
           'before': before,

@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 ///
 /// Every user-visible string in the app is supposed to come from
 /// `AppLocalizations`; 41 locales are worthless if new screens keep hardcoding
-/// English. This walks `lib/` for the literal shapes that reach a user - a
+/// English. This walks `lib/`, and the kit's `packages/nightfall/lib/`, whose
+/// widgets reach a user as surely as the app's do (the whole-phase review's
+/// Minor 10), for the literal shapes that reach a user - a
 /// `Text('...')`, a `tooltip:`, a `label:`/`labelText:`, a `hintText:`, the
 /// `content: Text('...')` of a SnackBar - and holds the count against a
 /// per-file budget recorded from the tree as it stood when the gate landed.
@@ -29,26 +31,38 @@ import 'package:flutter_test/flutter_test.dart';
 /// `LocaleNames`, keyed off the user's locale - and not 40 more ARB keys.
 /// They live in a `const` map rather than a widget argument, so they do not
 /// trip the patterns below; leave them for that separate piece of work.
-void main() {
-  test('no new hardcoded user-visible strings in lib/', () {
-    final Directory lib = Directory('lib');
-    expect(
-      lib.existsSync(),
-      isTrue,
-      reason: 'run this from the package root so lib/ resolves',
-    );
+/// The code that is walked: the app's, and the kit's. The kit takes its own
+/// few strings from `MaterialLocalizations`.
+const List<String> _roots = <String>['lib', 'packages/nightfall/lib'];
 
+void main() {
+  test('no new hardcoded user-visible strings in lib/ and the kit', () {
     final Map<String, int> found = <String, int>{};
     final Map<String, List<String>> samples = <String, List<String>>{};
 
-    for (final FileSystemEntity entity in lib.listSync(recursive: true)) {
+    for (final String root in _roots) {
+      expect(
+        Directory(root).existsSync(),
+        isTrue,
+        reason: 'run this from the repository root so $root/ resolves',
+      );
+    }
+    for (final FileSystemEntity entity in <FileSystemEntity>[
+      for (final String root in _roots)
+        ...Directory(root).listSync(recursive: true),
+    ]) {
       if (entity is! File || !entity.path.endsWith('.dart')) continue;
       // gen-l10n output is generated English; it is the source, not a leak.
-      if (entity.path.contains('${Platform.pathSeparator}generated${Platform.pathSeparator}')) {
+      if (entity.path.contains(
+        '${Platform.pathSeparator}generated${Platform.pathSeparator}',
+      )) {
         continue;
       }
 
-      final String relative = entity.path.replaceAll(Platform.pathSeparator, '/');
+      final String relative = entity.path.replaceAll(
+        Platform.pathSeparator,
+        '/',
+      );
       final List<String> lines = entity.readAsLinesSync();
       for (int i = 0; i < lines.length; i++) {
         final String line = lines[i];
@@ -89,7 +103,9 @@ void main() {
     // from a budgeted file into a budgeted neighbour is not progress.
     final int total = found.values.fold(0, (int a, int b) => a + b);
     if (total > _totalBudget) {
-      failures.add('$total hardcoded strings in lib/, ceiling $_totalBudget');
+      failures.add(
+        '$total hardcoded strings in lib/ and the kit, ceiling $_totalBudget',
+      );
     }
 
     if (improved.isNotEmpty) {
@@ -121,6 +137,9 @@ final List<RegExp> _widgetStringPatterns = <RegExp>[
   RegExp(r"""\bhint(?:Text)?:\s*(['"])((?:\\.|(?!\1).)*)\1"""),
   RegExp(r"""\b(?:helperText|errorText):\s*(['"])((?:\\.|(?!\1).)*)\1"""),
   RegExp(r"""\bsemanticLabel:\s*(['"])((?:\\.|(?!\1).)*)\1"""),
+  // The line under an empty state's title, and an alert's (plan 3E, Ruling
+  // 3E-38, M2). `title:` is not read: it names data as well as screens.
+  RegExp(r"""\bbody:\s*(['"])((?:\\.|(?!\1).)*)\1"""),
 ];
 
 /// Lines that only ever reach a console. Matched on the line, not the file, so
@@ -147,34 +166,10 @@ bool _isProse(String literal) {
   return true;
 }
 
-/// Ceiling for the whole of `lib/`, recorded when this gate landed.
-const int _totalBudget = 143;
+/// Ceiling for the whole of `lib/` and the kit: zero, now that no file has a
+/// budget left.
+const int _totalBudget = 0;
 
-/// Per-file counts as of the ARB migration. Lower them as strings move into
-/// app_en.arb; never raise one.
-const Map<String, int> _budget = <String, int>{
-  // macOS PlatformMenuBar items - real UI, still English.
-  'lib/main.dart': 9,
-  'lib/features/addons/presentation/addon_catalog_screen.dart': 1,
-  'lib/features/addons/presentation/addon_detail_screen.dart': 2,
-  'lib/features/addons/presentation/addon_sources_sheet.dart': 12,
-  'lib/features/addons/presentation/addons_screen.dart': 6,
-  'lib/features/addons/presentation/widgets/addon_manage_view.dart': 19,
-  'lib/features/details/presentation/details_screen.dart': 4,
-  'lib/features/explore/presentation/anilist_explore_screen.dart': 1,
-  'lib/features/explore/presentation/explore_screen.dart': 1,
-  'lib/features/explore/presentation/widgets/explore_mode_selector_dialog.dart': 2,
-  'lib/features/extensions/screens/extensions_screen.dart': 1,
-  'lib/features/extensions/screens/plugin_settings_dialog.dart': 4,
-  'lib/features/home/presentation/delegates/home_search_delegate.dart': 1,
-  'lib/features/home/presentation/home_screen.dart': 1,
-  'lib/features/library/presentation/widgets/downloads_tab.dart': 7,
-  'lib/features/nuvio/presentation/nuvio_plugins_screen.dart': 1,
-  'lib/features/nuvio/presentation/nuvio_plugins_view.dart': 13,
-  'lib/features/nuvio/presentation/nuvio_scraper_settings_dialog.dart': 4,
-  'lib/features/search/presentation/search_screen.dart': 3,
-  'lib/features/settings/presentation/account_settings_screen.dart': 2,
-  'lib/features/settings/presentation/widgets/settings_dialogs.dart': 29,
-  'lib/features/settings/presentation/widgets/tracking_auth_dialog.dart': 2,
-  'lib/features/sources/presentation/plugin_sources_sheet.dart': 13,
-};
+/// Per-file budgets. None is left, so every file must stay at zero; never add
+/// one.
+const Map<String, int> _budget = <String, int>{};

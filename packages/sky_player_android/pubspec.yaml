@@ -1,0 +1,27 @@
+name: sky_player_android
+description: "The Android player engine: Media3, behind the bridge of sky_player_platform_interface."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_player_platform_interface:
+    path: ../sky_player_platform_interface
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.akash.skyplayer
+        pluginClass: SkyPlayerAndroidPlugin
+        dartPluginClass: SkyPlayerAndroid

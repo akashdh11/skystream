@@ -53,8 +53,19 @@ JavascriptRuntime getJavascriptRuntime({
     runtime = QuickJsRuntime2(
         stackSize: stackSize,
         memoryLimit: memoryLimit > 0 ? memoryLimit : null);
-  } else {
+  } else if (Platform.isAndroid) {
+    // Android with forceJavascriptCoreOnAndroid: the one path left to
+    // JavaScriptCore.
     runtime = JavascriptCoreRuntime();
+  } else {
+    // iOS and macOS: QuickJS, as everywhere else, since plan 2I retired the
+    // app's v2 engine, the last user of JavaScriptCore on Apple.
+    final int stackSize = extraArgs?['stackSize'] ?? 1024 * 1024;
+    final int memoryLimit = extraArgs?['memoryLimit'] ?? 0;
+    runtime = QuickJsRuntime2(
+      stackSize: stackSize,
+      memoryLimit: memoryLimit > 0 ? memoryLimit : null,
+    );
   }
   if (xhr) runtime.enableFetch();
   runtime.enableHandlePromises();

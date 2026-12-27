@@ -1,0 +1,10 @@
+// The preview flavor's application-level settings for the Runner target: production's, under the preview's own name
+// and bundle identifier, so that a preview build installs beside SkyStream and keeps its own data.
+//
+// CocoaPods' settings reach the Runner through the project-level Runner/Configs/<mode>-preview.xcconfig. `pod install`
+// reads only this file, so the marker below stops it warning that they are missing.
+// @COCOAPODS_SILENCE_WARNINGS@ //
+#include "AppInfo.xcconfig"
+
+PRODUCT_NAME = SkyStream Preview
+PRODUCT_BUNDLE_IDENTIFIER = dev.akash.skystream.preview

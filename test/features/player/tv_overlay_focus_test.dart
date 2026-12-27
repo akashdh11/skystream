@@ -1,34 +1,29 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
+import 'package:sky_test/sky_test.dart' show focusedStopId;
 import 'package:skystream/core/services/download_service.dart';
-import 'package:skystream/features/player/presentation/vlc/next_episode_countdown.dart';
-import 'package:skystream/features/player/presentation/vlc/panel/player_panel.dart'
-    show PlayerPanel;
-import 'package:skystream/features/player/presentation/vlc/vlc_player_controls.dart';
-import 'package:skystream/features/player/presentation/vlc/vlc_player_screen.dart';
-import 'package:skystream/features/player/presentation/widgets/hotstar_player_style.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart';
+import 'package:skystream/features/player/presentation/input/player_input.dart';
+import 'package:skystream/features/player/presentation/player_keys.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/screen/player_title_band.dart';
+import 'package:skystream/features/player/presentation/view_models/player_metrics.dart';
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
+import 'package:skystream/features/player/presentation/view_models/startup_model.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
+import 'support/engine_driver.dart';
+import 'support/panel_finders.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
-/// Where the remote is while an overlay is up, driven through the real screen.
-///
-/// This has to be a *screen* test. next_episode_countdown_test hosts the card
-/// on its own, where the enclosing scope has no focused child and a plain
-/// autofocus therefore lands - which is exactly why it stayed green while the
-/// card was unreachable in the product. In the player the card is a sibling of
-/// [VlcPlayerControls] in one Stack, and the controls guarantee the route
-/// scope always has a focused child (a chrome button, or their key sink).
-/// Flutter applies a pending autofocus only when `scope.focusedChild == null`
-/// (focus_manager.dart, `_Autofocus.applyIfValid`), so the card's autofocus
-/// was discarded on every appearance: on a television a 15-second destructive
-/// auto-advance sat behind blind D-pad presses with no focus ring to aim at,
-/// and the card's own Back-means-Cancel handler - which only runs when focus
-/// is inside the card - never ran either.
-void main() {
+/// Where the remote is while the card of the next episode is up, on the whole
+/// screen. A card that asks something can only be answered with the focus in it:
+/// anywhere else its countdown runs out behind blind presses of the D-pad.
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   setUp(installEngineMocks);
   tearDown(removeEngineMocks);
 
@@ -91,17 +86,16 @@ void main() {
       ],
     );
     await sendFirstFrame(tester);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // Before that a key would still be meant for the start-up view.
+    await tester.pump(StartupModel.settles);
+    await revealPlayerControls(tester);
     await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
     await tester.pump();
     return () => downloads;
   }
 
-  /// Back as a remote delivers its key half. The screen's own Back handling is
-  /// driven by `popRoute`; this is the press reaching the focused node, which
-  /// is what the card listens for.
+  /// The half of a remote's Back that is a key. The player leaves it alone, and
+  /// answers the `popRoute` that Android sends after it.
   Future<void> sendBackKey(WidgetTester tester) => tester.sendKeyEvent(
     LogicalKeyboardKey.goBack,
     platform: 'android',
@@ -127,8 +121,8 @@ void main() {
 
       expect(find.text(l10n.playNow), findsOneWidget);
       expect(
-        FocusManager.instance.primaryFocus?.debugLabel,
-        kPlayNextFocusLabel,
+        filmControls(tester).focus.at,
+        PlayerStop.playNext,
         reason: 'the card must own the remote, or the auto-advance is blind',
       );
 
@@ -143,7 +137,12 @@ void main() {
         final l10n = await english();
         expect(find.text(l10n.playNow), findsOneWidget);
 
+        // Before that it would still be meant for the film.
+        await tester.pump(PlayerInput.chipSettles);
+
+        // One press, as a remote delivers it.
         await sendBackKey(tester);
+        await sendBack(tester);
         await tester.pump();
 
         expect(
@@ -152,11 +151,11 @@ void main() {
           reason: 'Back inside the card means "no", not "hide the bars"',
         );
         expect(
-          find.byType(VlcPlayerControls),
+          find.byKey(PlayerKeys.controls),
           findsOneWidget,
           reason: 'declining the advance must not leave the player',
         );
-        expect(find.byType(VlcPlayerScreen), findsOneWidget);
+        expect(find.byType(PlayerScreen), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -169,21 +168,26 @@ void main() {
         final downloads = await pumpToCredits(tester);
         final l10n = await english();
 
+        // Before that it would still be meant for the film.
+        await tester.pump(PlayerInput.chipSettles);
+
         // Down off Play now, the card's other control: the two actions are
         // stacked so each of them can hold a label the row clipped.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();
-        expect(
-          FocusManager.instance.primaryFocus?.debugLabel,
-          kCancelFocusLabel,
-        );
+        expect(filmControls(tester).focus.at, PlayerStop.notNext);
 
+        final lookups = downloads()?.lookups;
         await sendGameButtonA(tester);
         await tester.pump();
 
         expect(find.text(l10n.playNow), findsNothing);
-        expect(find.byType(VlcPlayerControls), findsOneWidget);
-        expect(downloads(), isNull, reason: 'Cancel must not start an advance');
+        expect(find.byKey(PlayerKeys.controls), findsOneWidget);
+        expect(
+          downloads()?.lookups,
+          lookups,
+          reason: 'Cancel must not start an advance',
+        );
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -195,11 +199,11 @@ void main() {
       (tester) async {
         final downloads = await pumpToCredits(tester);
         final l10n = await english();
-        expect(
-          FocusManager.instance.primaryFocus?.debugLabel,
-          kPlayNextFocusLabel,
-        );
+        expect(filmControls(tester).focus.at, PlayerStop.playNext);
+        // Before that it would still be meant for the film.
+        await tester.pump(PlayerInput.chipSettles);
 
+        final lookups = downloads()?.lookups ?? 0;
         await sendGameButtonA(tester);
         await tester.pump();
 
@@ -211,11 +215,11 @@ void main() {
         // The advance really started and is parked on the gated disk lookup,
         // rather than the card merely having been dismissed.
         expect(
-          downloads(),
-          isNotNull,
+          downloads()?.lookups,
+          lookups + 1,
           reason: 'A on Play now must start the advance',
         );
-        expect(find.byType(VlcPlayerScreen), findsOneWidget);
+        expect(find.byType(PlayerScreen), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());
       },
@@ -225,10 +229,7 @@ void main() {
   group('the up-next card behind an open panel', () {
     /// Whether whatever holds focus is inside the panel, as
     /// screen_panel_test.dart asks it.
-    bool focusInPanel() =>
-        FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<PlayerPanel>() !=
-        null;
+    bool focusInPanel() => focusedWithin(PlayerKeys.panel) != null;
 
     testWidgets(
       'leaves the remote in the panel, and takes it when the panel closes',
@@ -245,32 +246,45 @@ void main() {
         // not up yet and the panel opens over a bare player.
         await sendEvent(tester, snapshot(position: 1160000, duration: 1200000));
         await tester.pump();
-        final l10n = await english();
-        expect(find.byType(NextEpisodeCountdown), findsNothing);
+        expect(find.byKey(PlayerKeys.upNextCard), findsNothing);
 
-        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        await tester.pump();
-        await tester.tap(find.byTooltip(l10n.options));
+        await revealPlayerControls(tester);
+        await tester.tap(playerButton(PlayerStop.options));
         await settle(tester);
-        Focus.of(tester.element(find.text(l10n.episodes))).requestFocus();
-        await tester.pump();
+        // As a remote goes: up to the tabs, along them, and down into the list.
+        const strip = 'player.panel.tabs.';
+        for (var i = 0; focusedStopId() != '${strip}episodes'; i++) {
+          expect(i, lessThan(8), reason: 'the tab is within reach');
+          await tester.sendKeyEvent(
+            focusedStopId()!.startsWith(strip)
+                ? LogicalKeyboardKey.arrowRight
+                : LogicalKeyboardKey.arrowUp,
+          );
+          await settle(tester);
+        }
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await settle(tester);
-        expect(find.byType(PlayerPanel), findsOneWidget);
-        expect(focusInPanel(), isTrue);
+        expect(find.byKey(PlayerKeys.panel), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await settle(tester);
+        expect(focusedPanelRow(), contains('Episode 1'), reason: 'it plays');
         final inPanel = FocusManager.instance.primaryFocus;
 
         // Now cross into the lead-in with the panel still up.
         await sendEvent(tester, snapshot(position: 1190000, duration: 1200000));
         await tester.pump();
-        expect(find.byType(NextEpisodeCountdown), findsOneWidget);
-        expect(find.byType(PlayerPanel), findsOneWidget);
+        expect(
+          find.byKey(PlayerKeys.upNextCard),
+          findsNothing,
+          reason: 'nobody is asked what they can not see',
+        );
+        expect(find.byKey(PlayerKeys.panel), findsOneWidget);
         expect(
           focusInPanel(),
           isTrue,
           reason:
-              'a card raised under a modal must not take the remote out '
-              'of it: the viewer is looking at the panel',
+              'an offer that falls due under a modal must not take the remote '
+              'out of it: the viewer is looking at the panel',
         );
         expect(FocusManager.instance.primaryFocus, same(inPanel));
 
@@ -282,20 +296,21 @@ void main() {
         expect(
           FocusManager.instance.primaryFocus,
           isNot(same(inPanel)),
-          reason: 'the panel is still navigable with the card up behind it',
+          reason: 'the panel is still navigable',
         );
+        expect(focusedPanelRow(), contains('Episode 2'));
 
         // Closing the panel is what hands the remote to the waiting card.
         await sendBack(tester);
         await settle(tester);
-        expect(find.byType(PlayerPanel), findsNothing);
-        expect(find.byType(NextEpisodeCountdown), findsOneWidget);
+        expect(find.byKey(PlayerKeys.panel), findsNothing);
+        expect(find.byKey(PlayerKeys.upNextCard), findsOneWidget);
         expect(
-          FocusManager.instance.primaryFocus?.debugLabel,
-          kPlayNextFocusLabel,
+          filmControls(tester).focus.at,
+          PlayerStop.playNext,
           reason:
-              'the card was waiting behind the panel and must take the '
-              'remote the moment the panel is out of the way',
+              'the offer waited for the panel to close, and must take the '
+              'remote the moment that is out of the way',
         );
 
         await tester.pumpWidget(const SizedBox());
@@ -303,145 +318,41 @@ void main() {
     );
   });
 
-  group('the up-next card on a 960x540 television', () {
-    testWidgets('spends the ten-foot budget and clears the bottom bar', (
-      tester,
-    ) async {
+  // How wide it is, and where it stands in every window, is in
+  // player_prompts_view_test.dart: here with the screen's own bars round it.
+  testWidgets(
+    'the up-next card on a 960x540 television leaves the bars free',
+    variant: texturePlatform,
+    (tester) async {
       await pumpToCredits(tester);
-
-      final card = tester.getRect(
-        find
-            .descendant(
-              of: find.byType(NextEpisodeCountdown),
-              matching: find.byType(FocusTraversalGroup),
-            )
-            .first,
+      final card = tester.getRect(find.byKey(PlayerKeys.upNextCard));
+      const metrics = PlayerMetrics(
+        device: DeviceClass.tv,
+        window: Size(960, 540),
       );
+      expect(card.width, metrics.nextWidth);
+      expect(card.right, 960 - metrics.side);
+      expect(card.overlaps(metrics.titleBand), isFalse);
       expect(
-        card.width,
-        300,
-        reason:
-            'a 1080p TV reports 960x540 dp, whose shortestSide is under '
-            'the 600 phone threshold - the TV must not take the phone card. '
-            '300 rather than the old 460 because the width is now derived '
-            'from the longest action label, which is Kannada at 227.5 dp: '
-            'see next_episode_countdown.dart, _kTvWidth',
-      );
-
-      final bar = tester.getRect(find.byType(PlayerBottomBar));
-      expect(
-        card.overlaps(bar),
+        card.overlaps(tester.getRect(find.byKey(PlayerKeys.seekBar))),
         isFalse,
-        reason:
-            'the card sits clear of the scrubber and the action row '
-            'rather than over them',
       );
       expect(
-        card.bottom,
-        lessThanOrEqualTo(540 - HotstarPlayerStyle.bottomChromeHeight),
-      );
-
-      // The description is the first thing the phone card drops.
-      expect(find.textContaining('on the couch'), findsOneWidget);
-
-      await tester.pumpWidget(const SizedBox());
-    }, variant: texturePlatform);
-
-    /// The other end of the same band, and the reason the card's height is
-    /// capped at all: it shares its columns with the running title.
-    ///
-    /// `PlayerTopBar` puts the title in an `Expanded` with `maxLines: 1` and
-    /// an ellipsis, so a real series title fills to the overscan inset at
-    /// x = 912 - which is the card's right edge. Measured before the fix: the
-    /// card was Rect.fromLTRB(640, 47, 912, 396) against a title of
-    /// (138, 34, 912, 65), so the still ate the lower 18 dp of the title of
-    /// the thing that was playing.
-    testWidgets('and clears the running title above it', (tester) async {
-      await pumpToCredits(tester);
-
-      final card = tester.getRect(
-        find
-            .descendant(
-              of: find.byType(NextEpisodeCountdown),
-              matching: find.byType(FocusTraversalGroup),
-            )
-            .first,
-      );
-      final topBar = tester.getRect(find.byType(PlayerTopBar));
-      // The slot, not the glyphs: a short fixture title paints a narrow
-      // paragraph, while the Expanded it sits in runs the full 138..912 that a
-      // real title ellipsises into. Measuring the slot is what makes this an
-      // overlap test rather than an accident of a short string.
-      //
-      // Found structurally rather than through the title's own text: the bar
-      // composes that out of the series, the numbering and the episode's name
-      // now, so there is no one string to anchor on.
-      final titleSlot = tester.getRect(
-        find
-            .descendant(
-              of: find.byType(PlayerTopBar),
-              matching: find.byType(Expanded),
-            )
-            .first,
-      );
-
-      expect(
-        card.right,
-        lessThanOrEqualTo(titleSlot.right),
-        reason:
-            'the card ends at or inside the title it shares its columns with. '
-            'Not on the same number any more: the card answers to the trailing '
-            'line - the overscan inset plus the optical inset the track and '
-            'the utility row share - while the top bar\'s right edge is just '
-            'where the title ellipsises, with no glyph of its own to line up',
-      );
-      expect(
-        card.overlaps(titleSlot),
+        card.overlaps(tester.getRect(playerButton(PlayerStop.options))),
         isFalse,
-        reason: 'the card may not cover the title of what is playing',
       );
       expect(
         card.overlaps(
-          tester.getRect(find.textContaining('Show').hitTestable().first),
+          tester.getRect(
+            find.descendant(
+              of: find.byType(PlayerTitleBand),
+              matching: find.textContaining('Show'),
+            ),
+          ),
         ),
         isFalse,
-        reason: 'nor the glyphs that are actually painted today',
       );
-      expect(
-        card.overlaps(topBar),
-        isFalse,
-        reason:
-            'and clears the whole band rather than threading the title, so '
-            'it does not have to know whether there is a subtitle above it',
-      );
-      expect(
-        card.top,
-        greaterThanOrEqualTo(topBar.bottom),
-        reason: 'measured: the bar is 0..92 and the card starts at 92',
-      );
-      expect(
-        card,
-        const Rect.fromLTRB(
-          960 - (HotstarPlayerStyle.edgeInset + HotstarPlayerStyle.trackEndInset) - 300,
-          92,
-          960 - (HotstarPlayerStyle.edgeInset + HotstarPlayerStyle.trackEndInset),
-          540 - HotstarPlayerStyle.tvBottomChromeHeight - 12,
-        ),
-        reason:
-            'the whole ten-foot geometry in one line, through the real '
-            'screen: 300 dp wide between a 92 dp top bar and the clearance '
-            'the ten-foot chrome token sets. Written against the token rather '
-            'than against the number it happened to produce, which is how '
-            'this drifted 5 dp *into* the television bar the last time the '
-            'token moved',
-      );
-      // The clearance is a constant the card holds unconditionally, not a
-      // reaction to the bars being up - the card can be raised with the chrome
-      // hidden, and one that resized when the viewer tapped would be worse
-      // than one that overlapped. next_episode_countdown_test hosts this card
-      // with no chrome in the tree at all and measures the same 92.
-
       await tester.pumpWidget(const SizedBox());
-    }, variant: texturePlatform);
-  });
+    },
+  );
 }

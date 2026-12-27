@@ -2,9 +2,8 @@
 ///
 /// Sources describe a track's language every way there is: ISO 639-1 (`en`),
 /// ISO 639-2 in both its forms (`ger`, `deu`), a region on either (`pt-BR`),
-/// or only a name - libVLC names a subtitle track `Track 1 - [English]` and
-/// leaves its language field empty on Android. Choosing a track in the
-/// viewer's language needs all of them to mean the same thing.
+/// or only a name. Choosing a track in the viewer's language needs all of them
+/// to mean the same thing.
 library;
 
 /// A language: its ISO 639-1 code, the other codes sources use for it - ISO
@@ -111,17 +110,11 @@ const List<_Language> _languages = [
     code: 'or',
     codes: ['ori', 'ory'],
     name: 'Odia',
-    // Oriya is libVLC's name for it. Both ways ଡ଼ is written: as ଡ and a
+    // Both ways ଡ଼ is written: as ଡ and a
     // nukta, and as one character.
     aliases: ['oriya', 'ଓଡ଼ିଆ', '\u0B13\u0B5C\u0B3F\u0B06'],
   ),
-  (
-    code: 'pa',
-    codes: ['pan'],
-    name: 'Punjabi',
-    // Panjabi is libVLC's name for it.
-    aliases: ['panjabi', 'ਪੰਜਾਬੀ'],
-  ),
+  (code: 'pa', codes: ['pan'], name: 'Punjabi', aliases: ['panjabi', 'ਪੰਜਾਬੀ']),
   (code: 'pl', codes: ['pol'], name: 'Polish', aliases: ['polski']),
   (code: 'ps', codes: ['pus'], name: 'Pashto', aliases: ['pushto']),
   (
@@ -210,20 +203,139 @@ String? languageCodeOf(String? tag) {
   return null;
 }
 
-/// The codes to ask libVLC for the language [tag] names by, in its
-/// `audio-language` option: ISO 639-2 in both forms, then ISO 639-1, as in
-/// `hin,hi`, so that a source tagging its track either way is matched. Empty
-/// for a tag that names no language known here.
+/// The English name of the language [tag] stands for, or null:
+/// `languageNameForCode(languageCodeOf(tag))`, as v2 named an add-on's
+/// subtitles. [tag] is read as [languageCodeOf] reads it, so `eng`, `en` and
+/// `English` are all English.
 ///
-/// libVLC reads each through its own ISO 639 table (`LanguageSplit` in
-/// es_out.c) and drops one it does not know, so the codes only some sources
-/// use - OpenSubtitles' `pob` - cost nothing. The retired ones are worth
-/// sending: libVLC 3 files Hebrew twice, and a track tagged `iw` matches only
-/// `iw`.
-List<String> vlcLanguageCodes(String? tag) {
+/// It is the table a Stremio subtitle is named by: start-up gives it to
+/// `lib/common/`, which may not import the player (plan 2I, Ruling 2I-6).
+String? languageNameOf(String tag) {
+  final code = languageCodeOf(tag);
+  return code == null ? null : languageNameForCode(code);
+}
+
+/// Every code of the language [tag] names: ISO 639-2 in both forms, the retired
+/// ones, then ISO 639-1, as in `hin,hi`. An engine asked for all of them finds
+/// a track however its source tagged it. Empty for a tag that names no language
+/// known here.
+List<String> everyCodeOf(String? tag) {
   final language = _byCode[languageCodeOf(tag)];
   if (language == null) return const <String>[];
   return <String>{...language.codes, language.code}.toList();
+}
+
+/// The codes a track in the language of [tag] is asked for by: first the variant of
+/// it that [tag] names, `pt-BR`, and then each of [everyCodeOf].
+List<String> everyTagOf(String? tag) {
+  final codes = everyCodeOf(tag);
+  final variant = codes.isEmpty ? null : languageVariantIn(tag, codes.last);
+  return [if (variant != null) '${codes.last}-$variant', ...codes];
+}
+
+/// The language coded [code], with the region or the script that a source's [tag]
+/// gives it, or else the track's [name]: `pt-BR` for `por` and "Brazilian".
+String withLanguageVariant(String code, {String? tag, String? name}) {
+  final variant =
+      languageVariantIn(tag, code) ?? _variantInWords(name ?? '', code);
+  return variant == null ? code : '$code-$variant';
+}
+
+/// Which variant of the language coded [code] a source's [tag] names: a region or
+/// a script, in one spelling, or null where it names none. `BR` for `pt_br`, `pob`
+/// and "Brazilian Portuguese", `Hant` for `zh-TW`.
+///
+/// Spanish has two, Spain's and Latin America's, `419`, whichever of its
+/// countries is named. Chinese goes by its script.
+String? languageVariantIn(String? tag, String code) {
+  final text = tag?.trim() ?? '';
+  if (!_codeTag.hasMatch(text)) return _variantInWords(text, code);
+  final [first, ...rest] = text.split(RegExp('[-_]'));
+  final script = rest.where(_script.hasMatch).firstOrNull;
+  if (script != null) {
+    return script[0].toUpperCase() + script.substring(1).toLowerCase();
+  }
+  final region = rest.where(_region.hasMatch).firstOrNull?.toUpperCase();
+  return switch ((code, region)) {
+    (_, null) => _variantOfCode[first.toLowerCase()],
+    ('es', != 'ES') => '419',
+    ('zh', 'TW' || 'HK' || 'MO') => 'Hant',
+    ('zh', 'CN' || 'SG' || 'MY') => 'Hans',
+    _ => region,
+  };
+}
+
+final RegExp _script = RegExp(r'^[a-zA-Z]{4}$');
+final RegExp _region = RegExp(r'^(?:[a-zA-Z]{2}|\d{3})$');
+
+/// OpenSubtitles' codes that say more than the language.
+const Map<String, String> _variantOfCode = {
+  'pob': 'BR',
+  'spl': '419',
+  'spn': 'ES',
+  'zht': 'Hant',
+};
+
+/// The words that name a variant of a language, by its code. One in capitals
+/// counts only so: `US` is a country, and "us" isn't. `ES` and `PT` aren't among
+/// them: in a name they are the language as often as the country.
+const Map<String, Map<String, List<String>>> _variantWords = {
+  'en': {
+    'US': ['US', 'USA', 'american'],
+    'GB': ['UK', 'GB', 'british'],
+    'AU': ['AU', 'australian'],
+  },
+  'es': {
+    '419': [
+      ...['419', 'latino', 'latinoamérica', 'latinoamerica', 'latam', 'latin'],
+      ...['MX', 'mexico', 'méxico', 'mexican', 'mexicano'],
+    ],
+    'ES': [
+      ...['castellano', 'castilian', 'spain', 'españa', 'espana'],
+      ...['european', 'peninsular'],
+    ],
+  },
+  'fr': {
+    'CA': [
+      ...['CA', 'canada', 'canadian', 'canadien'],
+      ...['vfq', 'québécois', 'quebecois'],
+    ],
+    'FR': ['vff', 'truefrench', 'france'],
+  },
+  'pt': {
+    'BR': ['BR', 'brazilian', 'brasileiro', 'brazil', 'brasil'],
+    'PT': ['portugal', 'european', 'europeu'],
+  },
+  'sr': {
+    'Cyrl': ['cyrl', 'cyrillic', 'ћирилица', 'ćirilica', 'cirilica'],
+    'Latn': ['latn', 'latin', 'latinica'],
+  },
+  'zh': {
+    'Hant': ['TW', 'HK', 'CHT', 'traditional', 'hant', '繁', '正體'],
+    'Hans': ['CN', 'CHS', 'simplified', 'hans', '简', '簡'],
+  },
+};
+
+final RegExp _wordsAndNumbers = RegExp(r'[\p{L}\p{M}\d]+', unicode: true);
+
+/// The words of a script that writes none apart: `繁體中文`.
+final RegExp _joined = RegExp(r'^\p{Script=Han}+$', unicode: true);
+
+String? _variantInWords(String text, String code) {
+  final written = {
+    for (final word in _wordsAndNumbers.allMatches(text)) word[0]!,
+  };
+  final lowered = {for (final word in written) word.toLowerCase()};
+  for (final MapEntry(key: variant, value: names)
+      in (_variantWords[code] ?? const <String, List<String>>{}).entries) {
+    for (final name in names) {
+      final isSaid = _joined.hasMatch(name)
+          ? text.contains(name)
+          : lowered.contains(name) || written.contains(name);
+      if (isSaid) return variant;
+    }
+  }
+  return null;
 }
 
 /// Whether [tag] is in the language [preferred] names - both read by
@@ -233,18 +345,10 @@ bool isLanguage(String? tag, String? preferred) {
   return want != null && languageCodeOf(tag) == want;
 }
 
-/// libVLC's name for a track whose source declared its language: the source's
-/// own description and the language, `Hindi DD 5.1 - [Hindi]`, or a number and
-/// the language, `Track 2 - [Hindi]`.
+/// A name with the language declared behind it: the source's own description
+/// and the language, `Hindi DD 5.1 - [Hindi]`, or a number and the language,
+/// `Track 2 - [Hindi]`.
 final RegExp _declared = RegExp(r'^(.*) - \[([^\]]+)\]$');
-
-/// The language libVLC's brackets in a track's [name] declare, Hindi for
-/// `Track 2 - [Hindi]`, or null when the name has none or they name no
-/// language known here.
-String? languageCodeOfBrackets(String? name) {
-  final declared = _declared.firstMatch(name?.trim() ?? '');
-  return declared == null ? null : languageCodeOf(declared[2]);
-}
 
 /// The word a name leads with, past any brackets or punctuation.
 final RegExp _leadingWord = RegExp(
@@ -280,16 +384,14 @@ const Set<String> _everydayWords = {
 
 /// The language a track's name says it is in, or null when it names none.
 ///
-/// The engine's track list carries no language on any platform, so on a
-/// device the name is all a track has to say for itself - and it is said
-/// three ways:
+/// For a track that has no tag, whose name is all it has to say for itself. It
+/// is said three ways:
 ///
-///  * By libVLC, whenever the source declared a language: `Track 2 - [Hindi]`,
-///    or `Hindi (dub) - [English]` when the source gave a description too. The
-///    brackets are the declaration and the description is whatever its maker
-///    typed, so the brackets win - and the description is read only when they
-///    name no language known here.
-///  * By the source alone: `Hindi DD 5.1`, or a name in the language's own
+///  * In brackets at the end: `Track 2 - [Hindi]`, or
+///    `Hindi (dub) - [English]`. The brackets are a declaration and what is
+///    before them is whatever its maker typed, so the brackets win - and the
+///    rest is read only when they name no language known here.
+///  * In words: `Hindi DD 5.1`, or a name in the language's own
 ///    script, `ಕನ್ನಡ`. Read as [languageCodeOf] reads any text.
 ///  * By a release group's shorthand: `Tam 5.1`, `Hin - AAC`. Only a leading
 ///    three-letter code counts. Two letters - the `Hi` of `Hi-Res Audio` - and

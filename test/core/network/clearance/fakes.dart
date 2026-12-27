@@ -72,11 +72,19 @@ class FakePage implements CheckPage {
     this.clearsOnReload = false,
     this.timedCheck = const Step.check(),
     this.timeline,
+    this.stepsAfterTap,
+    this.browser,
   });
 
   /// What the page shows by time since [load]: each step from its time on.
   /// Takes the place of [steps].
   final List<(Duration, Step)>? timeline;
+
+  /// What the page plays from its first tap on, one step per [glance], the
+  /// last repeating, in place of [steps]: a check that passes into another
+  /// because it was tapped, whenever the tap comes. Unlike [timeline] it does
+  /// not depend on how fast the solver polls.
+  final List<Step>? stepsAfterTap;
 
   Step get _timelineStep {
     final since = DateTime.now().difference(_loadedAt ?? DateTime.now());
@@ -125,6 +133,9 @@ class FakePage implements CheckPage {
       clearsOnReload && loads >= 2;
 
   final List<Step> steps;
+
+  /// The steps being played: [steps], then [stepsAfterTap] once tapped.
+  late List<Step> _script = steps;
   final String agent;
 
   /// The domain its cookies are set for.
@@ -146,6 +157,9 @@ class FakePage implements CheckPage {
   /// What [evaluate] answers; `null` when not given.
   final Future<String> Function(String script)? onEvaluate;
   int _at = -1;
+
+  /// How many times it was looked at.
+  int get looks => _at + 1;
   String? loaded;
   Map<String, String>? loadedHeaders;
   bool disposed = false;
@@ -157,7 +171,7 @@ class FakePage implements CheckPage {
   /// Plays [event] as the page's own: a request it made, or its renderer ending.
   void emit(BrowserEvent event) => _events.add(event);
 
-  Step get _step => steps[_at.clamp(0, steps.length - 1)];
+  Step get _step => _script[_at.clamp(0, _script.length - 1)];
 
   @override
   Future<void> load(
@@ -215,7 +229,7 @@ class FakePage implements CheckPage {
         : clearsAfter != null
         ? (_timedClear ? 'timed' : null)
         : _at < 0
-        ? steps.first.clearance
+        ? _script.first.clearance
         : _step.clearance;
     return [
       if (value != null)
@@ -253,8 +267,14 @@ class FakePage implements CheckPage {
   }
 
   @override
-  Future<void> tap(double x, double y) async =>
-      taps.add((x: x, y: y, at: DateTime.now().difference(_loadedAt!)));
+  Future<void> tap(double x, double y) async {
+    final after = stepsAfterTap;
+    if (after != null && taps.isEmpty) {
+      _script = after;
+      _at = -1;
+    }
+    taps.add((x: x, y: y, at: DateTime.now().difference(_loadedAt!)));
+  }
 
   @override
   Future<WidgetBox?> widgetBox() async {
@@ -263,8 +283,9 @@ class FakePage implements CheckPage {
     return widget;
   }
 
+  /// A page of the platform's browser, for a test that shows the real sheet.
   @override
-  ChallengeBrowser? get browser => null;
+  final ChallengeBrowser? browser;
 
   @override
   Future<void> dispose() async => disposed = true;
@@ -335,12 +356,55 @@ class _Counted implements CheckPage {
   Future<WidgetBox?> widgetBox() => _page.widgetBox();
 
   @override
-  ChallengeBrowser? get browser => null;
+  ChallengeBrowser? get browser => _page.browser;
 
   @override
   Future<void> dispose() async {
     if (_page.disposed) return;
     _factory.open--;
     await _page.dispose();
+  }
+}
+
+/// The check sheets that opened. The person leaves each at once, as [how]
+/// says; with [stay], when the test does ([leave]).
+final class FakeSheets {
+  bool stay = false;
+  ChallengeSheetResult how = ChallengeSheetResult.closed;
+
+  /// The site of each sheet that opened, in order.
+  final sites = <String>[];
+
+  /// Completed when the check in the sheet open now clears: a real sheet
+  /// closes by itself then.
+  late Future<void> cleared;
+  bool isCleared = false;
+  Completer<ChallengeSheetResult>? _left;
+
+  Future<ChallengeSheetResult> present({
+    required CheckPage page,
+    required String site,
+    required Future<void> cleared,
+  }) {
+    sites.add(site);
+    isCleared = false;
+    this.cleared = cleared.then((_) => isCleared = true);
+    if (!stay) return Future.value(how);
+    return (_left = Completer()).future;
+  }
+
+  /// The person leaves the sheet open now.
+  void leave([ChallengeSheetResult how = ChallengeSheetResult.closed]) =>
+      _left!.complete(how);
+}
+
+/// Waits until [done] holds, for at most 10 s.
+Future<void> until(FutureOr<bool> Function() done) async {
+  final watch = Stopwatch()..start();
+  while (!await done()) {
+    if (watch.elapsed > const Duration(seconds: 10)) {
+      throw StateError('it never happened');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }

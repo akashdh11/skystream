@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/hls: tell the caller what the playlist says
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the file it changes. For FFmpeg n9.1.
+
+A playlist without its last line is a channel, a film that is still being made,
+or one whose server forgot that line. Whoever only gets the packets can't tell
+them apart for long: a channel was called live after a minute at best, and such a
+film had no length until it was nearly over.
+
+The playlist knows more. A channel drops its first parts, so the number of its
+first one grows. A film's list doesn't change. So the format's metadata has an
+entry "hls_list" now: which playlist it is, the number of its first part, how many
+there are, how long they are together, the target duration, whether the last line
+is there, whether its first parts went away since the open, how many aren't read to
+their end yet, and how often a playlist was fetched. It changes with each fetch and
+when the last part is begun, and AVFMT_EVENT_FLAG_METADATA_UPDATED says so. Nothing
+else is different.
+
+Its test: test/engine/real_lists_test.dart, on a real mpv.
+---
+ libavformat/hls.c | 63 +++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 61 insertions(+), 2 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index ddd5fe5..6ec3fa3 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -192,6 +192,12 @@ struct playlist {
+     /* See place_in_playlist() and read_subtitle_packet(). */
+     int64_t placed_seq_no, placed_from, placed_at, film_was_at;
+ 
++    /* Changed for SkyStream, 2026-12-26: the lowest start_seq_no it has had, and
++     * whether the caller knows that its last segment is being read, see
++     * tell_list() */
++    int64_t first_seq_no;
++    int told_last;
++
+     /* Some HLS streams repeat the current timed-ID3 metadata at every segment
+      * boundary so late-joining clients get a fresh copy. Track the last seen
+      * value to avoid raising AVSTREAM_EVENT_FLAG_METADATA_UPDATED spuriously
+@@ -283,6 +289,7 @@ typedef struct HLSContext {
+     int http_multiple;
+     int http_seekable;
+     int seg_max_retry;
++    unsigned list_fetches; /* see tell_list() */
+     AVIOContext *playlist_pb;
+     HLSCryptoContext  crypto_ctx;
+ } HLSContext;
+@@ -422,6 +429,8 @@ static struct playlist *new_playlist(HLSContext *c, const char *url,
+     pls->first_read_seq_no = -1;
+     pls->placed_seq_no = -1;
+     pls->film_was_at = -1;
++    pls->first_seq_no = INT64_MAX;
++    pls->index = c->n_playlists;
+ 
+     pls->is_id3_timestamped = -1;
+     pls->id3_mpegts_timestamp = AV_NOPTS_VALUE;
+@@ -1352,6 +1361,46 @@ fail:
+     return ret;
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: the caller only learns of the packets, and
++ * they don't say whether a playlist without its last line is a channel, or a film
++ * that lacks it. So it gets what the playlist says, at the open and each time it
++ * was fetched again: as metadata, since that is told of when it changes. Only of
++ * a variant's own playlist: one of a rendition may be of another length. And with
++ * that playlist's own number, since two qualities needn't come to the same length.
++ * "dropped" is whether its first segments went away since the film was opened: a
++ * number above 1 says nothing by itself, since a film may count from any. "left" is
++ * how many segments aren't read to their end yet. It is told once more when the last
++ * one is begun: behind that the reader waits for more, and until it comes the caller
++ * hears nothing. */
++static void tell_list(HLSContext *c, struct playlist *pls, int64_t left,
++                      int is_fetched)
++{
++    char text[200];
++    int64_t length = 0;
++    int i;
++
++    pls->told_last = left <= 1;
++    for (i = 0; i < c->n_variants; i++)
++        if (c->variants[i]->n_playlists && c->variants[i]->playlists[0] == pls)
++            break;
++    if (i == c->n_variants || !pls->n_segments)
++        return;
++    for (i = 0; i < pls->n_segments; i++)
++        length = av_sat_add64(length, pls->segments[i]->duration);
++    pls->first_seq_no = FFMIN(pls->first_seq_no, pls->start_seq_no);
++    c->list_fetches += is_fetched;
++    snprintf(text, sizeof(text),
++             "index=%d first=%"PRId64" parts=%d length=%.3f target=%.3f ends=%d "
++             "dropped=%d left=%d fetches=%u",
++             pls->index, pls->start_seq_no, pls->n_segments,
++             length / (double)AV_TIME_BASE,
++             pls->target_duration / (double)AV_TIME_BASE, pls->finished,
++             pls->start_seq_no > pls->first_seq_no,
++             (int)av_clip64(left, 0, pls->n_segments), c->list_fetches);
++    if (av_dict_set(&c->ctx->metadata, "hls_list", text, 0) >= 0)
++        c->ctx->event_flags |= AVFMT_EVENT_FLAG_METADATA_UPDATED;
++}
++
+ static struct segment *current_segment(struct playlist *pls)
+ {
+     int64_t n = pls->cur_seq_no - pls->start_seq_no;
+@@ -1876,6 +1925,7 @@ reload:
+                     v->last_load_time = av_gettime_relative();
+                 return ret;
+             }
++            tell_list(c, v, v->start_seq_no + v->n_segments - v->cur_seq_no, 1);
+             /* If we need to reload the playlist again below (if
+              * there's still no more segments), switch to a reload
+              * interval of half the target duration. */
+@@ -2006,6 +2056,9 @@ restart:
+         return copy_size;
+     }
+ 
++    if (!v->finished && v->told_last != !next_segment(v))
++        tell_list(c, v, v->start_seq_no + v->n_segments - v->cur_seq_no, 0);
++
+     seg = current_segment(v);
+     ret = read_from_url(v, seg, buf, buf_size);
+     if (ret > 0) {
+@@ -2361,9 +2414,11 @@ static int64_t select_cur_seq_no(HLSContext *c, struct playlist *pls)
+     int64_t seq_no;
+ 
+     if (!pls->finished && !c->first_packet &&
+-        av_gettime_relative() - pls->last_load_time >= default_reload_interval(pls))
++        av_gettime_relative() - pls->last_load_time >= default_reload_interval(pls)) {
+         /* reload the playlist since it was suspended */
+-        parse_playlist(c, pls->url, pls, NULL);
++        if (parse_playlist(c, pls->url, pls, NULL) >= 0)
++            tell_list(c, pls, pls->n_segments, 1);
++    }
+ 
+     /* If playback is already in progress (we are just selecting a new
+      * playlist) and this is a complete file, find the matching segment
+@@ -2627,8 +2682,12 @@ static int hls_read_header(AVFormatContext *s)
+             av_log(s, AV_LOG_WARNING, "Empty segment [%s]\n", c->playlists[i]->url);
+             c->playlists[i]->broken = 1;
+         }
++        c->playlists[i]->first_seq_no = c->playlists[i]->start_seq_no;
+     }
+ 
++    for (i = 0; i < c->n_variants && !c->list_fetches; i++)
++        tell_list(c, c->variants[i]->playlists[0], INT_MAX, 1);
++
+     /* Calculate the total duration of the stream if all segments are
+      * available (finished or EVENT playlists). */
+     if (c->variants[0]->playlists[0]->finished ||

@@ -1,0 +1,676 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] demux: read on from the film's place when a track is switched
+ on
+
+Written for SkyStream, 2026-12-26, and under the LGPL, version 2.1 or later,
+like the files it changes. For mpv 0.42.0.
+
+Who picks a subtitle or another sound in the middle of a film sees it stand
+still. mpv drops what it has loaded and reads again from the key frame before
+the place, for the new track's sake alone: the picture and the sound that go
+on throw all of it away up to where they were. In a film with ten seconds
+between key frames, on a line half as fast again as the film, that is seven
+seconds. The line that is on doesn't show either before it was read again.
+
+A demuxer can now do better in demuxer_desc.refresh(), which only has to bring
+the last packet of the picture and the sound once more, and what the new track
+needs. If it can't, or for a new picture, all is as before.
+
+- Matroska: its cues know key frames only, so it remembers up to 4096 places of
+  what it has read, four for a second, and goes on from there in the middle of
+  a cluster. Of each subtitle, selected or not, it remembers the last 1024
+  blocks. Those that are on and began up to ten seconds earlier are fetched
+  alone. If the server took longer for that than what lies between would take
+  at the best speed there was, mpv reads on instead of asking once more. After
+  a jump to where the file wasn't read it begins anew, and for the first
+  seconds after it a pick may go the old way.
+- MP4: the file lists all samples, so FFmpeg is asked for the one at the place,
+  key frame or not. Its buffer is emptied first if it would make it go back by
+  up to 8 MB more. Other files of FFmpeg's, streams too, are as before.
+
+If a demuxer lands behind a packet that was still wanted, demux.c notices it by
+the first one that comes and does the old seek, so nothing is ever missing.
+
+A line that comes while the film is paused or waits for data is drawn at once:
+until now it came with the next picture. That is the change in player/.
+
+test/engine/real_refresh_test.dart has it on a real mpv.
+---
+ demux/demux.c      |  82 +++++++++++++++-
+ demux/demux.h      |  16 ++++
+ demux/demux_lavf.c |  35 +++++++
+ demux/demux_mkv.c  | 233 ++++++++++++++++++++++++++++++++++++++++++++-
+ player/playloop.c  |   6 +-
+ player/sub.c       |   5 +
+ 6 files changed, 370 insertions(+), 7 deletions(-)
+
+diff --git a/demux/demux.c b/demux/demux.c
+index 5d1196e..fbd2298 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -249,6 +249,10 @@ struct demux_internal {
+                                 // by demux_read_interrupted()
+     int seek_flags;             // flags for next seek (if seeking==true)
+     double seek_pts;
++    /* Changed for SkyStream, 2026-12-26: see demuxer_desc.refresh. */
++    struct demux_refresh refresh; // if seek_flags has SEEK_REFRESH
++    bool refreshed;             // the last seek was one by desc->refresh()
++    uint64_t top_speed;         // the highest bytes_per_second there was
+ 
+     // (fields for debugging)
+     double seeking_in_progress; // low level seek state
+@@ -333,6 +337,9 @@ struct demux_cached_range {
+     int num_metadata;
+ };
+ 
++/* Changed for SkyStream, 2026-12-26: only in demux_internal.seek_flags. */
++#define SEEK_REFRESH  (1 << 16)
++
+ #define QUEUE_INDEX_SIZE_MASK(queue) ((queue)->index_size - 1)
+ 
+ // Access the idx-th entry in the given demux_queue.
+@@ -2150,6 +2157,20 @@ static void record_packet(struct demux_internal *in, struct demux_packet *dp)
+         write_dump_packet(in, dp);
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: desc->refresh() began behind a packet that
++ * was still wanted. Go back as without it. What came since doesn't come twice. */
++static void refresh_by_seek(struct demux_internal *in)
++{
++    MP_VERBOSE(in, "refresh began too late, seeking to %f\n", in->seek_pts);
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *ds = in->streams[n]->ds;
++        ds->refreshing = ds->selected && (ds->queue->last_pos != -1 ||
++                                          ds->queue->last_dts != MP_NOPTS_VALUE);
++    }
++    in->seeking = true;
++    in->seek_flags = SEEK_HR;
++}
++
+ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+ {
+     struct demux_stream *ds = stream ? stream->ds : NULL;
+@@ -2177,6 +2198,7 @@ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+     struct demux_queue *queue = ds->queue;
+ 
+     bool drop = !ds->selected || in->seeking || ds->sh->attached_picture;
++    bool first = queue->last_pos_fixup < 0; // since the last seek
+ 
+     if (!drop) {
+         // If libavformat splits packets, some packets will have pos unset, so
+@@ -2191,15 +2213,25 @@ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+         // Resume reading once the old position was reached (i.e. we start
+         // returning packets where we left off before the refresh).
+         // If it's the same position, drop, but continue normally next time.
++        bool behind = false;
+         if (queue->correct_dts) {
+             ds->refreshing = dp->dts < queue->last_dts;
++            behind = dp->dts > queue->last_dts;
+         } else if (queue->correct_pos) {
+             ds->refreshing = dp->pos < queue->last_pos;
++            behind = dp->pos > queue->last_pos;
+         } else {
+             ds->refreshing = false; // should not happen
+             MP_WARN(in, "stream %d: demux refreshing failed\n", ds->index);
+         }
+-        drop = true;
++        /* Changed for SkyStream, 2026-12-26: desc->refresh() begins so near that
++         * the last line of a subtitle may not come again, but only the next one,
++         * which is new. Of a picture or a sound the last packet has to come. */
++        drop = !in->refreshed || !behind;
++        if (!drop && first && stream->type != STREAM_SUB) {
++            refresh_by_seek(in);
++            drop = true;
++        }
+     }
+ 
+     if (drop) {
+@@ -2603,17 +2635,21 @@ static void execute_nav_refresh(struct demux_internal *in)
+ 
+ static void execute_seek(struct demux_internal *in)
+ {
+-    int flags = in->seek_flags;
++    int flags = in->seek_flags & ~SEEK_REFRESH;
+     double pts = in->seek_pts;
++    /* Changed for SkyStream, 2026-12-26: try desc->refresh() first. */
++    bool refresh = in->seek_flags & SEEK_REFRESH;
++    struct demux_refresh r = in->refresh;
+     in->eof = false;
+     in->seeking = false;
+     in->seeking_in_progress = pts;
+     in->demux_ts = MP_NOPTS_VALUE;
+     in->low_level_seeks += 1;
+     in->after_seek = true;
+-    in->after_seek_to_start =
++    bool to_start =
+         !(flags & (SEEK_FORWARD | SEEK_FACTOR)) &&
+         pts <= in->d_thread->start_time;
++    in->after_seek_to_start = to_start && !refresh;
+ 
+     for (int n = 0; n < in->num_streams; n++)
+         in->streams[n]->ds->queue->last_pos_fixup = -1;
+@@ -2625,13 +2661,17 @@ static void execute_seek(struct demux_internal *in)
+ 
+     MP_VERBOSE(in, "execute seek (to %f flags %d)\n", pts, flags);
+ 
+-    if (in->d_thread->desc->seek)
++    refresh = refresh && in->d_thread->desc->refresh(in->d_thread, &r);
++    if (!refresh && in->d_thread->desc->seek)
+         in->d_thread->desc->seek(in->d_thread, pts, flags);
+ 
+     MP_VERBOSE(in, "seek done\n");
+ 
+     mp_mutex_lock(&in->lock);
+ 
++    in->refreshed = refresh;
++    in->after_seek_to_start = to_start && !refresh;
++
+     in->seeking_in_progress = MP_NOPTS_VALUE;
+ }
+ 
+@@ -4205,14 +4245,26 @@ static void initiate_refresh_seek(struct demux_internal *in,
+ 
+     bool normal_seek = true;
+     bool refresh_possible = true;
++    /* Changed for SkyStream, 2026-12-26: what desc->refresh() has to bring. A
++     * picture that hasn't begun needs its key frame, and so a seek. */
++    struct demux_refresh r = {.pos = INT64_MAX, .dts = INFINITY};
++    bool new_video = false;
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds = in->streams[n]->ds;
+ 
+         if (!ds->selected)
+             continue;
+ 
+-        if (ds->type == STREAM_VIDEO || ds->type == STREAM_AUDIO)
++        if (ds->type == STREAM_VIDEO || ds->type == STREAM_AUDIO) {
+             start_ts = MP_PTS_MIN(start_ts, ds->base_ts);
++            if (ds->last_ret_pos != -1 || ds->last_ret_dts != MP_NOPTS_VALUE) {
++                r.pos = MPMIN(r.pos, ds->last_ret_pos);
++                r.dts = MPMIN(r.dts, ds->last_ret_dts);
++            } else {
++                new_video |= ds->type == STREAM_VIDEO;
++                r.new_audio |= ds->type == STREAM_AUDIO;
++            }
++        }
+ 
+         // If there were no other streams selected, we can use a normal seek.
+         normal_seek &= stream == ds;
+@@ -4258,12 +4310,20 @@ static void initiate_refresh_seek(struct demux_internal *in,
+             update_seek_ranges(in->current_range);
+         }
+ 
++        r.pts = start_ts;
++        r.speed = in->top_speed;
+         start_ts -= 1.0; // small offset to get correct overlap
+     }
+ 
+     MP_VERBOSE(in, "refresh seek to %f\n", start_ts);
+     in->seeking = true;
+     in->seek_flags = SEEK_HR;
++    if (!normal_seek && demux->desc->refresh && !in->back_demuxing &&
++        !new_video && (r.new_audio || r.pos != INT64_MAX))
++    {
++        in->seek_flags |= SEEK_REFRESH;
++        in->refresh = r;
++    }
+     in->seek_pts = start_ts;
+ }
+ 
+@@ -4414,6 +4474,16 @@ bool demux_stream_is_selected(struct sh_stream *stream)
+     return r;
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: for demuxer_desc.refresh. The position of
++ * the last packet that was taken of the stream, -1 if none was. */
++int64_t demux_stream_last_pos(struct sh_stream *stream)
++{
++    mp_mutex_lock(&stream->ds->in->lock);
++    int64_t r = stream->ds->last_ret_pos;
++    mp_mutex_unlock(&stream->ds->in->lock);
++    return r;
++}
++
+ // Return true if the last EOF returned for the stream was a lazy one, i.e. the
+ // demuxer could still read: the stream is not eager (sparse video, subtitles,
+ // a stream absent from the current data), or it was starved by a queue
+@@ -4581,6 +4651,8 @@ static void update_cache(struct demux_internal *in)
+         double speed = bytes / (diff / (double)MP_TIME_S_TO_NS(1));
+         in->bytes_per_second = 0.5 * in->speed_query_prev_sample +
+                                0.5 * speed;
++        /* Changed for SkyStream, 2026-12-26: for demuxer_desc.refresh. */
++        in->top_speed = MPMAX(in->top_speed, in->bytes_per_second);
+         in->speed_query_prev_sample = speed;
+     }
+     // The idea is to update as long as there is "activity".
+diff --git a/demux/demux.h b/demux/demux.h
+index d1d18ee..3bdba9d 100644
+--- a/demux/demux.h
++++ b/demux/demux.h
+@@ -129,6 +129,17 @@ enum demux_event {
+ struct demuxer;
+ struct timeline;
+ 
++/* Changed for SkyStream, 2026-12-26: what demuxer_desc.refresh has to bring. */
++struct demux_refresh {
++    double pts;     // from where on the streams that were just selected are wanted
++    // Of the last packet that was taken of the picture or the sound, whichever
++    // is further behind. They go on after it, so it has to come once more.
++    int64_t pos;    // -1: unknown, INT64_MAX: none goes on
++    double dts;     // MP_NOPTS_VALUE: unknown, INFINITY: none goes on
++    bool new_audio; // a sound was just selected
++    double speed;   // the most bytes that came in a second so far
++};
++
+ /**
+  * Demuxer description structure
+  */
+@@ -152,6 +163,10 @@ typedef struct demuxer_desc {
+     void (*nav_refresh)(struct demuxer *demuxer);
+     void (*close)(struct demuxer *demuxer);
+     void (*seek)(struct demuxer *demuxer, double rel_seek_secs, int flags);
++    /* Changed for SkyStream, 2026-12-26: optional. Go back for a track that was
++     * just selected, as little as possible: the decoders of the others go on, so
++     * it needs no key frame. If it returns false, seek() is called instead. */
++    bool (*refresh)(struct demuxer *demuxer, const struct demux_refresh *r);
+     void (*switched_tracks)(struct demuxer *demuxer);
+     // See timeline.c
+     void (*load_timeline)(struct timeline *tl);
+@@ -309,6 +324,7 @@ int demux_read_packet_async(struct sh_stream *sh, struct demux_packet **out_pkt)
+ int demux_read_packet_async_until(struct sh_stream *sh, double min_pts,
+                                   struct demux_packet **out_pkt);
+ bool demux_stream_is_selected(struct sh_stream *stream);
++int64_t demux_stream_last_pos(struct sh_stream *stream);
+ bool demux_stream_eof_is_lazy(struct sh_stream *stream);
+ bool demux_stream_has_packets(struct sh_stream *stream);
+ void demux_set_stream_wakeup_cb(struct sh_stream *sh,
+diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
+index b4ae84f..e902512 100644
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -2007,6 +2007,40 @@ static void demux_seek_lavf(demuxer_t *demuxer, double seek_pts, int flags)
+     update_read_stats(demuxer);
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: an MP4 file says where each sample of each
++ * track is, so every track can begin at its own one, key frame or not. */
++static bool demux_refresh_lavf(demuxer_t *demuxer, const struct demux_refresh *r)
++{
++    lavf_priv_t *priv = demuxer->priv;
++
++    if (!matches_avinputformat_name(priv, "mp4") || r->dts == MP_NOPTS_VALUE)
++        return false;
++
++    // A little earlier, for what a decoder or a parser needs to get going.
++    double pts = MPMIN(r->pts, r->dts) - 0.25;
++    MP_VERBOSE(demuxer, "refresh from %f\n", pts);
++
++    // If that is a little before what FFmpeg's buffer holds, avio_seek() would
++    // go back by half the buffer more, which is up to 8 MB. Not if it is empty.
++    AVIOContext *pb = priv->avfc->pb;
++    int64_t held = avio_tell(pb) - (pb->buf_ptr - pb->buffer);
++    for (int n = 0; n < priv->avfc->nb_streams; n++) {
++        AVStream *st = priv->avfc->streams[n];
++        const AVIndexEntry *e = avformat_index_get_entry_from_timestamp(st,
++            (pts - 0.5) / av_q2d(st->time_base), AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
++        if (st->discard != AVDISCARD_ALL && e && e->pos < held)
++            pb->buf_ptr = pb->buf_end = pb->buffer;
++    }
++
++    if (av_seek_frame(priv->avfc, -1, pts * AV_TIME_BASE,
++                      AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY) < 0)
++        return false;
++
++    reset_dovi_split_state(demuxer);
++    update_read_stats(demuxer);
++    return true;
++}
++
+ static void demux_lavf_switched_tracks(struct demuxer *demuxer)
+ {
+     select_tracks(demuxer, 0);
+@@ -2055,5 +2089,6 @@ const demuxer_desc_t demuxer_desc_lavf = {
+     .drop_buffers = demux_drop_buffers_lavf,
+     .close = demux_close_lavf,
+     .seek = demux_seek_lavf,
++    .refresh = demux_refresh_lavf,
+     .switched_tracks = demux_lavf_switched_tracks,
+ };
+diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
+index d3e565e..5586137 100644
+--- a/demux/demux_mkv.c
++++ b/demux/demux_mkv.c
+@@ -52,6 +52,7 @@
+ #include "options/m_option.h"
+ #include "options/options.h"
+ #include "misc/bstr.h"
++#include "osdep/timer.h"
+ #include "stream/stream.h"
+ #include "video/csputils.h"
+ #include "video/mp_image.h"
+@@ -167,6 +168,10 @@ typedef struct mkv_track {
+     /* latest added index entry for this track */
+     size_t last_index_entry;
+ 
++    /* Changed for SkyStream, 2026-12-26: of a subtitle, where its blocks are. */
++    struct mkv_place *lines;
++    int num_lines;
++
+     AVDOVIDecoderConfigurationRecord *dovi_config;
+     bstr hvce;
+     struct mp_dovi_split *dovi_split;
+@@ -178,6 +183,22 @@ typedef struct mkv_index {
+     uint64_t filepos; // position of the cluster which contains the packet
+ } mkv_index_t;
+ 
++/* Changed for SkyStream, 2026-12-26: a block that was read, and what is needed to
++ * go on there. */
++struct mkv_place {
++    int64_t pos; // where its element begins
++    uint64_t cluster_start, cluster_end;
++    int64_t cluster_tc;
++    int64_t tc;  // of picture and sound: no later block has a lower one
++    int64_t end; // of a subtitle: when it goes, INT64_MAX if it doesn't say
++    bool goes_on; // of a subtitle: it changes what the block before it shows
++};
++
++#define MAX_PLACES 4096
++#define MAX_LINES 1024
++#define MAX_LINE_SECS 10 // go back no further for a line that is on
++#define NEAR_BYTES (512 * 1024) // reading so much is faster than a request
++
+ struct block_info {
+     uint64_t duration;
+     bool simple, keyframe, duration_known;
+@@ -239,6 +260,12 @@ typedef struct mkv_demuxer {
+     struct demux_packet **packets;
+     int num_packets;
+ 
++    /* Changed for SkyStream, 2026-12-26: the part of the file that was read in one
++     * go, up to now, and places in it, four in a second of the film. */
++    int64_t passed_start, passed_end;
++    struct mkv_place *places;
++    int num_places;
++
+     bool probably_webm_dash_init;
+ } mkv_demuxer_t;
+ 
+@@ -3065,6 +3092,74 @@ static void index_block(demuxer_t *demuxer, struct block_info *block)
+     }
+ }
+ 
++/* Changed for SkyStream, 2026-12-26: append to a list of places. A full one loses
++ * its older half, and with it the file up to there counts as not read. */
++static void add_place(mkv_demuxer_t *mkv_d, void *parent, struct mkv_place **list,
++                      int *num, int max, struct mkv_place *place)
++{
++    if (*num == max) {
++        *num = max / 2;
++        memmove(*list, *list + max - *num, *num * sizeof(**list));
++        mkv_d->passed_start = MPMAX(mkv_d->passed_start, (*list)[0].pos);
++    }
++    MP_TARRAY_APPEND(parent, *list, *num, *place);
++}
++
++/* Changed for SkyStream, 2026-12-26: remember a block that was just read, whether
++ * its track is selected or not, for demux_mkv_refresh(). pos is its element's. */
++static void remember_block(demuxer_t *demuxer, struct block_info *block, int64_t pos)
++{
++    mkv_demuxer_t *mkv_d = demuxer->priv;
++    mkv_track_t *track = block->track;
++
++    if (pos < mkv_d->passed_end)
++        return; // read again
++    mkv_d->passed_end = stream_tell(demuxer->stream);
++
++    struct mkv_place place = {
++        .pos = pos,
++        .cluster_start = mkv_d->cluster_start,
++        .cluster_end = mkv_d->cluster_end,
++        .cluster_tc = mkv_d->cluster_tc,
++        .tc = MPMAX(block->timecode, 0),
++        .end = INT64_MAX,
++    };
++
++    if (track->type == MATROSKA_TRACK_SUBTITLE) {
++        if (track->codec_id && !strcmp(track->codec_id, "S_HDMV/PGS")) {
++            // It stays until the next one, which may be empty, or change only
++            // the colors. Its first part says so: see pgssubdec.c in FFmpeg.
++            bstr raw = {block->laces[0]->data, block->laces[0]->size};
++            bstr data = demux_mkv_decode(mp_null_log, track, raw, 1);
++            if (data.len > 13 && data.start[0] == 0x16) {
++                bool empty = !data.start[13];
++                place.goes_on = !empty && !(data.start[10] & 0xC0);
++                if (empty)
++                    place.end = place.tc;
++            }
++            talloc_free_children(track->parser_tmp);
++        } else if (block->duration && block->duration < INT64_MAX - place.tc) {
++            place.end = place.tc + block->duration;
++        }
++        add_place(mkv_d, track, &track->lines, &track->num_lines, MAX_LINES, &place);
++    } else if (track->type == MATROSKA_TRACK_VIDEO ||
++               track->type == MATROSKA_TRACK_AUDIO)
++    {
++        // Pictures aren't in the order of their time, and sound may lag behind.
++        // (Only so far back, or a broken file could take forever.)
++        int n = mkv_d->num_places;
++        for (int i = n - 1; i >= 0 && i >= n - 64; i--) {
++            if (mkv_d->places[i].tc <= place.tc)
++                break;
++            mkv_d->places[i].tc = place.tc;
++        }
++        if (!n || place.tc - mkv_d->places[n - 1].tc >= 250000000) {
++            add_place(mkv_d, mkv_d, &mkv_d->places, &mkv_d->num_places, MAX_PLACES,
++                      &place);
++        }
++    }
++}
++
+ static int read_block(demuxer_t *demuxer, int64_t end, struct block_info *block)
+ {
+     mkv_demuxer_t *mkv_d = (mkv_demuxer_t *) demuxer->priv;
+@@ -3338,10 +3433,19 @@ static int read_next_block_into_queue(demuxer_t *demuxer)
+     mkv_demuxer_t *mkv_d = (mkv_demuxer_t *) demuxer->priv;
+     stream_t *s = demuxer->stream;
+     struct block_info block = {0};
++    int64_t start_filepos = stream_tell(s);
++
++    /* Changed for SkyStream, 2026-12-26: a seek to where the file wasn't read. */
++    if (start_filepos < mkv_d->passed_start || start_filepos > mkv_d->passed_end) {
++        mkv_d->passed_start = mkv_d->passed_end = start_filepos;
++        mkv_d->num_places = 0;
++        for (int i = 0; i < mkv_d->num_tracks; i++)
++            mkv_d->tracks[i]->num_lines = 0;
++    }
+ 
+     while (1) {
+         while (stream_tell(s) < mkv_d->cluster_end) {
+-            int64_t start_filepos = stream_tell(s);
++            start_filepos = stream_tell(s);
+             switch (ebml_read_id(s)) {
+             case MATROSKA_ID_TIMECODE: {
+                 uint64_t num;
+@@ -3428,6 +3532,7 @@ static int read_next_block_into_queue(demuxer_t *demuxer)
+ 
+ add_block:
+     index_block(demuxer, &block);
++    remember_block(demuxer, &block, start_filepos);
+     MP_TARRAY_APPEND(mkv_d, mkv_d->blocks, mkv_d->num_blocks, block);
+     return 1;
+ }
+@@ -3696,6 +3801,131 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
+     mkv_d->a_skip_preroll = mkv_d->a_skip_to_keyframe;
+ }
+ 
++static bool seek_to_place(demuxer_t *demuxer, struct mkv_place *place)
++{
++    mkv_demuxer_t *mkv_d = demuxer->priv;
++    mkv_d->cluster_start = place->cluster_start;
++    mkv_d->cluster_end = place->cluster_end;
++    mkv_d->cluster_tc = place->cluster_tc;
++    return stream_seek(demuxer->stream, place->pos);
++}
++
++/* Changed for SkyStream, 2026-12-26: go back for a track that was just selected.
++ * The cues know only key frames, but the file was read through this place, so it
++ * can go on in the middle of a cluster. The line that is on is fetched alone. */
++static bool demux_mkv_refresh(demuxer_t *demuxer, const struct demux_refresh *r)
++{
++    mkv_demuxer_t *mkv_d = demuxer->priv;
++    int64_t from = MPCLAMP(r->pts, 0, 1e9) * 1e9;
++    bool from_start = mkv_d->passed_start <= mkv_d->first_cluster;
++
++    int first = 0;
++    while (first < mkv_d->num_places &&
++           mkv_d->places[first].pos < mkv_d->passed_start)
++        first++;
++    if (first == mkv_d->num_places)
++        return false;
++
++    // The last place before the packet the picture and the sound go on after, and
++    // one more for a parser, which may hold back what it got.
++    int n = mkv_d->num_places - 1;
++    while (n >= first && mkv_d->places[n].pos > r->pos)
++        n--;
++    if (n > first)
++        n--;
++    // The new sound is wanted from a time on.
++    while (r->new_audio && n >= first && mkv_d->places[n].tc > from - 250000000)
++        n--;
++    if (n < first && from_start)
++        n = first;
++    if (n < first)
++        return false;
++    struct mkv_place at = mkv_d->places[n];
++
++    struct { struct mkv_place first; int64_t last; mkv_track_t *track; } alone[8];
++    int num_alone = 0;
++    for (int i = 0; i < mkv_d->num_tracks; i++) {
++        mkv_track_t *track = mkv_d->tracks[i];
++        if (!demux_stream_is_selected(track->stream))
++            continue;
++        if (track->audio_buf) // RealAudio, whose blocks belong together
++            return false;
++        if (track->type != MATROSKA_TRACK_SUBTITLE)
++            continue;
++        int64_t last_pos = demux_stream_last_pos(track->stream);
++        if (last_pos < 0 && !from_start) {
++            // A line may have begun before the part that was read.
++            if (mkv_d->places[first].tc > from - 1000000000)
++                return false;
++            for (size_t k = 0; k < mkv_d->num_indexes; k++) {
++                mkv_index_t *cue = &mkv_d->indexes[k];
++                double tc = cue->timecode * (double)mkv_d->tc_scale;
++                double end = tc + cue->duration * (double)mkv_d->tc_scale;
++                if (cue->tnum == track->tnum && tc <= from && end > from &&
++                    cue->filepos < mkv_d->passed_start)
++                    return false;
++            }
++        }
++
++        int num_before = num_alone;
++        int64_t next = INT64_MAX;
++        for (int k = track->num_lines - 1; k >= 0; k--) {
++            struct mkv_place *line = &track->lines[k];
++            if (line->pos < mkv_d->passed_start || line->pos <= last_pos ||
++                line->tc < from - MAX_LINE_SECS * 1000000000LL)
++                break;
++            int64_t end = line->end == INT64_MAX ? next : line->end;
++            if (!line->goes_on)
++                next = line->tc;
++            if (line->pos >= at.pos || (last_pos < 0 && end <= from))
++                continue;
++            if (num_alone > num_before &&
++                alone[num_alone - 1].first.pos - line->pos < NEAR_BYTES)
++            {
++                alone[num_alone - 1].first = *line;
++            } else if (at.pos - line->pos < NEAR_BYTES ||
++                       num_alone == MP_ARRAY_SIZE(alone))
++            {
++                at = *line;
++            } else {
++                alone[num_alone].first = *line;
++                alone[num_alone].last = line->pos;
++                alone[num_alone++].track = track;
++            }
++        }
++    }
++
++    MP_VERBOSE(demuxer, "refresh from %"PRId64" in the cluster at %f\n", at.pos,
++               at.cluster_tc / 1e9);
++    mkv_seek_reset(demuxer);
++    mkv_d->v_skip_to_keyframe = mkv_d->a_skip_to_keyframe = 0;
++    mkv_d->subtitle_preroll = 0;
++    int64_t began = mp_time_ns();
++    bool one = num_alone == 1, read_on = false;
++    while (num_alone--) {
++        if (alone[num_alone].first.pos >= at.pos ||
++            !seek_to_place(demuxer, &alone[num_alone].first))
++            continue;
++        int64_t last = MPMIN(alone[num_alone].last, at.pos - 1);
++        while (stream_tell(demuxer->stream) <= last &&
++               read_next_block_into_queue(demuxer) == 1)
++        {
++            struct block_info *block = &mkv_d->blocks[mkv_d->num_blocks - 1];
++            if (block->track != alone[num_alone].track) {
++                free_block(block);
++                mkv_d->num_blocks--;
++            }
++        }
++        read_on = one && stream_tell(demuxer->stream) > last;
++    }
++    // A server that answers slowly: another request takes as long as this one, and
++    // what lies between may come sooner.
++    double took = MP_TIME_NS_TO_S(mp_time_ns() - began);
++    if (read_on && at.pos - stream_tell(demuxer->stream) < took * r->speed)
++        return true;
++    return seek_to_place(demuxer, &at);
++}
++
+ static void probe_last_timestamp(struct demuxer *demuxer, int64_t start_pos)
+ {
+     mkv_demuxer_t *mkv_d = demuxer->priv;
+@@ -3803,6 +4033,7 @@ const demuxer_desc_t demuxer_desc_matroska = {
+     .read_packet = demux_mkv_read_packet,
+     .close = mkv_free,
+     .seek = demux_mkv_seek,
++    .refresh = demux_mkv_refresh,
+     .load_timeline = build_ordered_chapter_timeline,
+ };
+ 
+diff --git a/player/playloop.c b/player/playloop.c
+index 0f9d5a9..88579cf 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -838,7 +838,11 @@ static void handle_update_subtitles(struct MPContext *mpctx)
+ 
+     for (int n = 0; n < mpctx->num_tracks; n++) {
+         struct track *track = mpctx->tracks[n];
+-        if (track->type == STREAM_SUB && !track->demuxer_ready) {
++        /* Changed for SkyStream, 2026-12-26: a line that comes while the film
++         * waits for data (paused_for_cache) is wanted at once as well. */
++        if (track->type == STREAM_SUB &&
++            (!track->demuxer_ready || mpctx->paused_for_cache))
++        {
+             update_subtitles(mpctx, mpctx->playback_pts);
+             break;
+         }
+diff --git a/player/sub.c b/player/sub.c
+index 294922a..820aab9 100644
+--- a/player/sub.c
++++ b/player/sub.c
+@@ -126,6 +126,11 @@ static bool update_subtitle(struct MPContext *mpctx, double video_pts,
+     bool sub_updated = false;
+     sub_read_packets(dec_sub, video_pts, mpctx->paused, &packets_read, &sub_updated);
+ 
++    /* Changed for SkyStream, 2026-12-26: in a pause no picture comes that would
++     * be drawn with the line, and a line from a server comes a little later. */
++    if (sub_updated && mpctx->paused)
++        osd_changed(mpctx->osd);
++
+     double osd_pts = osd_get_force_video_pts(mpctx->osd);
+ 
+     // Check if we need to update subtitles for these special cases. Always

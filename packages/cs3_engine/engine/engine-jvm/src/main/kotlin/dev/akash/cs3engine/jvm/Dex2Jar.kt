@@ -14,11 +14,16 @@ import com.googlecode.d2j.reader.BaseDexFileReader
 import com.googlecode.d2j.reader.DexFileReader
 import com.googlecode.d2j.reader.MultiDexFileReader
 import com.googlecode.dex2jar.ir.IrMethod
+import dev.akash.cs3engine.jvm.ir.CopiesGone
+import dev.akash.cs3engine.jvm.ir.OutOfSsa
+import dev.akash.cs3engine.jvm.ir.Registers
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.MethodTooLargeException
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.CodeSizeEvaluator
 import org.objectweb.asm.tree.MethodNode
 import java.io.File
 import java.io.IOException
@@ -27,7 +32,9 @@ import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -48,6 +55,10 @@ import java.util.zip.ZipOutputStream
  * Converting is most of a plugin's load time without a JIT (iOS: a median of 2 s, up to
  * minutes). Methods convert independently, so they are spread over a few threads, which every
  * plugin being converted shares; a class is written out once its methods are done.
+ *
+ * What can't be converted costs as little as it can: a method that is too big, for the heap or for a class file, is
+ * stood in for by one that says so when it is called ([Memory], the lean steps in `ir`, and [again] are Streamlah's,
+ * GPL-3.0, commit 24f3f89). An extension doesn't load at all with one of its classes missing.
  */
 internal object Dex2Jar {
     /**
@@ -58,6 +69,12 @@ internal object Dex2Jar {
 
     /** Entries no load has used for this long are deleted: plugins get updated and removed. */
     private const val UNUSED_DAYS = 60L
+
+    /** How often an extension that lost whole classes to a full heap is converted before it is left at that. */
+    private const val TRIES = 3
+
+    /** The most bytes of code a method of a class file can have. */
+    private const val MOST_CODE = 65535
 
     private const val JAR = "classes.jar"
     private const val META = "meta.properties"
@@ -95,6 +112,40 @@ internal object Dex2Jar {
     /** Each plugin being converted holds all of its DEX code in memory until it is written out. */
     private val converting = Semaphore(2)
 
+    private const val TOO_BIG = "too big for this heap"
+
+    /**
+     * The heap that the methods being taken out of SSA share. LiveLocals keeps, at every statement, a bit for each of
+     * the method's locals, and which of them exclude which takes as many again for every local: about 200 MB for a
+     * method of 16,000 statements and 30,000 locals. Each method holds what it will take while it runs. One bigger than
+     * the whole budget is stood in for at once, as when it runs out, without taking the others with it.
+     */
+    private object Memory {
+        private const val MB = 1L shl 20
+        private val budget = (Runtime.getRuntime().maxMemory() * 6 / 10 / MB).toInt().coerceAtLeast(64)
+        private val free = Semaphore(budget, true)
+
+        /** Megabytes: the bits of LiveLocals and of the registers', and a little more. */
+        fun cost(ir: IrMethod): Int =
+            ((ir.stmts.size.toLong() + ir.locals.size) * ir.locals.size / 4 / MB + 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        fun <T> use(cost: Int, alone: Boolean, work: () -> T): T {
+            if (cost > budget) throw OutOfMemoryError(TOO_BIG)
+            val held = if (alone) budget else cost
+            free.acquireUninterruptibly(held)
+            try {
+                return work()
+            } finally {
+                free.release(held)
+            }
+        }
+    }
+
+    // In place of dex2jar's own three slowest steps, with the same results: they keep no state, as its others.
+    private val COPIES = CopiesGone()
+    private val OUT_OF_SSA = OutOfSsa()
+    private val REGISTERS = Registers()
+
     /** One conversion per file at a time: the same file can be loaded from two places at once. */
     private val fileLocks = ConcurrentHashMap<String, Any>()
 
@@ -129,6 +180,8 @@ internal object Dex2Jar {
         val hash = sha256(cs3)
         val dir = File(root, hash)
         synchronized(fileLocks.computeIfAbsent(hash) { Any() }) {
+            // Before cached, which deletes an entry that is to be made again.
+            val tries = tries(dir)
             cached(dir)?.let { return it }
             carryOver(File(cacheRoot, "v${CACHE_VERSION - 1}/$hash"), root, dir)?.let { return it }
             converting.acquire()
@@ -136,7 +189,7 @@ internal object Dex2Jar {
                 // Built aside and moved into place, so an entry is either complete or absent.
                 val building = File(root, "$hash.tmp${System.nanoTime()}")
                 try {
-                    translate(cs3, building)
+                    translate(cs3, building, tries + 1)
                     if (!building.renameTo(dir)) check(dir.isDirectory) { "cannot write the conversion cache at $dir" }
                 } finally {
                     building.deleteRecursively()
@@ -146,6 +199,14 @@ internal object Dex2Jar {
                 converting.release()
             }
         }
+    }
+
+    /** How often the entry in [dir] has been converted. */
+    private fun tries(dir: File): Int = try {
+        val meta = File(dir, META)
+        if (!meta.isFile) 0 else Properties().apply { meta.inputStream().use(::load) }.getProperty("tries")?.toIntOrNull() ?: 0
+    } catch (e: IOException) {
+        0
     }
 
     /** The entry in [dir], if it holds a usable conversion; marks it as used. */
@@ -168,9 +229,14 @@ internal object Dex2Jar {
             dir.deleteRecursively()
             return null
         }
-        // Converted short of memory: worth trying again in a VM given more.
+        // Converted short of memory: worth trying again in a VM given more. So is one short of whole classes, a few
+        // times: what converted beside it may have left it no room, and iOS's heap is always the same.
         val outOfMemoryAt = count("outOfMemoryAt")
-        if (outOfMemoryAt != null && Runtime.getRuntime().maxMemory() > outOfMemoryAt) {
+        val moreMemory = outOfMemoryAt != null && Runtime.getRuntime().maxMemory() > outOfMemoryAt
+        val shortOfClasses = outOfMemoryAt != null && !fresh && jvm < dex && (count("tries") ?: 0) < TRIES
+        // From before a method that fails was stood in for: its whole class is missing, or can't load.
+        val beforeStandIns = (jvm < dex || failed > 0) && props.getProperty("standIns") == null
+        if (moreMemory || shortOfClasses || beforeStandIns) {
             dir.deleteRecursively()
             return null
         }
@@ -180,12 +246,18 @@ internal object Dex2Jar {
     }
 
     /** Converts [cs3] into [dir]: the jar, and the metadata [cached] reads. */
-    private fun translate(cs3: File, dir: File) {
+    private fun translate(cs3: File, dir: File, tries: Int) {
+        // DEX 037+ becomes Java 8 class files, which only verify with stack map frames.
+        translate({ MultiDexFileReader.open(cs3.readBytes()) }, dexVersion(cs3) >= 37, dir, tries)
+    }
+
+    internal fun translate(open: () -> BaseDexFileReader, frames: Boolean, dir: File, tries: Int) {
         dir.deleteRecursively()
         check(dir.mkdirs()) { "cannot create the conversion cache at $dir" }
         val started = System.nanoTime()
-        val reader = MultiDexFileReader.open(cs3.readBytes())
+        val reader = open()
         val failedMethods = AtomicInteger()
+        val stoodIn = ConcurrentHashMap.newKeySet<DexMethodNode>()
         val outOfMemory = AtomicBoolean()
         val interfaces = ConcurrentHashMap.newKeySet<String>()
         val handler = object : DexExceptionHandler {
@@ -194,12 +266,13 @@ internal object Dex2Jar {
             }
 
             override fun handleMethodTranslateException(method: Method, node: DexMethodNode, mv: MethodVisitor, e: Exception) {
-                failedMethods.incrementAndGet()
+                stoodIn += node
+                if (e.cause is OutOfMemoryError) outOfMemory.set(true)
+                standIn(method.name, mv)
             }
         }
         val classes = try {
-            // DEX 037+ becomes Java 8 class files, which only verify with stack map frames.
-            convertClasses(reader, dexVersion(cs3) >= 37, handler, failedMethods, outOfMemory, interfaces)
+            convertClasses(reader, frames, handler, failedMethods, stoodIn, outOfMemory, interfaces)
         } catch (e: OutOfMemoryError) {
             // Reading a huge plugin can exhaust the heap too.
             failedMethods.incrementAndGet()
@@ -210,11 +283,13 @@ internal object Dex2Jar {
         val props = Properties()
         props["dexClasses"] = reader.classNames.size.toString()
         props["jvmClasses"] = jvmClasses.toString()
-        props["failedMethods"] = failedMethods.get().toString()
+        props["failedMethods"] = (failedMethods.get() + stoodIn.size).toString()
         props["convertMs"] = ((System.nanoTime() - started) / 1_000_000).toString()
         props["interfaces"] = interfaces.sorted().joinToString(",")
         // Whether memory runs out depends on the heap: kept, but retried in a VM given more.
         if (outOfMemory.get()) props["outOfMemoryAt"] = Runtime.getRuntime().maxMemory().toString()
+        props["standIns"] = "1"
+        props["tries"] = tries.toString()
         File(dir, META).outputStream().use { props.store(it, null) }
     }
 
@@ -224,6 +299,7 @@ internal object Dex2Jar {
         frames: Boolean,
         handler: DexExceptionHandler,
         failedMethods: AtomicInteger,
+        stoodIn: MutableSet<DexMethodNode>,
         outOfMemory: AtomicBoolean,
         interfaces: MutableSet<String>,
     ): List<Pair<String, ByteArray>> {
@@ -246,15 +322,16 @@ internal object Dex2Jar {
         val output = arrayOfNulls<Pair<String, ByteArray>>(nodes.size)
         val failure = AtomicReference<Throwable>()
         val finished = CountDownLatch(nodes.size)
+        // Classes the heap had no room for as they were written.
+        val lost = ConcurrentLinkedQueue<Int>()
 
         fun write(i: Int) {
             try {
                 val visitors = classWriters(frames, parents, handler, interfaces) { name, bytes -> output[i] = name to localClasses.fix(name, bytes) }
                 converter.convert(dex, nodes[i], visitors, index)
             } catch (e: OutOfMemoryError) {
-                // One giant method can exhaust the heap; keep whatever converted and report it.
-                failedMethods.incrementAndGet()
-                outOfMemory.set(true)
+                // A giant method converting beside it can exhaust the heap, whatever this class's own size.
+                lost += i
             } catch (t: Throwable) {
                 failure.compareAndSet(null, t)
             } finally {
@@ -284,9 +361,44 @@ internal object Dex2Jar {
             }
         }
         finished.await()
+        again(lost.toList(), failedMethods, outOfMemory) { i ->
+            // Its methods too: those written already are used up.
+            val context = converter.context(nodes[i])
+            nodes[i].methods.orEmpty().filter { it.codeNode != null }.forEach {
+                stoodIn -= it
+                converter.prepare(it, context)
+            }
+            val visitors = classWriters(frames, parents, handler, interfaces) { name, bytes -> output[i] = name to localClasses.fix(name, bytes) }
+            converter.convert(dex, nodes[i], visitors, index)
+        }
         // Like dex2jar, a class that fails outright fails the conversion.
         failure.get()?.let { throw it }
         return output.filterNotNull()
+    }
+
+    /** The code of a method, [name], that couldn't be converted: it says so when it is called, and its class still loads. */
+    internal fun standIn(name: String, mv: MethodVisitor) {
+        mv.visitTypeInsn(Opcodes.NEW, "java/lang/RuntimeException")
+        mv.visitInsn(Opcodes.DUP)
+        mv.visitLdcInsn("This part of the extension is too big for this device, or could not be read: $name")
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false)
+        mv.visitInsn(Opcodes.ATHROW)
+    }
+
+    /**
+     * The classes [lost] to a full heap, one after the other now that nothing converts beside them. One there is still
+     * no room for is reported, and the rest kept. On a worker, whose stack is as deep as the first time.
+     */
+    internal fun again(lost: List<Int>, failedMethods: AtomicInteger, outOfMemory: AtomicBoolean, convert: (Int) -> Unit) {
+        for (i in lost) {
+            try {
+                workers.submit { convert(i) }.get()
+            } catch (e: ExecutionException) {
+                if (e.cause !is OutOfMemoryError) throw e.cause ?: e
+                failedMethods.incrementAndGet()
+                outOfMemory.set(true)
+            }
+        }
     }
 
     private fun DexClassNode.codeSize(): Int = methods.orEmpty().sumOf { it.codeSize() }
@@ -328,13 +440,45 @@ internal object Dex2Jar {
         /** Converts [method]'s code ahead of its class, keeping any failure for dex2jar to report then. */
         fun prepare(method: DexMethodNode, context: Context) {
             prepared[method] = try {
-                val ir = super.dex2ir(method)
-                optimize(ir)
-                val code = MethodNode(Opcodes.ASM9, method.access, method.method.name, method.method.desc, null, null)
-                ir2j(ir, code, context)
-                Prepared(code, null)
+                try {
+                    convertCode(method, context, alone = false)
+                } catch (e: OutOfMemoryError) {
+                    // The estimate fell short: once more, with the whole budget to itself.
+                    if (e.message == TOO_BIG) throw e
+                    convertCode(method, context, alone = true)
+                }
             } catch (t: Throwable) {
                 Prepared(null, t)
+            }
+        }
+
+        private fun convertCode(method: DexMethodNode, context: Context, alone: Boolean): Prepared {
+            val ir = super.dex2ir(method)
+            early(ir)
+            return Memory.use(Memory.cost(ir), alone) {
+                late(ir)
+                val code = MethodNode(Opcodes.ASM9, method.access, method.method.name, method.method.desc, null, null)
+                ir2j(ir, code, context)
+                check(fits(code)) { "too long for a class file" }
+                Prepared(code, null)
+            }
+        }
+
+        /** Whether a class file can hold [code]. dex2jar's own check misses it here: its writer is behind another visitor. */
+        private fun fits(code: MethodNode): Boolean {
+            val size = CodeSizeEvaluator(null).also(code::accept)
+            if (size.maxSize <= MOST_CODE) return true
+            if (size.minSize > MOST_CODE) return false
+            // Depends on its jumps: written to see, its constants as far into the pool as in any class.
+            val writer = ClassWriter(0)
+            writer.visit(Opcodes.V1_5, Opcodes.ACC_ABSTRACT, "Trial", null, "java/lang/Object", null)
+            repeat(256) { writer.newConst(it) }
+            code.accept(writer)
+            return try {
+                writer.toByteArray()
+                true
+            } catch (e: MethodTooLargeException) {
+                false
             }
         }
 
@@ -344,20 +488,28 @@ internal object Dex2Jar {
 
         override fun dex2ir(methodNode: DexMethodNode): IrMethod {
             val ready = prepared.remove(methodNode) ?: return super.dex2ir(methodNode)
-            ready.error?.let { throw it }
+            // An Error (no memory, or a stack too deep) would take its whole class down: as an Exception, dex2jar
+            // stands in for the one method.
+            ready.error?.let { throw if (it is VirtualMachineError) RuntimeException(it) else it }
             return ready
         }
 
         override fun optimize(irMethod: IrMethod) {
             if (irMethod is Prepared) return
+            early(irMethod)
+            Memory.use(Memory.cost(irMethod), alone = false) { late(irMethod) }
+        }
+
+        /** dex2jar's transforms up to taking the method out of SSA, which need little memory. */
+        private fun early(irMethod: IrMethod) {
             T_CLEAN_LABEL.transform(irMethod)
             T_DEAD_CODE.transform(irMethod)
-            T_REMOVE_LOCAL.transform(irMethod)
+            COPIES.transform(irMethod)
             T_REMOVE_CONST.transform(irMethod)
             T_ZERO.transform(irMethod)
             if (T_NPE.transformReportChanged(irMethod)) {
                 T_DEAD_CODE.transform(irMethod)
-                T_REMOVE_LOCAL.transform(irMethod)
+                COPIES.transform(irMethod)
                 T_REMOVE_CONST.transform(irMethod)
             }
             T_NEW.transform(irMethod)
@@ -367,12 +519,16 @@ internal object Dex2Jar {
             T_VOID_INVOKE.transform(irMethod)
             // Dead code found in unssa, clean up (pxb1988/dex2jar#477).
             T_DEAD_CODE.transform(irMethod)
-            T_REMOVE_LOCAL.transform(irMethod)
+            COPIES.transform(irMethod)
             T_REMOVE_CONST.transform(irMethod)
             T_TYPE.transform(irMethod)
-            T_UNSSA.transform(irMethod)
+        }
+
+        /** The rest, whose analyses keep what is in use at every statement: see [Memory]. */
+        private fun late(irMethod: IrMethod) {
+            OUT_OF_SSA.transform(irMethod)
             // Dex2jar assigns registers before trimming handlers; Dex2Asm's default does the reverse.
-            T_IR_2_J_REG_ASSIGN.transform(irMethod)
+            REGISTERS.transform(irMethod)
             T_TRIM_EX.transform(irMethod)
         }
 

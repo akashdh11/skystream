@@ -1,0 +1,469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Sun, 27 Dec 2026 12:00:00 +0000
+Subject: [PATCH] stream_curl: notice sooner that a server has fallen silent
+
+Written for SkyStream, 2026-12-27, and under the LGPL, version 2.1 or later,
+like the file it changes. For mpv 0.42.0, on top of mpv-ahead.patch.
+
+A connection can die without a sign of it, and a server can forget a request.
+With --curl-patience a file waited --curl-silence-timeout for each of them, and
+curl begins to count that only some seconds after the last byte. While a file was
+being opened nothing counted at all: a file whose first answer never came was
+never opened.
+
+But a server that says nothing may also be slow, or send in bursts. So after a
+third of --curl-silence-timeout without a byte the same is asked for beside the
+request, on a connection of its own, and once more later. Only if that gets what
+is missing first is the request sent again.
+Who needs seven seconds for an answer needs them for the second one, too. A server
+is given twice the time that it has once needed for a first byte, and twice the
+longest pause that ended by itself. One that ends the first connection for the
+second is asked again at once, and has all its time then.
+
+If no answer comes to the second one either, a file that is open waits as long once
+more. Then its server is lost, if it had begun to answer. It is lost, too, if each
+request gets no more than a few bytes. Where the second one is answered with
+something else than what is missing, the first is all there is, and nothing changes
+for it, as for no answer at all.
+
+What has no size is a channel. It can't go on from its middle, and is left as it
+was. A transfer that is paused, because its buffer is full, isn't silent.
+
+A pause after data was also taken for an IPv6 address that never answers.
+
+Whoever plays the file may want to know that its rest comes over a new connection,
+since there are servers that make up what they send for a range. So the log says it,
+here and where curl-ask or a file that was opened ahead asks anew.
+
+test/engine/real_quiet_server_test.dart has it on a real mpv.
+---
+ stream/stream_curl.c | 252 ++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 225 insertions(+), 27 deletions(-)
+
+diff --git a/stream/stream_curl.c b/stream/stream_curl.c
+index c5bc7c6..b267daa 100644
+--- a/stream/stream_curl.c
++++ b/stream/stream_curl.c
+@@ -193,6 +193,9 @@ struct curl_ctx {
+         uint64_t used;
+     } lists[8];
+     uint64_t num_used;
++    int64_t next_look;         // when to look for silent servers again
++    int64_t slowest;           // the longest that a first byte has taken so far
++    int64_t longest_pause;     // and the longest pause that ended by itself
+     bool refuses_all;          // one that had come was refused, too, when asked for
+ 
+     // Set when libcurl cannot be used anymore.
+@@ -252,8 +255,14 @@ struct priv {
+     bool only_ipv4;            // the last request was sent without IPv6
+     bool needs_ipv6;           // there is nothing over IPv4, or not for us
+     int num_dead_ipv6;         // requests that IPv6 took and never answered
+-    CURL *check;               // see begin_check()
++    CURL *check;               // see begin_check() and look_at_silence()
+     bool checks_first;         // that is asked for before this one, not after it
++    bool doubts;               // it asks for the same as this one, beside it
++    int num_doubts;            // how often that was done since the last byte
++    int64_t last_doubt;        // time of the last one
++    bool only_this;            // it was answered, but not with what is missing
++    int64_t last_news;         // when this request began or last got something
++    bool came;                 // the last request got some of the file
+ 
+     // Probe state. Set on the curl thread read by curl_open after.
+     bool probed;
+@@ -306,7 +315,9 @@ static int resend_requests(struct curl_ctx *ctx);
+ static bool is_patient(struct priv *p);
+ static void watch_silence(struct priv *p);
+ static void request_failed(struct priv *p);
+-static void on_checked(struct priv *p);
++static void on_checked(struct priv *p, CURLcode code);
++static void look_at_silences(struct curl_ctx *ctx);
++static void tell_goes_on(struct priv *p);
+ static bstr url_host(const char *url);
+ 
+ // Connections and DNS answers from before may be dead without a sign of it.
+@@ -325,6 +336,7 @@ static void end_check(struct priv *p)
+     curl_easy_cleanup(p->check);
+     p->check = NULL;
+     p->checks_first = false;
++    p->doubts = false;
+ }
+ 
+ static void stop_waiting(struct priv *p)
+@@ -384,6 +396,7 @@ static void forget_folders(struct curl_ctx *ctx)
+         talloc_free(ctx->lists[n].url);
+         ctx->lists[n] = (struct list){0};
+     }
++    ctx->slowest = ctx->longest_pause = 0;
+ }
+ 
+ static void run_cmd(void *arg)
+@@ -429,8 +442,10 @@ static void run_cmd(void *arg)
+         MP_TRACE(c->p, "resuming curl transfer\n");
+         c->p->paused = false;
+         mp_mutex_unlock(&c->p->mtx);
++        c->p->last_news = mp_time_ns();
+         if (c->p->rests) {
+             c->p->rests = false;
++            tell_goes_on(c->p);
+             start_request(c->p);
+         } else {
+             curl_easy_pause(c->p->curl, CURLPAUSE_CONT);
+@@ -456,6 +471,7 @@ static void run_cmd(void *arg)
+         c->p->request_received = 0;
+         c->p->retry_count = 0;
+         c->p->num_tries = 0;
++        c->p->num_doubts = 0;
+         c->p->num_refused = 0;
+         c->p->refused_since = 0;
+         c->p->told = false;
+@@ -563,7 +579,7 @@ static MP_THREAD_VOID curl_thread(void *arg)
+             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &p);
+             mp_assert(p);
+             if (msg->easy_handle == p->check) {
+-                on_checked(p);
++                on_checked(p, msg->data.result);
+                 continue;
+             }
+             curl_multi_remove_handle(ctx->multi, msg->easy_handle);
+@@ -571,6 +587,7 @@ static MP_THREAD_VOID curl_thread(void *arg)
+             on_done(p, msg->data.result);
+         }
+ 
++        look_at_silences(ctx);
+         curl_multi_poll(ctx->multi, NULL, 0, resend_requests(ctx), NULL);
+     }
+ 
+@@ -847,6 +864,16 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
+         return CURL_WRITEFUNC_ERROR;
+ 
+     end_wait(p, true);
++    int64_t now = mp_time_ns();
++    if (p->came) {
++        p->ctx->longest_pause = MPMAX(p->ctx->longest_pause, now - p->last_news);
++    } else {
++        p->ctx->slowest = MPMAX(p->ctx->slowest, now - p->last_try);
++    }
++    p->last_news = now;
++    p->came = true;
++    p->only_this = false;
++    p->num_doubts = 0;
+ 
+     mp_mutex_lock(&p->mtx);
+ 
+@@ -1115,6 +1142,7 @@ static size_t header_callback(char *buffer, size_t size, size_t nitems, void *us
+ {
+     struct priv *p = userdata;
+     size_t bytes = size * nitems;
++    p->last_news = mp_time_ns();
+ 
+     if (p->probed && p->scheme->proto != MP_CURL_PROTO_HTTP)
+         return bytes;
+@@ -1265,22 +1293,24 @@ static size_t drop_callback(char *ptr, size_t size, size_t nmemb, void *userdata
+     return CURL_WRITEFUNC_ERROR; // the status was all there is to know
+ }
+ 
+-// A segment stays refused. Is there no such segment, or does the server refuse
+-// all we ask of it now? The last one that came tells: ask for a byte of it.
+-static bool begin_check(struct priv *p)
++// Ask for something beside what the stream itself asks for, only to see whether it
++// comes, and on a connection of its own if that one may hang.
++static bool ask_beside(struct priv *p, const char *url, const char *range,
++                       long timeout, bool apart)
+ {
+-    const char *good = find_good(p);
+-    if (!good || p->scheme->proto != MP_CURL_PROTO_HTTP)
++    end_check(p);
++    if (p->scheme->proto != MP_CURL_PROTO_HTTP)
+         return false;
+     CURL *c = curl_easy_duphandle(p->curl);
+     if (!c)
+         return false;
+-    curl_easy_setopt(c, CURLOPT_URL, good);
+-    curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
++    curl_easy_setopt(c, CURLOPT_URL, url);
++    curl_easy_setopt(c, CURLOPT_RANGE, range);
+     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, NULL);
+     curl_easy_setopt(c, CURLOPT_HEADERDATA, NULL);
+     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, drop_callback);
+-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 5L); // the reader waits for it
++    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
++    curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, (long)apart);
+     if (curl_multi_add_handle(p->ctx->multi, c) != CURLM_OK) {
+         curl_easy_cleanup(c);
+         return false;
+@@ -1289,6 +1319,14 @@ static bool begin_check(struct priv *p)
+     return true;
+ }
+ 
++// A segment stays refused. Is there no such segment, or does the server refuse
++// all we ask of it now? The last one that came tells: ask for a byte of it.
++static bool begin_check(struct priv *p)
++{
++    const char *good = find_good(p);
++    return good && ask_beside(p, good, "0-0", 5, false); // the reader waits for it
++}
++
+ // This segment isn't worth more requests, and those behind it get one each.
+ static void give_up_segment(struct priv *p)
+ {
+@@ -1311,12 +1349,82 @@ static void begin_wait(struct priv *p, const char *reason, bool refused, bool al
+     mp_mutex_unlock(&p->mtx);
+ }
+ 
+-static void on_checked(struct priv *p)
++// Can it be asked for once more from the byte that is missing? What has no size is
++// a channel, whatever its server says of ranges.
++static bool can_go_on(struct priv *p)
++{
++    return (!p->came && p->request_start == p->start_offset) ||
++           (p->seekable && p->content_size >= 0);
++}
++
++// It is no trouble, but there are servers that send something else than the rest of
++// the file, and whoever plays it may want to look closer.
++static void tell_goes_on(struct priv *p)
++{
++    if (p->request_start > p->start_offset)
++        MP_WARN(p, "Going on over a new connection\n");
++}
++
++// End a request as curl does after --curl-silence-timeout.
++static void lose(struct priv *p)
++{
++    curl_multi_remove_handle(p->ctx->multi, p->curl);
++    p->active = false;
++    on_done(p, CURLE_OPERATION_TIMEDOUT);
++}
++
++// The server is there, only this request got lost.
++static void ask_once_more(struct priv *p, const char *why)
++{
++    MP_VERBOSE(p, "%s, asking on a new connection\n", why);
++    if (p->active)
++        curl_multi_remove_handle(p->ctx->multi, p->curl);
++    p->active = false;
++    p->request_start += p->request_received;
++    p->request_received = 0;
++    forget_network(p->ctx);
++    tell_goes_on(p);
++    start_request(p);
++}
++
++// A request that ends with less than this has hardly helped.
++#define LITTLE (256 << 10)
++
++// What was asked for beside this request is through. If that got what is missing,
++// and this one still nothing, then nobody works on this one.
++static void on_doubt(struct priv *p, bool came, long resp, int64_t from)
++{
++    if (!p->active || p->last_news >= p->last_doubt)
++        return;
++    uint64_t missing = p->request_start + p->request_received;
++    if (missing ? resp != 206 || from != missing : !is_http_success(resp)) {
++        p->only_this = resp != 0;
++        return;
++    }
++    if (!came)
++        return;
++    if (p->came && p->request_received < LITTLE && is_patient(p)) {
++        // It may be so each time, and whoever plays the file has to know then.
++        lose(p);
++        return;
++    }
++    ask_once_more(p, "A new request was answered first");
++}
++
++static void on_checked(struct priv *p, CURLcode code)
+ {
+     long resp = 0;
++    int64_t from, to, total;
+     curl_easy_getinfo(p->check, CURLINFO_RESPONSE_CODE, &resp);
++    parse_content_range(p->check, &from, &to, &total);
+     bool first = p->checks_first;
++    bool doubts = p->doubts;
+     end_check(p);
++    if (doubts) {
++        // drop_callback() ends the transfer at the first byte.
++        on_doubt(p, code == CURLE_WRITE_ERROR, resp, from);
++        return;
++    }
+     if (atomic_load_explicit(&p->aborted, memory_order_relaxed)) {
+         request_failed(p);
+         return;
+@@ -1371,7 +1479,7 @@ static bool put_off(struct priv *p, CURLcode code)
+     long sent = 0;
+     curl_easy_getinfo(p->curl, CURLINFO_REQUEST_SIZE, &sent);
+     bool silent = line && code == CURLE_OPERATION_TIMEDOUT && sent > 0;
+-    p->num_silent = silent ? p->num_silent + 1 : 0;
++    p->num_silent = silent && !p->came ? p->num_silent + 1 : 0;
+ 
+     int64_t now = mp_time_ns();
+     int64_t limit = silent ? PATIENCE_LIMIT_SILENT : PATIENCE_LIMIT;
+@@ -1383,7 +1491,7 @@ static bool put_off(struct priv *p, CURLcode code)
+     // address may be good only for the one that it was given to.
+     const char *ip = NULL;
+     curl_easy_getinfo(p->curl, CURLINFO_PRIMARY_IP, &ip);
+-    if (silent && ip && strchr(ip, ':')) {
++    if (silent && !p->came && ip && strchr(ip, ':')) {
+         talloc_free(p->ctx->ipv4_host);
+         p->ctx->ipv4_host = bstrdup0(p->ctx, url_host(p->url));
+         p->needs_ipv6 = false;
+@@ -1441,6 +1549,95 @@ static bool put_off(struct priv *p, CURLcode code)
+     return true;
+ }
+ 
++static void for_each_transfer(struct curl_ctx *ctx, void (*fn)(struct priv *p))
++{
++    CURL **handles = curl_multi_get_handles(ctx->multi);
++    struct priv **found = NULL;
++    int num_found = 0;
++    for (int n = 0; handles && handles[n]; n++) {
++        struct priv *p = NULL;
++        curl_easy_getinfo(handles[n], CURLINFO_PRIVATE, &p);
++        if (p && p->curl == handles[n])
++            MP_TARRAY_APPEND(NULL, found, num_found, p);
++    }
++    curl_free(handles);
++    // This may end what was asked for beside one of them.
++    for (int n = 0; n < num_found; n++)
++        fn(found[n]);
++    talloc_free(found);
++}
++
++// A connection can die without a sign of it, and a server can forget a request.
++// Where the picture stands for it, --curl-silence-timeout is long. But a server may
++// also be slow, or send in bursts. So after a third of that time the same is asked
++// for beside it, on a connection of its own. Only if that gets something first is
++// this request sent again: see on_doubt().
++//
++// If no answer comes there either, a file that is open waits as long once more. Then
++// its server is lost, if it had begun to answer. For everything else there is
++// watch_silence(): where the server gives nothing but this one answer, and for no
++// answer at all. What is needed to open the file may take its time.
++#define MOST_DOUBTS 2
++
++static void look_at_silence(struct priv *p)
++{
++    int64_t step = MP_TIME_S_TO_NS(p->opts->silence_timeout) / 3;
++    if (!p->opts->patience || !step || !p->active || (p->check && !p->doubts) ||
++        p->reply_rejected || atomic_load_explicit(&p->aborted, memory_order_relaxed))
++        return;
++    mp_mutex_lock(&p->mtx);
++    bool paused = p->paused;
++    mp_mutex_unlock(&p->mtx);
++
++    // Nobody doubts a server within the time that it has needed before.
++    int64_t needs = p->came ? p->ctx->longest_pause : p->ctx->slowest;
++    int64_t wait = MPCLAMP(2 * needs, step, 3 * step);
++    int64_t now = mp_time_ns();
++    int64_t quiet = now - p->last_news;
++    if (paused || quiet < wait || !can_go_on(p))
++        return;
++
++    long status = 0;
++    curl_easy_getinfo(p->curl, CURLINFO_RESPONSE_CODE, &status);
++    int64_t limit = p->came ? 2 * wait : 2 * wait << MPMIN(p->num_silent, 2);
++    if (quiet >= limit && !p->only_this && is_patient(p) &&
++        (p->came || is_http_success(status)))
++    {
++        MP_VERBOSE(p, "Nothing more for %.1f s\n", MP_TIME_NS_TO_S(quiet));
++        end_check(p);
++        lose(p);
++        return;
++    }
++
++    if (p->check || p->num_doubts >= MOST_DOUBTS || quiet < wait << p->num_doubts)
++        return;
++    uint64_t start = p->request_start + p->request_received;
++    uint64_t end = p->request_end ? p->request_end : MPMAX(p->content_size, 0);
++    char range[64];
++    if (end > start) {
++        snprintf(range, sizeof(range), "%" PRIu64 "-%" PRIu64, start, end - 1);
++    } else {
++        snprintf(range, sizeof(range), "%" PRIu64 "-", start);
++    }
++    p->num_doubts++;
++    if (ask_beside(p, p->url, p->probed && !p->seekable ? NULL : range, 15, true)) {
++        MP_VERBOSE(p, "Nothing for %.1f s, asking once more beside it\n",
++                   MP_TIME_NS_TO_S(quiet));
++        p->doubts = true;
++        p->last_doubt = now;
++    }
++}
++
++static void look_at_silences(struct curl_ctx *ctx)
++{
++    int64_t now = mp_time_ns();
++    // While it asks no server again, there is nothing to be done about it.
++    if (ctx->hold || now < ctx->next_look)
++        return;
++    ctx->next_look = now + MP_TIME_MS_TO_NS(250);
++    for_each_transfer(ctx, look_at_silence);
++}
++
+ // Send the requests again that are due. Returns for how long the curl thread
+ // may sleep, in milliseconds.
+ static int resend_requests(struct curl_ctx *ctx)
+@@ -1493,6 +1690,8 @@ static void request_failed(struct priv *p)
+ 
+ static void start_request(struct priv *p)
+ {
++    if (p->doubts)
++        end_check(p); // that was about the request before
+     if (p->finished) {
+         mp_mutex_lock(&p->mtx);
+         p->stream_eof = true;
+@@ -1555,7 +1754,8 @@ static void start_request(struct priv *p)
+     p->reply_end = -1;
+     p->reply_rejected = false;
+     p->busy_status = 0;
+-    p->last_try = mp_time_ns();
++    p->last_try = p->last_news = mp_time_ns();
++    p->came = p->only_this = false;
+     CURLMcode mres = curl_multi_add_handle(p->ctx->multi, p->curl);
+     if (mres != CURLM_OK) {
+         MP_ERR(p, "Failed to start the request: %s\n", curl_multi_strerror(mres));
+@@ -1583,6 +1783,15 @@ static void on_done(struct priv *p, CURLcode code)
+ {
+     bool aborted = atomic_load_explicit(&p->aborted, memory_order_relaxed);
+ 
++    // Some servers end a connection when the same is asked for on another one.
++    if (!aborted && p->num_doubts && p->last_doubt > p->last_try &&
++        !p->busy_status && !p->reply_rejected && is_cut_error(code) && can_go_on(p))
++    {
++        p->num_doubts = MOST_DOUBTS;
++        ask_once_more(p, "Cut off after a second request");
++        return;
++    }
++
+     bool patient = !aborted && is_patient(p);
+ 
+     if (!p->probed) {
+@@ -1836,6 +2045,7 @@ static void ask_anew(struct priv *p)
+     mp_mutex_unlock(&p->mtx);
+     MP_VERBOSE(p, "Asking on a new connection from %" PRIu64 "\n",
+                p->request_start);
++    tell_goes_on(p);
+     start_request(p);
+ }
+ 
+@@ -1866,18 +2076,6 @@ static void rest(struct priv *p)
+     MP_VERBOSE(p, "Resting at %" PRIu64 "\n", p->request_start);
+ }
+ 
+-static void for_each_transfer(struct curl_ctx *ctx, void (*fn)(struct priv *p))
+-{
+-    CURL **handles = curl_multi_get_handles(ctx->multi);
+-    for (int n = 0; handles && handles[n]; n++) {
+-        struct priv *p = NULL;
+-        curl_easy_getinfo(handles[n], CURLINFO_PRIVATE, &p);
+-        if (p)
+-            fn(p);
+-    }
+-    curl_free(handles);
+-}
+-
+ // A request that has waited for its answer for long may never get one, and until
+ // now nobody watched. Whoever does must not wait longer than for a new one. If
+ // anything has come, be it that the file is elsewhere, the server is at work.

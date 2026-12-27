@@ -1,1586 +1,3425 @@
 {
- "android": {
-  "drop20-hls": {
-   "endPosMs": 0,
-   "endedOrError": true,
-   "finalState": "stopped",
-   "firstPosMs": 1032,
-   "lastMoveAfterCutMs": -1,
-   "leaveMs": 1,
-   "playingAtEnd": false,
-   "scenario": "drop20-hls",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 102,
-   "states": [
-    "playing",
-    "opening",
-    "error",
-    "stopped"
-   ],
-   "ttffMs": 2953
-  },
-  "drop20-mp4": {
-   "endPosMs": 81195,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 151,
-   "lastMoveAfterCutMs": 74892,
-   "leaveMs": 697,
-   "playingAtEnd": true,
-   "scenario": "drop20-mp4",
-   "stalledMs": 824,
-   "stalls": 1,
-   "startupViews": 5,
-   "states": [
-    "playing",
-    "ended",
-    "stopped",
-    "opening",
-    "playing",
-    "buffering",
-    "playing"
-   ],
-   "ttffMs": 2036
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 151,
-   "leaveMs": 5042,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 1919
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 155,
-   "leaveMs": 846,
-   "maxRssMb": 857,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 1814
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183799,
-   "leaveMs": 570,
-   "savedAtMs": 183658,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4199,
-   "stalls": 0,
-   "ttffMs": 5024
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 794,
-   "leaveMs": 606,
-   "maxRssMb": 649,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "resumeMs": null,
-     "step": 10
+ "engines": {
+  "vlc": {
+   "allowances": {
+    "android": {
+     "fileStart": 2870,
+     "hlsStart": 760,
+     "leave": 260,
+     "liveStart": 4715,
+     "memory": 60,
+     "seekResume": 2394,
+     "warmup": 1922
     },
-    {
-     "resumeMs": 3807,
-     "step": 60
+    "androidtv": {
+     "fileStart": 685,
+     "hlsStart": 1104,
+     "leave": 230,
+     "liveStart": 7811,
+     "memory": 92,
+     "seekResume": 3657,
+     "warmup": 4291
     },
-    {
-     "resumeMs": null,
-     "step": -60
+    "ios": {
+     "fileStart": 34,
+     "hlsStart": 570,
+     "leave": 40,
+     "liveStart": 605,
+     "memory": 96,
+     "seekResume": 350,
+     "warmup": 730
+    },
+    "linux": {
+     "fileStart": 180,
+     "hlsStart": 252,
+     "leave": 180,
+     "liveStart": 744,
+     "memory": 213,
+     "seekResume": 561,
+     "warmup": 453
+    },
+    "macos": {
+     "fileStart": 27,
+     "hlsStart": 105,
+     "leave": 20,
+     "liveStart": 576,
+     "memory": 25,
+     "seekResume": 580,
+     "warmup": 2020
+    },
+    "windows": {
+     "fileStart": 1764,
+     "hlsStart": 890,
+     "leave": 820,
+     "liveStart": 400,
+     "memory": 25,
+     "seekResume": 2031,
+     "warmup": 21170
     }
-   ],
-   "stalls": 3,
-   "startupViews": 0,
-   "ttffMs": 3428
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 155,
-   "leaveMs": 823,
-   "maxRssMb": 707,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "resumeMs": 1549,
-     "step": 10
+   },
+   "made": {
+    "android": "2026-10-21",
+    "androidtv": "2026-10-21",
+    "ios": "2026-10-21",
+    "linux": "2026-10-21",
+    "macos": "2026-10-21",
+    "windows": "2026-10-21"
+   },
+   "targets": {
+    "android": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 344,
+       "median": 307,
+       "min": 291,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 241,
+       "median": 172,
+       "min": 135,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 106,
+       "median": 103,
+       "min": 98,
+       "n": 3
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 13385,
+       "median": 13385,
+       "min": 13385,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 309,
+       "median": 309,
+       "min": 309,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 359,
+       "median": 359,
+       "min": 359,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 273,
+       "median": 273,
+       "min": 273,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 13323,
+       "median": 12759,
+       "min": 12425,
+       "n": 3
+      },
+      "leave": {
+       "max": 249,
+       "median": 236,
+       "min": 221,
+       "n": 3
+      },
+      "start": {
+       "max": 1607,
+       "median": 1003,
+       "min": 680,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 585,
+       "median": 325,
+       "min": 284,
+       "n": 3
+      },
+      "start": {
+       "max": 3363,
+       "median": 2718,
+       "min": 2422,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 177,
+       "median": 177,
+       "min": 177,
+       "n": 1
+      },
+      "leave": {
+       "max": 542,
+       "median": 542,
+       "min": 542,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 113,
+       "median": 113,
+       "min": 113,
+       "n": 1
+      },
+      "leave": {
+       "max": 374,
+       "median": 374,
+       "min": 374,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 514,
+       "median": 514,
+       "min": 514,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 13,
+       "median": 13,
+       "min": 13,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 425,
+       "median": 410,
+       "min": 402,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 134,
+       "median": 109,
+       "min": 85,
+       "n": 3
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 360,
+       "median": 360,
+       "min": 360,
+       "n": 1
+      },
+      "start": {
+       "max": 8993,
+       "median": 8993,
+       "min": 8993,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 278,
+       "median": 278,
+       "min": 278,
+       "n": 1
+      },
+      "start": {
+       "max": 5525,
+       "median": 5525,
+       "min": 5525,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 3609,
+       "median": 3161,
+       "min": 3064,
+       "n": 3
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 315,
+       "median": 273,
+       "min": 219,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 3131.0,
+       "median": 3039.0,
+       "min": 1867.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 8058,
+       "median": 7393,
+       "min": 4042,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 8953,
+       "median": 3584,
+       "min": 3329,
+       "n": 3
+      },
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 268,
+       "median": 119,
+       "min": 89,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4176,
+       "median": 3584,
+       "min": 3329,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 12779,
+       "median": 10285,
+       "min": 8353,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 357,
+       "median": 246,
+       "min": 186,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 2078.5,
+       "median": 2049.0,
+       "min": 1993.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 4850,
+       "median": 4515,
+       "min": 4151,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 358,
+       "median": 272,
+       "min": 234,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4887.0,
+       "median": 4573.5,
+       "min": 4434.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 13946,
+       "median": 13010,
+       "min": 12869,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 447,
+       "median": 340,
+       "min": 208,
+       "n": 3
+      },
+      "start": {
+       "max": 2829,
+       "median": 2078,
+       "min": 1559,
+       "n": 3
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 333,
+       "median": 311,
+       "min": 293,
+       "n": 3
+      },
+      "start": {
+       "max": 7379,
+       "median": 4509,
+       "min": 3934,
+       "n": 3
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 425,
+       "median": 269,
+       "min": 257,
+       "n": 3
+      },
+      "start": {
+       "max": 2193,
+       "median": 1704,
+       "min": 1612,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 472,
+       "median": 370,
+       "min": 362,
+       "n": 3
+      },
+      "start": {
+       "max": 3336,
+       "median": 3050,
+       "min": 2797,
+       "n": 3
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 2,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      },
+      "leave": {
+       "max": 344,
+       "median": 269,
+       "min": 216,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 4220,
+       "median": 3659,
+       "min": 2908,
+       "n": 3
+      },
+      "stormResume": {
+       "max": 1891,
+       "median": 1303,
+       "min": 1302,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 330,
+       "median": 330,
+       "min": 330,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 413,
+       "median": 413,
+       "min": 413,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 143,
+       "median": 143,
+       "min": 143,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 68,
+       "median": 68,
+       "min": 68,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 336,
+       "median": 336,
+       "min": 336,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 39,
+       "median": 39,
+       "min": 39,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 18717,
+       "median": 17713.5,
+       "min": 17051,
+       "n": 16
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 450,
+       "median": 361,
+       "min": 175,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 6366,
+       "median": 5894,
+       "min": 5577,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     }
     },
-    {
-     "resumeMs": 349,
-     "step": 60
+    "androidtv": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 573,
+       "median": 382,
+       "min": 187,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 141,
+       "median": 119,
+       "min": 60,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 14,
+       "median": 12,
+       "min": 12,
+       "n": 3
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 14572,
+       "median": 14572,
+       "min": 14572,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 67,
+       "median": 67,
+       "min": 67,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 347,
+       "median": 347,
+       "min": 347,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 126,
+       "median": 126,
+       "min": 126,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 15662,
+       "median": 15421,
+       "min": 14970,
+       "n": 3
+      },
+      "leave": {
+       "max": 572,
+       "median": 568,
+       "min": 469,
+       "n": 3
+      },
+      "start": {
+       "max": 4022,
+       "median": 3748,
+       "min": 2660,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 608,
+       "median": 480,
+       "min": 408,
+       "n": 3
+      },
+      "start": {
+       "max": 3929,
+       "median": 3844,
+       "min": 3481,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 296,
+       "median": 296,
+       "min": 296,
+       "n": 1
+      },
+      "leave": {
+       "max": 464,
+       "median": 464,
+       "min": 464,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 128,
+       "median": 128,
+       "min": 128,
+       "n": 1
+      },
+      "leave": {
+       "max": 285,
+       "median": 285,
+       "min": 285,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 556,
+       "median": 556,
+       "min": 556,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 24,
+       "median": 24,
+       "min": 24,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 955,
+       "median": 936,
+       "min": 857,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 411,
+       "median": 292,
+       "min": 232,
+       "n": 3
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 345,
+       "median": 345,
+       "min": 345,
+       "n": 1
+      },
+      "start": {
+       "max": 12843,
+       "median": 12843,
+       "min": 12843,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 178,
+       "median": 178,
+       "min": 178,
+       "n": 1
+      },
+      "start": {
+       "max": 6227,
+       "median": 6227,
+       "min": 6227,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 7071,
+       "median": 6833,
+       "min": 6466,
+       "n": 3
+      },
+      "flashes": {
+       "max": 1,
+       "median": 1,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 548,
+       "median": 458,
+       "min": 427,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 6507.5,
+       "median": 6065.0,
+       "min": 4469.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 21491,
+       "median": 19156,
+       "min": 15763,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 7275,
+       "median": 6962,
+       "min": 6776,
+       "n": 3
+      },
+      "flashes": {
+       "max": 2,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 450,
+       "median": 378,
+       "min": 135,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 6962,
+       "median": 6776,
+       "min": 6319,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 17978,
+       "median": 17563,
+       "min": 16342,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 3,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      },
+      "leave": {
+       "max": 449,
+       "median": 418,
+       "min": 214,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 6245.0,
+       "median": 4497.0,
+       "min": 2711.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 17070,
+       "median": 12672,
+       "min": 7916,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 3,
+       "min": 2,
+       "n": 3
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 2,
+       "median": 1,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 616,
+       "median": 453,
+       "min": 364,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 5601.0,
+       "median": 4835.5,
+       "min": 4821.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 20923,
+       "median": 17208,
+       "min": 15714,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 5,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 255,
+       "median": 131,
+       "min": 111,
+       "n": 3
+      },
+      "start": {
+       "max": 5289,
+       "median": 4988,
+       "min": 4491,
+       "n": 3
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 606,
+       "median": 376,
+       "min": 278,
+       "n": 3
+      },
+      "start": {
+       "max": 5870,
+       "median": 5279,
+       "min": 5046,
+       "n": 3
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 716,
+       "median": 491,
+       "min": 445,
+       "n": 3
+      },
+      "start": {
+       "max": 3958,
+       "median": 3609,
+       "min": 2763,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 569,
+       "median": 415,
+       "min": 336,
+       "n": 3
+      },
+      "start": {
+       "max": 4131,
+       "median": 3990,
+       "min": 3457,
+       "n": 3
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 3,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      },
+      "leave": {
+       "max": 666,
+       "median": 642,
+       "min": 186,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 7839,
+       "median": 5069,
+       "min": 4492,
+       "n": 3
+      },
+      "stormResume": {
+       "max": 4727,
+       "median": 1398,
+       "min": 1164,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 6,
+       "median": 4,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 1602,
+       "median": 1602,
+       "min": 1602,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 3611,
+       "median": 3611,
+       "min": 3611,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 671,
+       "median": 671,
+       "min": 671,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 1342,
+       "median": 1342,
+       "min": 1342,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 25,
+       "median": 25,
+       "min": 25,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 1618,
+       "median": 1618,
+       "min": 1618,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 183,
+       "median": 183,
+       "min": 183,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 23554,
+       "median": 23326.0,
+       "min": 23019,
+       "n": 8
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 1,
+       "median": 1.0,
+       "min": 1,
+       "n": 2
+      },
+      "leave": {
+       "max": 760,
+       "median": 644.0,
+       "min": 528,
+       "n": 2
+      },
+      "stalledTime": {
+       "max": 17729,
+       "median": 10668.5,
+       "min": 3608,
+       "n": 2
+      },
+      "visibleStalls": {
+       "max": 2,
+       "median": 1.5,
+       "min": 1,
+       "n": 2
+      }
+     }
     },
-    {
-     "resumeMs": 3128,
-     "step": -10
+    "ios": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 70,
+       "median": 48,
+       "min": 36,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 37,
+       "median": 35,
+       "min": 34,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 21,
+       "median": 18,
+       "min": 14,
+       "n": 3
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 13087,
+       "median": 13087,
+       "min": 13087,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 32,
+       "median": 32,
+       "min": 32,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 33,
+       "median": 33,
+       "min": 33,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 61,
+       "median": 61,
+       "min": 61,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 14039,
+       "median": 13534,
+       "min": 13290,
+       "n": 3
+      },
+      "leave": {
+       "max": 51,
+       "median": 48,
+       "min": 34,
+       "n": 3
+      },
+      "start": {
+       "max": 1463,
+       "median": 1196,
+       "min": 909,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 49,
+       "median": 49,
+       "min": 47,
+       "n": 3
+      },
+      "start": {
+       "max": 3005,
+       "median": 2933,
+       "min": 2903,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 292,
+       "median": 292,
+       "min": 292,
+       "n": 1
+      },
+      "leave": {
+       "max": 138,
+       "median": 138,
+       "min": 138,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 110,
+       "median": 110,
+       "min": 110,
+       "n": 1
+      },
+      "leave": {
+       "max": 97,
+       "median": 97,
+       "min": 97,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 93,
+       "median": 93,
+       "min": 93,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 33,
+       "median": 33,
+       "min": 33,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 58,
+       "median": 48,
+       "min": 47,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 23,
+       "median": 22,
+       "min": 20,
+       "n": 3
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 36,
+       "median": 36,
+       "min": 36,
+       "n": 1
+      },
+      "start": {
+       "max": 7478,
+       "median": 7478,
+       "min": 7478,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 59,
+       "median": 59,
+       "min": 59,
+       "n": 1
+      },
+      "start": {
+       "max": 3749,
+       "median": 3749,
+       "min": 3749,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 1217,
+       "median": 1146,
+       "min": 1135,
+       "n": 3
+      },
+      "flashes": {
+       "max": 2,
+       "median": 2,
+       "min": 2,
+       "n": 3
+      },
+      "leave": {
+       "max": 52,
+       "median": 37,
+       "min": 37,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1440.0,
+       "median": 1393.0,
+       "min": 1133.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 1572,
+       "median": 1503,
+       "min": 702,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 2,
+       "median": 2,
+       "min": 1,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 4653,
+       "median": 4575,
+       "min": 4436,
+       "n": 3
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 53,
+       "median": 52,
+       "min": 52,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4436,
+       "median": 4091,
+       "min": 3327,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 9019,
+       "median": 8217,
+       "min": 6480,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 54,
+       "median": 53,
+       "min": 36,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1302.5,
+       "median": 1285.0,
+       "min": 1228.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 1667,
+       "median": 1655,
+       "min": 1650,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 52,
+       "median": 37,
+       "min": 36,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4458.5,
+       "median": 4455.5,
+       "min": 4240.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 12977,
+       "median": 12869,
+       "min": 12143,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 74,
+       "median": 64.5,
+       "min": 58,
+       "n": 4
+      },
+      "start": {
+       "max": 2934,
+       "median": 2364.5,
+       "min": 1963,
+       "n": 4
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 88,
+       "median": 55.5,
+       "min": 53,
+       "n": 4
+      },
+      "start": {
+       "max": 3292,
+       "median": 3286.0,
+       "min": 3258,
+       "n": 4
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 88,
+       "median": 70,
+       "min": 54,
+       "n": 3
+      },
+      "start": {
+       "max": 766,
+       "median": 764,
+       "min": 748,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 73,
+       "median": 63.0,
+       "min": 53,
+       "n": 2
+      },
+      "start": {
+       "max": 1979,
+       "median": 1979.0,
+       "min": 1979,
+       "n": 2
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 91,
+       "median": 57,
+       "min": 50,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 694,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "stormResume": {
+       "max": 110,
+       "median": 107,
+       "min": 105,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 34,
+       "median": 34,
+       "min": 34,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 173,
+       "median": 173,
+       "min": 173,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 35,
+       "median": 35,
+       "min": 35,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 8,
+       "median": 8,
+       "min": 8,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 35,
+       "median": 35,
+       "min": 35,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 1990,
+       "median": 1264.5,
+       "min": 1217,
+       "n": 6
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 55,
+       "median": 54,
+       "min": 49,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 6540,
+       "median": 6287,
+       "min": 6018,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     }
     },
-    {
-     "resumeMs": 1033,
-     "step": -60
+    "linux": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 220,
+       "median": 123,
+       "min": 106,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 204,
+       "median": 89,
+       "min": 42,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 164,
+       "median": 64,
+       "min": 10,
+       "n": 3
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 13839,
+       "median": 13839,
+       "min": 13839,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 95,
+       "median": 95,
+       "min": 95,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 194,
+       "median": 194,
+       "min": 194,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 101,
+       "median": 101,
+       "min": 101,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 14255,
+       "median": 13139,
+       "min": 12927,
+       "n": 3
+      },
+      "leave": {
+       "max": 200,
+       "median": 196,
+       "min": 101,
+       "n": 3
+      },
+      "start": {
+       "max": 1724,
+       "median": 991,
+       "min": 980,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 224,
+       "median": 203,
+       "min": 88,
+       "n": 3
+      },
+      "start": {
+       "max": 3147,
+       "median": 2596,
+       "min": 2513,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 549,
+       "median": 549,
+       "min": 549,
+       "n": 1
+      },
+      "leave": {
+       "max": 205,
+       "median": 205,
+       "min": 205,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 283,
+       "median": 283,
+       "min": 283,
+       "n": 1
+      },
+      "leave": {
+       "max": 130,
+       "median": 130,
+       "min": 130,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 203,
+       "median": 203,
+       "min": 203,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 142,
+       "median": 142,
+       "min": 142,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 248,
+       "median": 190,
+       "min": 148,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 260,
+       "median": 203,
+       "min": 197,
+       "n": 3
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 205,
+       "median": 205,
+       "min": 205,
+       "n": 1
+      },
+      "start": {
+       "max": 7791,
+       "median": 7791,
+       "min": 7791,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 207,
+       "median": 207,
+       "min": 207,
+       "n": 1
+      },
+      "start": {
+       "max": 3240,
+       "median": 3240,
+       "min": 3240,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 1721,
+       "median": 1477,
+       "min": 1112,
+       "n": 3
+      },
+      "flashes": {
+       "max": 2,
+       "median": 1,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 110,
+       "median": 108,
+       "min": 103,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1391.0,
+       "median": 1370.0,
+       "min": 1166.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 1790,
+       "median": 1436,
+       "min": 1305,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 2,
+       "min": 2,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 3842,
+       "median": 3529,
+       "min": 3223,
+       "n": 3
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 224,
+       "median": 47,
+       "min": 38,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 3842,
+       "median": 3529,
+       "min": 3223,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 8719,
+       "median": 8090,
+       "min": 7973,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "leave": {
+       "max": 111,
+       "median": 73.5,
+       "min": 36,
+       "n": 2
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "seekResume": {
+       "max": 1415.0,
+       "median": 1413.75,
+       "min": 1412.5,
+       "n": 2
+      },
+      "stalledTime": {
+       "max": 2037,
+       "median": 2036.5,
+       "min": 2036,
+       "n": 2
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3.0,
+       "min": 3,
+       "n": 2
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "leave": {
+       "max": 124,
+       "median": 82.5,
+       "min": 41,
+       "n": 2
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "seekResume": {
+       "max": 4612.0,
+       "median": 4489.75,
+       "min": 4367.5,
+       "n": 2
+      },
+      "stalledTime": {
+       "max": 13113,
+       "median": 12682.0,
+       "min": 12251,
+       "n": 2
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4.0,
+       "min": 4,
+       "n": 2
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 214,
+       "median": 209,
+       "min": 108,
+       "n": 3
+      },
+      "start": {
+       "max": 2041,
+       "median": 2015,
+       "min": 1982,
+       "n": 3
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 109,
+       "median": 108,
+       "min": 99,
+       "n": 3
+      },
+      "start": {
+       "max": 3744,
+       "median": 3742,
+       "min": 3700,
+       "n": 3
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 126,
+       "median": 120,
+       "min": 39,
+       "n": 3
+      },
+      "start": {
+       "max": 1294,
+       "median": 1114,
+       "min": 866,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 129,
+       "median": 119,
+       "min": 58,
+       "n": 3
+      },
+      "start": {
+       "max": 2298,
+       "median": 2240,
+       "min": 2148,
+       "n": 3
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 191,
+       "median": 116,
+       "min": 106,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 814,
+       "median": 653,
+       "min": 0,
+       "n": 3
+      },
+      "stormResume": {
+       "max": 886,
+       "median": 737,
+       "min": 355,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 134,
+       "median": 134,
+       "min": 134,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 196,
+       "median": 196,
+       "min": 196,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 228,
+       "median": 228,
+       "min": 228,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 15,
+       "median": 15,
+       "min": 15,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 125,
+       "median": 125,
+       "min": 125,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 12,
+       "median": 12,
+       "min": 12,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 1601,
+       "median": 1352.0,
+       "min": 1261,
+       "n": 8
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 224,
+       "median": 180,
+       "min": 105,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 6262,
+       "median": 5408,
+       "min": 5392,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     }
+    },
+    "macos": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 33,
+       "median": 30,
+       "min": 24,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 27,
+       "median": 27,
+       "min": 26,
+       "n": 3
+      },
+      "uiPause": {
+       "max": 21,
+       "median": 21,
+       "min": 19,
+       "n": 3
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 13220,
+       "median": 13220,
+       "min": 13220,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 26,
+       "median": 26,
+       "min": 26,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 22,
+       "median": 22,
+       "min": 22,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 24,
+       "median": 24,
+       "min": 24,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 12856,
+       "median": 12752,
+       "min": 12191,
+       "n": 3
+      },
+      "leave": {
+       "max": 25,
+       "median": 24,
+       "min": 23,
+       "n": 3
+      },
+      "start": {
+       "max": 1129,
+       "median": 1108,
+       "min": 581,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 35,
+       "median": 28,
+       "min": 22,
+       "n": 3
+      },
+      "start": {
+       "max": 2706,
+       "median": 2345,
+       "min": 2329,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 445,
+       "median": 445,
+       "min": 445,
+       "n": 1
+      },
+      "leave": {
+       "max": 30,
+       "median": 30,
+       "min": 30,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 194,
+       "median": 194,
+       "min": 194,
+       "n": 1
+      },
+      "leave": {
+       "max": 37,
+       "median": 37,
+       "min": 37,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 23,
+       "median": 23,
+       "min": 23,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 2,
+       "median": 2,
+       "min": 2,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 40,
+       "median": 36.0,
+       "min": 26,
+       "n": 4
+      },
+      "uiPause": {
+       "max": 31,
+       "median": 26.0,
+       "min": 16,
+       "n": 4
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 27,
+       "median": 27,
+       "min": 27,
+       "n": 1
+      },
+      "start": {
+       "max": 7246,
+       "median": 7246,
+       "min": 7246,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 40,
+       "median": 40,
+       "min": 40,
+       "n": 1
+      },
+      "start": {
+       "max": 3516,
+       "median": 3516,
+       "min": 3516,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 1194,
+       "median": 1156,
+       "min": 1121,
+       "n": 3
+      },
+      "flashes": {
+       "max": 2,
+       "median": 2,
+       "min": 2,
+       "n": 3
+      },
+      "leave": {
+       "max": 44,
+       "median": 36,
+       "min": 22,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1154.5,
+       "median": 1139.0,
+       "min": 1116.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 1279,
+       "median": 826,
+       "min": 766,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 7195,
+       "median": 4138,
+       "min": 3643,
+       "n": 3
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 37,
+       "median": 35,
+       "min": 21,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4675,
+       "median": 4101,
+       "min": 3643,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 11304,
+       "median": 8735,
+       "min": 7494,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 37,
+       "median": 36,
+       "min": 23,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1247.0,
+       "median": 1245.0,
+       "min": 1152.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 1592,
+       "median": 1437,
+       "min": 1115,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 2,
+       "n": 3
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 39,
+       "median": 38,
+       "min": 23,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4523.5,
+       "median": 4312.0,
+       "min": 4308.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 12979,
+       "median": 12969,
+       "min": 12968,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 4,
+       "n": 3
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 38,
+       "median": 31.0,
+       "min": 24,
+       "n": 2
+      },
+      "start": {
+       "max": 1530,
+       "median": 1462.5,
+       "min": 1395,
+       "n": 2
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 25,
+       "median": 25,
+       "min": 25,
+       "n": 1
+      },
+      "start": {
+       "max": 3464,
+       "median": 3464,
+       "min": 3464,
+       "n": 1
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 34,
+       "median": 30,
+       "min": 24,
+       "n": 3
+      },
+      "start": {
+       "max": 770,
+       "median": 764,
+       "min": 756,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 36,
+       "median": 35,
+       "min": 24,
+       "n": 3
+      },
+      "start": {
+       "max": 2025,
+       "median": 2013,
+       "min": 1994,
+       "n": 3
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 37,
+       "median": 24,
+       "min": 24,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "stormResume": {
+       "max": 251,
+       "median": 203,
+       "min": 112,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 25,
+       "median": 25,
+       "min": 25,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 595,
+       "median": 595,
+       "min": 595,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 25,
+       "median": 25,
+       "min": 25,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 17,
+       "median": 17,
+       "min": 17,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 22,
+       "median": 22,
+       "min": 22,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 7,
+       "median": 7,
+       "min": 7,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 3123,
+       "median": 1112,
+       "min": 1045,
+       "n": 13
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 32,
+       "median": 24,
+       "min": 20,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 5974,
+       "median": 5949,
+       "min": 5723,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     }
+    },
+    "windows": {
+     "collapse-hls": {
+      "flashes": {
+       "max": 1,
+       "median": 1,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 541,
+       "median": 363,
+       "min": 326,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      }
+     },
+     "leave-during-stall-hls": {
+      "leave": {
+       "max": 224,
+       "median": 203.5,
+       "min": 183,
+       "n": 2
+      },
+      "uiPause": {
+       "max": 117,
+       "median": 65.5,
+       "min": 14,
+       "n": 2
+      }
+     },
+     "live-hls-jitter": {
+      "behind": {
+       "max": 15181,
+       "median": 15181,
+       "min": 15181,
+       "n": 1
+      },
+      "flashes": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "leave": {
+       "max": 504,
+       "median": 504,
+       "min": 504,
+       "n": 1
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      }
+     },
+     "live-hls-pause": {
+      "leave": {
+       "max": 220,
+       "median": 220,
+       "min": 220,
+       "n": 1
+      }
+     },
+     "live-hls-seek": {
+      "leave": {
+       "max": 258,
+       "median": 258,
+       "min": 258,
+       "n": 1
+      }
+     },
+     "live-hls-start": {
+      "behind": {
+       "max": 14201,
+       "median": 13949,
+       "min": 13824,
+       "n": 3
+      },
+      "leave": {
+       "max": 461,
+       "median": 363,
+       "min": 333,
+       "n": 3
+      },
+      "start": {
+       "max": 2147,
+       "median": 1893,
+       "min": 1579,
+       "n": 3
+      }
+     },
+     "live-ts-start": {
+      "leave": {
+       "max": 1250,
+       "median": 433,
+       "min": 311,
+       "n": 3
+      },
+      "start": {
+       "max": 3030,
+       "median": 2633,
+       "min": 2549,
+       "n": 3
+      }
+     },
+     "memory-4k": {
+      "growth": {
+       "max": 1134,
+       "median": 1134,
+       "min": 1134,
+       "n": 1
+      },
+      "leave": {
+       "max": 944,
+       "median": 944,
+       "min": 944,
+       "n": 1
+      }
+     },
+     "memory-mp4-30M": {
+      "growth": {
+       "max": 394,
+       "median": 394,
+       "min": 394,
+       "n": 1
+      },
+      "leave": {
+       "max": 619,
+       "median": 619,
+       "min": 619,
+       "n": 1
+      }
+     },
+     "pause-180": {
+      "leave": {
+       "max": 557,
+       "median": 557,
+       "min": 557,
+       "n": 1
+      },
+      "pauseResume": {
+       "max": 289,
+       "median": 289,
+       "min": 289,
+       "n": 1
+      }
+     },
+     "pick-during-stall": {
+      "leave": {
+       "max": 444,
+       "median": 416.0,
+       "min": 388,
+       "n": 2
+      },
+      "uiPause": {
+       "max": 531,
+       "median": 382.0,
+       "min": 233,
+       "n": 2
+      }
+     },
+     "resume-hls-8M": {
+      "leave": {
+       "max": 565,
+       "median": 565,
+       "min": 565,
+       "n": 1
+      },
+      "start": {
+       "max": 4537,
+       "median": 4537,
+       "min": 4537,
+       "n": 1
+      }
+     },
+     "resume-mp4-8M": {
+      "leave": {
+       "max": 405,
+       "median": 405,
+       "min": 405,
+       "n": 1
+      },
+      "start": {
+       "max": 4284,
+       "median": 4284,
+       "min": 4284,
+       "n": 1
+      }
+     },
+     "seeks-hls-30M": {
+      "fetchedSeekResume": {
+       "max": 2580,
+       "median": 2227,
+       "min": 1466,
+       "n": 3
+      },
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 675,
+       "median": 375,
+       "min": 279,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 2181.5,
+       "median": 1778.5,
+       "min": 1449.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 3802,
+       "median": 3067,
+       "min": 2978,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-hls-8M": {
+      "fetchedSeekResume": {
+       "max": 4096,
+       "median": 3995,
+       "min": 3384,
+       "n": 3
+      },
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 462,
+       "median": 443,
+       "min": 410,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4096,
+       "median": 3944,
+       "min": 3384,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 8922,
+       "median": 8522,
+       "min": 7567,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-30M": {
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 1426,
+       "median": 800,
+       "min": 385,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 1496.0,
+       "median": 1373.0,
+       "min": 1310.5,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 2063,
+       "median": 1672,
+       "min": 1506,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 3,
+       "median": 3,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "seeks-mp4-8M": {
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 581,
+       "median": 435,
+       "min": 413,
+       "n": 3
+      },
+      "seekNever": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "seekResume": {
+       "max": 4878.5,
+       "median": 4403.0,
+       "min": 3762.0,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 14289,
+       "median": 12327,
+       "min": 10832,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 4,
+       "median": 4,
+       "min": 3,
+       "n": 3
+      }
+     },
+     "start-hls-8M": {
+      "leave": {
+       "max": 533,
+       "median": 481,
+       "min": 276,
+       "n": 3
+      },
+      "start": {
+       "max": 2673,
+       "median": 2359,
+       "min": 2068,
+       "n": 3
+      }
+     },
+     "start-mkv-8M": {
+      "leave": {
+       "max": 1512,
+       "median": 1006.5,
+       "min": 501,
+       "n": 2
+      },
+      "start": {
+       "max": 4585,
+       "median": 4333.5,
+       "min": 4082,
+       "n": 2
+      }
+     },
+     "start-mp4-30M": {
+      "leave": {
+       "max": 1131,
+       "median": 464,
+       "min": 250,
+       "n": 3
+      },
+      "start": {
+       "max": 1834,
+       "median": 1378,
+       "min": 1088,
+       "n": 3
+      }
+     },
+     "start-mp4-8M": {
+      "leave": {
+       "max": 613,
+       "median": 490.5,
+       "min": 368,
+       "n": 2
+      },
+      "start": {
+       "max": 2838,
+       "median": 2600.0,
+       "min": 2362,
+       "n": 2
+      }
+     },
+     "storm-mp4-30M": {
+      "flashes": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "leave": {
+       "max": 431,
+       "median": 423.5,
+       "min": 416,
+       "n": 2
+      },
+      "stalledTime": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      },
+      "stormResume": {
+       "max": 525,
+       "median": 523.5,
+       "min": 522,
+       "n": 2
+      },
+      "visibleStalls": {
+       "max": 0,
+       "median": 0.0,
+       "min": 0,
+       "n": 2
+      }
+     },
+     "switch-audio-hls": {
+      "leave": {
+       "max": 692,
+       "median": 692,
+       "min": 692,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 234,
+       "median": 234,
+       "min": 234,
+       "n": 1
+      }
+     },
+     "switch-audio-mkv": {
+      "leave": {
+       "max": 769,
+       "median": 769,
+       "min": 769,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 87,
+       "median": 87,
+       "min": 87,
+       "n": 1
+      }
+     },
+     "switch-subs-mkv": {
+      "leave": {
+       "max": 661,
+       "median": 661,
+       "min": 661,
+       "n": 1
+      },
+      "rebuffer": {
+       "max": 0,
+       "median": 0,
+       "min": 0,
+       "n": 1
+      },
+      "switchOn": {
+       "max": 51,
+       "median": 51,
+       "min": 51,
+       "n": 1
+      }
+     },
+     "warmup": {
+      "start": {
+       "max": 25580,
+       "median": 4419.5,
+       "min": 4177,
+       "n": 8
+      }
+     },
+     "weak-hls-3500": {
+      "flashes": {
+       "max": 1,
+       "median": 0,
+       "min": 0,
+       "n": 3
+      },
+      "leave": {
+       "max": 493,
+       "median": 476,
+       "min": 465,
+       "n": 3
+      },
+      "stalledTime": {
+       "max": 6408,
+       "median": 6157,
+       "min": 5727,
+       "n": 3
+      },
+      "visibleStalls": {
+       "max": 1,
+       "median": 1,
+       "min": 1,
+       "n": 3
+      }
+     }
     }
-   ],
-   "stalls": 5,
-   "startupViews": 6,
-   "ttffMs": 2820
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 176,
-   "leaveMs": 575,
-   "maxRssMb": 722,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "resumeMs": 2197,
-     "step": 10
-    },
-    {
-     "resumeMs": 1564,
-     "step": 60
-    },
-    {
-     "resumeMs": 5154,
-     "step": -10
-    },
-    {
-     "resumeMs": 1156,
-     "step": -60
-    }
-   ],
-   "stalls": 5,
-   "startupViews": 0,
-   "ttffMs": 4019
-  },
-  "stall20-hls": {
-   "endPosMs": 71422,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 769,
-   "lastMoveAfterCutMs": 74636,
-   "leaveMs": 769,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 11267,
-   "stalls": 1,
-   "startupViews": 0,
-   "states": [
-    "playing",
-    "buffering",
-    "playing"
-   ],
-   "ttffMs": 2965
-  },
-  "start-hls-8M": {
-   "firstPosMs": 631,
-   "height": 1080.0,
-   "leaveMs": 529,
-   "maxRssMb": 662,
-   "scenario": "start-hls-8M",
-   "stalls": 0,
-   "ttffMs": 2860
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 128,
-   "height": 1080.0,
-   "leaveMs": 631,
-   "maxRssMb": 733,
-   "scenario": "start-mkv-8M",
-   "stalls": 0,
-   "ttffMs": 4348
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 401,
-   "height": 1080.0,
-   "leaveMs": 1047,
-   "maxRssMb": 685,
-   "scenario": "start-mp4-30M",
-   "stalls": 0,
-   "ttffMs": 2004
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 431,
-   "height": 1080.0,
-   "leaveMs": 982,
-   "maxRssMb": 667,
-   "scenario": "start-mp4-8M",
-   "stalls": 1,
-   "ttffMs": 17709
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 1313,
-   "firstPosMs": 178,
-   "leaveMs": 817,
-   "maxRssMb": 807,
-   "scenario": "storm-mp4-30M",
-   "stalled": 4229,
-   "stormMs": 25634,
-   "ttffMs": 2109
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 510,
-   "leaveMs": 571,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 125,
-     "resumeMs": 1255
-    },
-    {
-     "id": 1,
-     "rebufferMs": 225,
-     "resumeMs": 1277
-    }
-   ],
-   "ttffMs": 16575
-  },
-  "warmup": {
-   "attempts": [
-    "failed: QoE prog.mp4 | The only source would not play - the network dropped | Retry | Remote \u00b7 Video",
-    "failed: QoE prog.mp4 | The only source would not play - the source never started | Retry | Remote \u00b7 Video",
-    "failed: QoE prog.mp4 | The only source would not play - the source never started | Retry | Remote \u00b7 Video"
-   ],
-   "firstPosMs": 0,
-   "scenario": "warmup",
-   "ttffMs": null
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 24,
-   "height": 1080.0,
-   "leaveMs": 617,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 8841,
-   "stalls": 6,
-   "ttffMs": 4196
+   },
+   "trees": {
+    "android": [
+     "f5523ae0"
+    ],
+    "androidtv": [
+     "f5523ae0"
+    ],
+    "ios": [
+     "f5523ae0"
+    ],
+    "linux": [
+     "f5523ae0"
+    ],
+    "macos": [
+     "f5523ae0"
+    ],
+    "windows": [
+     "f5523ae0"
+    ]
+   }
   }
  },
- "androidtv": {
-  "drop20-hls": {
-   "endPosMs": 0,
-   "endedOrError": true,
-   "finalState": "stopped",
-   "firstPosMs": 132,
-   "lastMoveAfterCutMs": -1,
-   "leaveMs": 0,
-   "playingAtEnd": false,
-   "scenario": "drop20-hls",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 173,
-   "states": [
-    "playing",
-    "opening",
-    "error",
-    "stopped"
-   ],
-   "ttffMs": 2035
-  },
-  "drop20-mp4": {
-   "endPosMs": 0,
-   "endedOrError": true,
-   "finalState": "stopped",
-   "firstPosMs": 185,
-   "lastMoveAfterCutMs": -1,
-   "leaveMs": 0,
-   "playingAtEnd": false,
-   "scenario": "drop20-mp4",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 173,
-   "states": [
-    "playing",
-    "opening",
-    "error",
-    "stopped"
-   ],
-   "ttffMs": 2034
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 388,
-   "leaveMs": 651,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 2870
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 57,
-   "leaveMs": 704,
-   "maxRssMb": 770,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 1864
-  },
-  "resume-hls-8M": {
-   "firstPosMs": 179961,
-   "leaveMs": 702,
-   "savedAtMs": 183993,
-   "scenario": "resume-hls-8M",
-   "seekTo180Ms": 13088,
-   "stalls": 1,
-   "ttffMs": 11719
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183524,
-   "leaveMs": 776,
-   "savedAtMs": 183410,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4609,
-   "stalls": 0,
-   "ttffMs": 4755
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 367,
-   "leaveMs": 587,
-   "maxRssMb": 575,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "landedOffMs": -6213,
-     "posAfterMs": -16455,
-     "resumeMs": 2767,
-     "step": 10
-    },
-    {
-     "landedOffMs": null,
-     "posAfterMs": -50251,
-     "resumeMs": null,
-     "step": 60
-    },
-    {
-     "landedOffMs": 278,
-     "posAfterMs": 6296,
-     "resumeMs": 1540,
-     "step": -60
-    }
-   ],
-   "stalls": 3,
-   "startupViews": 10,
-   "ttffMs": 5971
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 151,
-   "leaveMs": 669,
-   "maxRssMb": 678,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "resumeMs": 1861,
-     "step": 10
-    },
-    {
-     "resumeMs": null,
-     "step": 60
-    },
-    {
-     "resumeMs": 2995,
-     "step": -10
-    },
-    {
-     "resumeMs": 2525,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 8,
-   "ttffMs": 2056
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 155,
-   "leaveMs": 707,
-   "maxRssMb": 664,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "resumeMs": 3238,
-     "step": 10
-    },
-    {
-     "resumeMs": 1811,
-     "step": 60
-    },
-    {
-     "resumeMs": 1003,
-     "step": -10
-    },
-    {
-     "resumeMs": 200,
-     "step": -60
-    }
-   ],
-   "stalls": 5,
-   "startupViews": 13,
-   "ttffMs": 3299
-  },
-  "stall20-hls": {
-   "endPosMs": 58093,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 600,
-   "lastMoveAfterCutMs": 75161,
-   "leaveMs": 543,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 51,
-   "states": [
-    "buffering",
-    "playing"
-   ],
-   "ttffMs": 2520
-  },
-  "start-hls-8M": {
-   "firstPosMs": 331,
-   "height": 720.0,
-   "leaveBlockMs": 124,
-   "leaveMs": 533,
-   "maxRssMb": 651,
-   "scenario": "start-hls-8M",
-   "stalls": 0,
-   "ttffMs": 6041
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 264,
-   "height": null,
-   "leaveBlockMs": 86,
-   "leaveMs": 548,
-   "maxRssMb": 666,
-   "scenario": "start-mkv-8M",
-   "stalls": 0,
-   "ttffMs": 5612
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 429,
-   "height": 1080.0,
-   "leaveBlockMs": 340,
-   "leaveMs": 778,
-   "maxRssMb": 718,
-   "scenario": "start-mp4-30M",
-   "stalls": 1,
-   "ttffMs": 3815
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 189,
-   "height": 1080.0,
-   "leaveBlockMs": 433,
-   "leaveMs": 588,
-   "maxRssMb": 668,
-   "scenario": "start-mp4-8M",
-   "stalls": 3,
-   "ttffMs": 4404
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 866,
-   "firstPosMs": 429,
-   "leaveMs": 624,
-   "maxRssMb": 816,
-   "scenario": "storm-mp4-30M",
-   "stalled": 6681,
-   "stormMs": 26499,
-   "ttffMs": 2035
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 177,
-   "leaveMs": 1314,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 1045,
-     "resumeMs": 2385
-    },
-    {
-     "id": 1,
-     "rebufferMs": 824,
-     "resumeMs": 2179
-    }
-   ],
-   "ttffMs": 2058
-  },
-  "warmup": {
-   "attempts": [
-    "failed: QoE prog.mp4 | The only source would not play - the source never started | Retry | Remote \u00b7 Video | Reachable | Unplayable",
-    3456
-   ],
-   "firstPosMs": 413,
-   "scenario": "warmup",
-   "ttffMs": 3456
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 18,
-   "height": 720.0,
-   "leaveMs": 681,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 5901,
-   "stalls": 3,
-   "ttffMs": 4435
-  }
+ "overheadMb": {
+  "android": 25,
+  "androidtv": 100,
+  "ios": 100,
+  "linux": 200,
+  "macos": 25,
+  "windows": 150
  },
- "ios": {
-  "drop20-hls": {
-   "endPosMs": 78316,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 195,
-   "lastMoveAfterCutMs": 75322,
-   "leaveMs": 654,
-   "playingAtEnd": true,
-   "scenario": "drop20-hls",
-   "stalledMs": 1521,
-   "stalls": 1,
-   "startupViews": 6,
-   "states": [
-    "playing",
-    "ended",
-    "opening",
-    "buffering",
-    "opening",
-    "playing"
-   ],
-   "ttffMs": 1505
-  },
-  "drop20-mp4": {
-   "endPosMs": 81654,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 155,
-   "lastMoveAfterCutMs": 75101,
-   "leaveMs": 650,
-   "playingAtEnd": true,
-   "scenario": "drop20-mp4",
-   "stalledMs": 993,
-   "stalls": 1,
-   "startupViews": 5,
-   "states": [
-    "playing",
-    "ended",
-    "stopped",
-    "opening",
-    "buffering",
-    "opening",
-    "playing"
-   ],
-   "ttffMs": 1051
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 777,
-   "leaveBlockMs": 130512,
-   "leaveMs": 130577,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 2028
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 408,
-   "leaveMs": 651,
-   "maxRssMb": 694,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 1047
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183549,
-   "leaveMs": 652,
-   "savedAtMs": 183410,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4000,
-   "stalls": 0,
-   "ttffMs": 4850
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 809,
-   "leaveMs": 602,
-   "maxRssMb": 652,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "landedOffMs": -6476,
-     "posAfterMs": -3484,
-     "resumeMs": 5013,
-     "step": 10
-    },
-    {
-     "landedOffMs": -1200,
-     "posAfterMs": 3851,
-     "resumeMs": 3565,
-     "step": 60
-    },
-    {
-     "landedOffMs": -5042,
-     "posAfterMs": 1340,
-     "resumeMs": 5467,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 2626
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 404,
-   "leaveMs": 651,
-   "maxRssMb": 761,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7504,
-     "resumeMs": 32,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7751,
-     "resumeMs": 206,
-     "step": 60
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 8000,
-     "resumeMs": 254,
-     "step": -10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7749,
-     "resumeMs": 254,
-     "step": -60
-    }
-   ],
-   "stalls": 0,
-   "startupViews": 0,
-   "ttffMs": 1068
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 660,
-   "leaveMs": 651,
-   "maxRssMb": 704,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 5002,
-     "resumeMs": 2496,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 5749,
-     "resumeMs": 1004,
-     "step": 60
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 2749,
-     "resumeMs": 1004,
-     "step": -10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 752,
-     "resumeMs": 1002,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 3073
-  },
-  "stall20-hls": {
-   "endPosMs": 71401,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 370,
-   "lastMoveAfterCutMs": 75188,
-   "leaveMs": 654,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 10971,
-   "stalls": 1,
-   "startupViews": 0,
-   "states": [
-    "playing"
-   ],
-   "ttffMs": 1429
-  },
-  "start-hls-8M": {
-   "firstPosMs": 278,
-   "height": 1080.0,
-   "leaveBlockMs": 34,
-   "leaveMs": 650,
-   "maxRssMb": 811,
-   "scenario": "start-hls-8M",
-   "stalls": 0,
-   "ttffMs": 2363
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 211,
-   "height": 1080.0,
-   "leaveBlockMs": 54,
-   "leaveMs": 650,
-   "maxRssMb": 846,
-   "scenario": "start-mkv-8M",
-   "stalls": 0,
-   "ttffMs": 3443
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 405,
-   "height": 1080.0,
-   "leaveBlockMs": 42,
-   "leaveMs": 650,
-   "maxRssMb": 817,
-   "scenario": "start-mp4-30M",
-   "stalls": 0,
-   "ttffMs": 1065
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 402,
-   "height": 1080.0,
-   "leaveBlockMs": 49,
-   "leaveMs": 652,
-   "maxRssMb": 816,
-   "scenario": "start-mp4-8M",
-   "stalls": 0,
-   "ttffMs": 3078
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 138,
-   "firstPosMs": 154,
-   "leaveMs": 650,
-   "maxRssMb": 692,
-   "scenario": "storm-mp4-30M",
-   "stalled": 0,
-   "stormMs": 26001,
-   "ttffMs": 1051
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 171,
-   "leaveMs": 650,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 0,
-     "resumeMs": 1
-    },
-    {
-     "id": 1,
-     "rebufferMs": 0,
-     "resumeMs": 2
-    }
-   ],
-   "ttffMs": 1301
-  },
-  "warmup": {
-   "attempts": [
-    1388
-   ],
-   "firstPosMs": 155,
-   "scenario": "warmup",
-   "ttffMs": 1388
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 126,
-   "height": 1080.0,
-   "leaveMs": 5134,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 9022,
-   "stalls": 6,
-   "ttffMs": 4429
-  }
- },
- "linux": {
-  "drop20-hls": {
-   "endPosMs": 77698,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 900,
-   "lastMoveAfterCutMs": 74849,
-   "leaveMs": 652,
-   "playingAtEnd": true,
-   "scenario": "drop20-hls",
-   "stalledMs": 501,
-   "stalls": 3,
-   "startupViews": 6,
-   "states": [
-    "playing",
-    "ended",
-    "opening",
-    "idle",
-    "playing"
-   ],
-   "ttffMs": 1834
-  },
-  "drop20-mp4": {
-   "endPosMs": 81902,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 150,
-   "lastMoveAfterCutMs": 75119,
-   "leaveMs": 582,
-   "playingAtEnd": true,
-   "scenario": "drop20-mp4",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 3,
-   "states": [
-    "playing",
-    "ended",
-    "opening",
-    "idle",
-    "playing"
-   ],
-   "ttffMs": 1339
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 734,
-   "leaveBlockMs": 130503,
-   "leaveMs": 130553,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 1835
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 150,
-   "leaveMs": 685,
-   "maxRssMb": 1924,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 1344
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183900,
-   "leaveMs": 560,
-   "savedAtMs": 183400,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4283,
-   "stalls": 0,
-   "ttffMs": 5327
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 767,
-   "leaveMs": 533,
-   "maxRssMb": 1665,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "landedOffMs": -6162,
-     "posAfterMs": -3161,
-     "resumeMs": 5242,
-     "step": 10
-    },
-    {
-     "landedOffMs": -1542,
-     "posAfterMs": 3457,
-     "resumeMs": 3745,
-     "step": 60
-    },
-    {
-     "landedOffMs": -4868,
-     "posAfterMs": 1392,
-     "resumeMs": 5506,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 2849
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 150,
-   "leaveMs": 650,
-   "maxRssMb": 1481,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7248,
-     "resumeMs": 60,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7250,
-     "resumeMs": 257,
-     "step": 60
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7250,
-     "resumeMs": 107,
-     "step": -10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7251,
-     "resumeMs": 257,
-     "step": -60
-    }
-   ],
-   "stalls": 0,
-   "startupViews": 0,
-   "ttffMs": 1345
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 400,
-   "leaveMs": 650,
-   "maxRssMb": 1513,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 5750,
-     "resumeMs": 2482,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 5001,
-     "resumeMs": 1002,
-     "step": 60
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 2249,
-     "resumeMs": 1004,
-     "step": -10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 1000,
-     "resumeMs": 1006,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 3362
-  },
-  "stall20-hls": {
-   "endPosMs": 75743,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 844,
-   "lastMoveAfterCutMs": 75344,
-   "leaveMs": 684,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 8014,
-   "stalls": 3,
-   "startupViews": 0,
-   "states": [
-    "playing"
-   ],
-   "ttffMs": 2369
-  },
-  "start-hls-8M": {
-   "firstPosMs": 275,
-   "height": 1080.0,
-   "leaveBlockMs": 29,
-   "leaveMs": 652,
-   "maxRssMb": 1205,
-   "scenario": "start-hls-8M",
-   "stalls": 1,
-   "ttffMs": 2366
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 462,
-   "height": 1080.0,
-   "leaveBlockMs": 405,
-   "leaveMs": 682,
-   "maxRssMb": 1058,
-   "scenario": "start-mkv-8M",
-   "stalls": 0,
-   "ttffMs": 3867
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 150,
-   "height": 1080.0,
-   "leaveBlockMs": 381,
-   "leaveMs": 653,
-   "maxRssMb": 1285,
-   "scenario": "start-mp4-30M",
-   "stalls": 0,
-   "ttffMs": 1353
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 401,
-   "height": 1080.0,
-   "leaveBlockMs": 44,
-   "leaveMs": 652,
-   "maxRssMb": 907,
-   "scenario": "start-mp4-8M",
-   "stalls": 0,
-   "ttffMs": 3370
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 531,
-   "firstPosMs": 150,
-   "leaveMs": 669,
-   "maxRssMb": 1640,
-   "scenario": "storm-mp4-30M",
-   "stalled": 1281,
-   "stormMs": 26016,
-   "ttffMs": 1336
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 462,
-   "leaveMs": 703,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 0,
-     "resumeMs": 2
-    },
-    {
-     "id": 1,
-     "rebufferMs": 0,
-     "resumeMs": 3
-    }
-   ],
-   "ttffMs": 1846
-  },
-  "warmup": {
-   "attempts": [
-    1779
-   ],
-   "firstPosMs": 150,
-   "scenario": "warmup",
-   "ttffMs": 1779
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 645,
-   "height": 1080.0,
-   "leaveMs": 5134,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 10015,
-   "stalls": 6,
-   "ttffMs": 3846
-  }
- },
- "macos": {
-  "drop20-hls": {
-   "endPosMs": 43135,
-   "endedOrError": false,
-   "finalState": "paused",
-   "firstPosMs": 655,
-   "lastMoveAfterCutMs": 33900,
-   "leaveMs": 637,
-   "playingAtEnd": false,
-   "scenario": "drop20-hls",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 0,
-   "states": [
-    "playing",
-    "paused"
-   ],
-   "ttffMs": 2149
-  },
-  "drop20-mp4": {
-   "endPosMs": 59762,
-   "endedOrError": false,
-   "finalState": "paused",
-   "firstPosMs": 406,
-   "lastMoveAfterCutMs": 50927,
-   "leaveMs": 641,
-   "playingAtEnd": false,
-   "scenario": "drop20-mp4",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 0,
-   "states": [
-    "playing",
-    "paused"
-   ],
-   "ttffMs": 1627
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 654,
-   "leaveBlockMs": 21,
-   "leaveMs": 649,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 2146
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 151,
-   "leaveMs": 642,
-   "maxRssMb": 865,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 1609
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183539,
-   "leaveMs": 625,
-   "savedAtMs": 183405,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4134,
-   "stalls": 0,
-   "ttffMs": 4818
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 200,
-   "leaveMs": 640,
-   "maxRssMb": 774,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "landedOffMs": -6306,
-     "posAfterMs": -4308,
-     "resumeMs": 6052,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 1249,
-     "resumeMs": 3465,
-     "step": 60
-    },
-    {
-     "landedOffMs": -1328,
-     "posAfterMs": 2381,
-     "resumeMs": 5476,
-     "step": -60
-    }
-   ],
-   "stalls": 3,
-   "startupViews": 0,
-   "ttffMs": 2420
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 155,
-   "leaveMs": 638,
-   "maxRssMb": 793,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 7499,
-     "resumeMs": 528,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7751,
-     "resumeMs": 166,
-     "step": 60
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 8000,
-     "resumeMs": 254,
-     "step": -10
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 7250,
-     "resumeMs": 688,
-     "step": -60
-    }
-   ],
-   "stalls": 0,
-   "startupViews": 0,
-   "ttffMs": 1650
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 404,
-   "leaveMs": 648,
-   "maxRssMb": 806,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 5246,
-     "resumeMs": 1004,
-     "step": 10
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 5755,
-     "resumeMs": 2167,
-     "step": 60
-    },
-    {
-     "landedOffMs": -9,
-     "posAfterMs": 2745,
-     "resumeMs": 5374,
-     "step": -10
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 1254,
-     "resumeMs": 6902,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 3746
-  },
-  "stall20-hls": {
-   "endPosMs": 72420,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 822,
-   "lastMoveAfterCutMs": 75308,
-   "leaveMs": 640,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 10476,
-   "stalls": 1,
-   "startupViews": 0,
-   "states": [
-    "playing"
-   ],
-   "ttffMs": 2149
-  },
-  "start-hls-8M": {
-   "firstPosMs": 303,
-   "height": 1080.0,
-   "leaveBlockMs": 11,
-   "leaveMs": 625,
-   "maxRssMb": 332,
-   "scenario": "start-hls-8M",
-   "stalls": 0,
-   "ttffMs": 1683
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 208,
-   "height": 1080.0,
-   "leaveBlockMs": 10,
-   "leaveMs": 625,
-   "maxRssMb": 322,
-   "scenario": "start-mkv-8M",
-   "stalls": 0,
-   "ttffMs": 3397
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 156,
-   "height": 1080.0,
-   "leaveBlockMs": 10,
-   "leaveMs": 625,
-   "maxRssMb": 343,
-   "scenario": "start-mp4-30M",
-   "stalls": 0,
-   "ttffMs": 1045
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 655,
-   "height": 1080.0,
-   "leaveBlockMs": 11,
-   "leaveMs": 625,
-   "maxRssMb": 312,
-   "scenario": "start-mp4-8M",
-   "stalls": 0,
-   "ttffMs": 3055
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 167,
-   "firstPosMs": 155,
-   "leaveMs": 641,
-   "maxRssMb": 789,
-   "scenario": "storm-mp4-30M",
-   "stalled": 0,
-   "stormMs": 25083,
-   "ttffMs": 1872
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 211,
-   "leaveMs": 640,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 0,
-     "resumeMs": 1
-    },
-    {
-     "id": 1,
-     "rebufferMs": 0,
-     "resumeMs": 2
-    }
-   ],
-   "ttffMs": 1874
-  },
-  "warmup": {
-   "attempts": [
-    1162
-   ],
-   "firstPosMs": 154,
-   "scenario": "warmup",
-   "ttffMs": 1162
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 579,
-   "height": 1080.0,
-   "leaveMs": 651,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 9120,
-   "stalls": 6,
-   "ttffMs": 3936
-  }
- },
- "windows": {
-  "drop20-hls": {
-   "endPosMs": 76791,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 276,
-   "lastMoveAfterCutMs": 75088,
-   "leaveMs": 639,
-   "playingAtEnd": true,
-   "scenario": "drop20-hls",
-   "stalledMs": 20,
-   "stalls": 9,
-   "startupViews": 7,
-   "states": [
-    "playing",
-    "ended",
-    "opening",
-    "idle",
-    "playing"
-   ],
-   "ttffMs": 2855
-  },
-  "drop20-mp4": {
-   "endPosMs": 80902,
-   "endedOrError": true,
-   "finalState": "playing",
-   "firstPosMs": 169,
-   "lastMoveAfterCutMs": 74861,
-   "leaveMs": 651,
-   "playingAtEnd": true,
-   "scenario": "drop20-mp4",
-   "stalledMs": 0,
-   "stalls": 0,
-   "startupViews": 4,
-   "states": [
-    "playing",
-    "ended",
-    "opening",
-    "idle",
-    "playing"
-   ],
-   "ttffMs": 2775
-  },
-  "leave-during-stall-hls": {
-   "firstPosMs": 641,
-   "leaveBlockMs": 180,
-   "leaveMs": 736,
-   "scenario": "leave-during-stall-hls",
-   "ttffMs": 3476
-  },
-  "memory-mp4-30M": {
-   "firstPosMs": 153,
-   "leaveMs": 1164,
-   "maxRssMb": 1072,
-   "scenario": "memory-mp4-30M",
-   "ttffMs": 2495
-  },
-  "resume-hls-8M": {
-   "firstPosMs": 178950,
-   "leaveMs": 595,
-   "savedAtMs": 183649,
-   "scenario": "resume-hls-8M",
-   "seekTo180Ms": 5467,
-   "stalls": 0,
-   "ttffMs": 10309
-  },
-  "resume-mp4-8M": {
-   "firstPosMs": 183425,
-   "leaveMs": 653,
-   "savedAtMs": 183151,
-   "scenario": "resume-mp4-8M",
-   "seekTo180Ms": 4533,
-   "stalls": 1,
-   "ttffMs": 7072
-  },
-  "seeks-hls-8M": {
-   "firstPosMs": 609,
-   "leaveMs": 642,
-   "maxRssMb": 926,
-   "scenario": "seeks-hls-8M",
-   "seeks": [
-    {
-     "landedOffMs": -6647,
-     "posAfterMs": -2665,
-     "resumeMs": 4229,
-     "step": 10
-    },
-    {
-     "landedOffMs": -2701,
-     "posAfterMs": 3534,
-     "resumeMs": 3903,
-     "step": 60
-    },
-    {
-     "landedOffMs": null,
-     "posAfterMs": 0,
-     "resumeMs": null,
-     "step": -60
-    }
-   ],
-   "stalls": 3,
-   "startupViews": 0,
-   "ttffMs": 4413
-  },
-  "seeks-mp4-30M": {
-   "firstPosMs": 401,
-   "leaveMs": 1015,
-   "maxRssMb": 954,
-   "scenario": "seeks-mp4-30M",
-   "seeks": [
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 6751,
-     "resumeMs": 1466,
-     "step": 10
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 6500,
-     "resumeMs": 1130,
-     "step": 60
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 6750,
-     "resumeMs": 1099,
-     "step": -10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 7000,
-     "resumeMs": 1004,
-     "step": -60
-    }
-   ],
-   "stalls": 3,
-   "startupViews": 0,
-   "ttffMs": 3337
-  },
-  "seeks-mp4-8M": {
-   "firstPosMs": 401,
-   "leaveMs": 1059,
-   "maxRssMb": 951,
-   "scenario": "seeks-mp4-8M",
-   "seeks": [
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 5501,
-     "resumeMs": 1116,
-     "step": 10
-    },
-    {
-     "landedOffMs": 0,
-     "posAfterMs": 4750,
-     "resumeMs": 1005,
-     "step": 60
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 2000,
-     "resumeMs": 5645,
-     "step": -10
-    },
-    {
-     "landedOffMs": -10,
-     "posAfterMs": 750,
-     "resumeMs": 6767,
-     "step": -60
-    }
-   ],
-   "stalls": 4,
-   "startupViews": 0,
-   "ttffMs": 4679
-  },
-  "stall20-hls": {
-   "endPosMs": 75088,
-   "endedOrError": false,
-   "finalState": "playing",
-   "firstPosMs": 485,
-   "lastMoveAfterCutMs": 75390,
-   "leaveMs": 1150,
-   "playingAtEnd": true,
-   "scenario": "stall20-hls",
-   "stalledMs": 8535,
-   "stalls": 7,
-   "startupViews": 0,
-   "states": [
-    "playing"
-   ],
-   "ttffMs": 3126
-  },
-  "start-hls-8M": {
-   "firstPosMs": 692,
-   "height": 1080.0,
-   "leaveBlockMs": 463,
-   "leaveMs": 905,
-   "maxRssMb": 883,
-   "scenario": "start-hls-8M",
-   "stalls": 2,
-   "ttffMs": 5523
-  },
-  "start-mkv-8M": {
-   "firstPosMs": 78,
-   "height": 1080.0,
-   "leaveBlockMs": 593,
-   "leaveMs": 904,
-   "maxRssMb": 919,
-   "scenario": "start-mkv-8M",
-   "stalls": 1,
-   "ttffMs": 5466
-  },
-  "start-mp4-30M": {
-   "firstPosMs": 401,
-   "height": 1080.0,
-   "leaveBlockMs": 624,
-   "leaveMs": 1057,
-   "maxRssMb": 946,
-   "scenario": "start-mp4-30M",
-   "stalls": 2,
-   "ttffMs": 3216
-  },
-  "start-mp4-8M": {
-   "firstPosMs": 651,
-   "height": 1080.0,
-   "leaveBlockMs": 411,
-   "leaveMs": 667,
-   "maxRssMb": 927,
-   "scenario": "start-mp4-8M",
-   "stalls": 1,
-   "ttffMs": 6591
-  },
-  "storm-mp4-30M": {
-   "finalResumeMs": 752,
-   "firstPosMs": 150,
-   "leaveMs": 900,
-   "maxRssMb": 984,
-   "scenario": "storm-mp4-30M",
-   "stalled": 0,
-   "stormMs": 25372,
-   "ttffMs": 2754
-  },
-  "switch-audio-mkv": {
-   "firstPosMs": 334,
-   "leaveMs": 2003,
-   "scenario": "switch-audio-mkv",
-   "switches": [
-    {
-     "id": 2,
-     "rebufferMs": 0,
-     "resumeMs": 11
-    },
-    {
-     "id": 1,
-     "rebufferMs": 0,
-     "resumeMs": 5
-    }
-   ],
-   "ttffMs": 3294
-  },
-  "warmup": {
-   "attempts": [
-    29180
-   ],
-   "firstPosMs": 156,
-   "scenario": "warmup",
-   "ttffMs": 29180
-  },
-  "weak-hls-3500": {
-   "firstPosMs": 110,
-   "height": 1080.0,
-   "leaveMs": 659,
-   "scenario": "weak-hls-3500",
-   "stalledMs": 9108,
-   "stalls": 6,
-   "ttffMs": 25122
-  }
- }
+ "version": 3
 }

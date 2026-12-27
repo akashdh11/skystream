@@ -2,20 +2,22 @@ module server
 
 go 1.26.0
 
-// Build with a patched stdlib. go1.26.5 and earlier carry advisories this
-// server reaches: net/http, net/url, crypto/tls, encoding/xml, encoding/asn1.
+// Build with a patched stdlib. Earlier go1.26 releases carry advisories this
+// server reaches (govulncheck v1.9.0: 11 at go1.26.8, none at go1.26.10).
 // The go command fetches this toolchain on demand, so no local install is
 // needed - see govulncheck in BUILD_INSTRUCTIONS.md.
-toolchain go1.26.8
+toolchain go1.26.10
 
-replace github.com/anacrolix/torrent v1.59.1 => github.com/tsynik/torrent v1.2.31
+replace github.com/anacrolix/torrent v1.59.1 => github.com/tsynik/torrent v1.2.34
 
 require (
+	github.com/anacrolix/dht/v2 v2.24.0
 	github.com/anacrolix/dms v1.6.0
-	github.com/anacrolix/log v0.17.0 // indirect
+	github.com/anacrolix/log v0.17.0
 	github.com/anacrolix/missinggo/v2 v2.10.0
 	github.com/anacrolix/publicip v0.3.0
 	github.com/anacrolix/torrent v1.59.1
+	github.com/anacrolix/upnp v0.1.4
 	github.com/gin-contrib/location v0.0.2
 	github.com/gin-gonic/gin v1.9.1
 	github.com/pkg/errors v0.9.1
@@ -28,7 +30,6 @@ require (
 	github.com/RoaringBitmap/roaring v1.9.4 // indirect
 	github.com/alecthomas/atomic v0.1.0-alpha2 // indirect
 	github.com/anacrolix/chansync v0.7.0 // indirect
-	github.com/anacrolix/dht/v2 v2.24.0 // indirect
 	github.com/anacrolix/envpprof v1.5.0 // indirect
 	github.com/anacrolix/generics v0.2.0 // indirect
 	github.com/anacrolix/missinggo v1.3.0 // indirect
@@ -36,7 +37,6 @@ require (
 	github.com/anacrolix/multiless v0.4.0 // indirect
 	github.com/anacrolix/stm v0.5.0 // indirect
 	github.com/anacrolix/sync v0.6.0 // indirect
-	github.com/anacrolix/upnp v0.1.4 // indirect
 	github.com/anacrolix/utp v0.2.0 // indirect
 	github.com/benbjohnson/immutable v0.4.3 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
@@ -71,9 +71,9 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.12 // indirect
 	golang.org/x/arch v0.7.0 // indirect
-	golang.org/x/crypto v0.51.0 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3 // indirect
-	golang.org/x/net v0.55.0 // indirect
+	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/text v0.42.0 // indirect

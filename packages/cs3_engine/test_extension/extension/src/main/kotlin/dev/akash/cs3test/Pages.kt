@@ -14,7 +14,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 object Pages {
     private val main = Handler(Looper.getMainLooper())
 
-    /** A promotion that is mostly a page, from the home page's second page, as Desi's: nothing waits on it. */
+    /** A promotion that is mostly a page, from the home page's second page, as Dela's: nothing waits on it. */
     fun promo() {
         val activity = CommonActivity.activity ?: return
         val site = SignIn.site() ?: return

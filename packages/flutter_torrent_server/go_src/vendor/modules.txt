@@ -71,7 +71,7 @@ github.com/anacrolix/stm/stmutil
 # github.com/anacrolix/sync v0.6.0
 ## explicit; go 1.22
 github.com/anacrolix/sync
-# github.com/anacrolix/torrent v1.59.1 => github.com/tsynik/torrent v1.2.31
+# github.com/anacrolix/torrent v1.59.1 => github.com/tsynik/torrent v1.2.34
 ## explicit; go 1.25.0
 github.com/anacrolix/torrent
 github.com/anacrolix/torrent/bencode
@@ -255,8 +255,8 @@ go.etcd.io/bbolt
 # golang.org/x/arch v0.7.0
 ## explicit; go 1.18
 golang.org/x/arch/x86/x86asm
-# golang.org/x/crypto v0.51.0
-## explicit; go 1.25.0
+# golang.org/x/crypto v0.57.0
+## explicit; go 1.26.0
 golang.org/x/crypto/sha3
 # golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3
 ## explicit; go 1.25.0
@@ -267,8 +267,8 @@ golang.org/x/image/riff
 golang.org/x/image/vp8
 golang.org/x/image/vp8l
 golang.org/x/image/webp
-# golang.org/x/net v0.55.0
-## explicit; go 1.25.0
+# golang.org/x/net v0.60.0
+## explicit; go 1.26.0
 golang.org/x/net/bpf
 golang.org/x/net/html
 golang.org/x/net/html/atom

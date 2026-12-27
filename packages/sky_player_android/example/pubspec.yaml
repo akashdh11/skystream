@@ -1,0 +1,23 @@
+name: sky_player_android_example
+description: Hosts the device tests of sky_player_android.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sky_player_android:
+    path: ../
+  sky_player_platform_interface:
+    path: ../../sky_player_platform_interface
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

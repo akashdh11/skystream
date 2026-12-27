@@ -72,6 +72,16 @@ IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
 #define VERSION_AS_STRING "1.0.0"
 #endif
 
+// The product name. path_provider names the app's data folder after it,
+// %APPDATA%\<CompanyName>\<ProductName>, and challenge_browser its WebView2
+// folder, so a preview build (windows/CMakeLists.txt) keeps apart from
+// production.
+#ifdef SKYSTREAM_PREVIEW
+#define SKYSTREAM_PRODUCT_NAME "SkyStream Preview"
+#else
+#define SKYSTREAM_PRODUCT_NAME "SkyStream"
+#endif
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION VERSION_AS_NUMBER
  PRODUCTVERSION VERSION_AS_NUMBER
@@ -90,12 +100,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "dev.akash.skystream" "\0"
-            VALUE "FileDescription", "SkyStream" "\0"
+            VALUE "FileDescription", SKYSTREAM_PRODUCT_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "skystream" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2025-2026 SkyStream contributors. Licensed under GPL-3.0." "\0"
             VALUE "OriginalFilename", "skystream.exe" "\0"
-            VALUE "ProductName", "SkyStream" "\0"
+            VALUE "ProductName", SKYSTREAM_PRODUCT_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

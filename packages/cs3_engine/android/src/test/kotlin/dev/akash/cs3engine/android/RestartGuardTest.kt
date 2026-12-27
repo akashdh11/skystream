@@ -63,7 +63,7 @@ class RestartGuardTest {
         HostHooks.restartRequested = { heard += it }
         try {
             RestartGuard.start(extensionCalling = { true })
-            // As NetNaija's restart does: its catch of Throwable takes the error, and its exit never runs.
+            // As NetNarva's restart does: its catch of Throwable takes the error, and its exit never runs.
             val swallowed = runCatching { app.startActivity(restart(app)) }.exceptionOrNull()
             assertIs<RestartRequested>(swallowed)
             assertTrue(swallowed.reported)

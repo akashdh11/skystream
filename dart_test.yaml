@@ -1,9 +1,17 @@
-# Tests tagged `live` reach out to third-party Stremio add-on hosts over the
-# network. They are excluded from the default run so `flutter test` stays
-# hermetic and does not fail when someone else's server is down.
+# Tests tagged `compat-live` are the compatibility suite's live host tests:
+# they reach third-party hosts over the network, Stremio's own add-on hosts
+# among them. They are excluded from the default run so `flutter test` stays
+# hermetic and does not fail when someone else's server is down. The compat
+# workflow selects them by this tag (plan 2K, Ruling 2K-7).
 #
-#   flutter test                                 -> skips them
-#   flutter test --run-skipped --tags live       -> runs them
+#   flutter test                                                        -> skips them
+#   flutter test --run-skipped --tags compat-live --exclude-tags manual -> runs them
+# Tests tagged `manual` reach third-party hosts, and are run by hand only: no
+# job selects them, and they carry no other tag. There is no `live` tag, which
+# once selected them too: `--tags live` selects nothing (Ruling 2K-8).
+#
+#   flutter test                                     -> skips them
+#   flutter test --run-skipped --tags manual FILE    -> runs one by hand
 # Tests tagged `golden` draw pictures of a layout for review by eye. Text in
 # them renders in the test font, so a pixel diff would fail for reasons that
 # have nothing to do with the layout - they are a drawing tool, not a gate.
@@ -11,7 +19,27 @@
 #   flutter test                                 -> skips them
 #   flutter test --run-skipped --tags golden --update-goldens   -> redraws them
 tags:
-  live:
-    skip: "Hits live third-party add-on hosts; run with --run-skipped --tags live"
+  compat-live:
+    skip: "Hits live third-party hosts; run with --run-skipped --tags compat-live"
+  manual:
+    skip: "reaches third-party hosts; run by hand only"
   golden:
     skip: "Draws layout pictures; run with --run-skipped --tags golden --update-goldens"
+  # Bound to the APIs of the player's own widgets, which plan NP-08 rewrites. Not
+  # skipped. Every other test under test/features/player pins what the player
+  # does, and stays as it is through that rewrite.
+  #
+  #   flutter test test/features/player --exclude-tags player-layout
+  player-layout: {}
+  # Tests that measure how long something takes and fail beside others on a busy
+  # computer. The gate (tool/check.sh) runs them after the rest, one file at a
+  # time. A test gets the tag when it was seen to fail so, not in advance.
+  alone: {}
+  # The kit's goldens (plan 1A). Like the app's, they are drawn and compared on
+  # ARM Linux only. A tag can't tell ARM from x64, so the rule is `skipGoldens`
+  # (packages/sky_test/lib/goldens.dart); here a Mac and Windows get the reason.
+  #   compare: tool/goldens.sh     draw: tool/goldens.sh --update-goldens
+  nf-golden:
+    on_os:
+      mac-os: {skip: "Goldens run on ARM Linux only (tool/goldens.sh)"}
+      windows: {skip: "Goldens run on ARM Linux only (tool/goldens.sh)"}

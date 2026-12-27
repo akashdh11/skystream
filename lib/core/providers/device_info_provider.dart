@@ -1,9 +1,10 @@
-import 'dart:ui' as ui;
 import 'dart:io';
+
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../common/device/tablet_screen.dart';
 import 'device_memory.dart';
 
 part 'device_info_provider.g.dart';
@@ -45,6 +46,10 @@ class DeviceProfile {
   /// [obeysOrientationRequests]. Meaningless on a television or a desktop.
   final bool obeysOrientationRequests;
 
+  /// Whether Android has a small window for a film here: see [hasPip]. True
+  /// everywhere else, where it is for the engine to say.
+  final bool hasSmallWindow;
+
   const DeviceProfile({
     this.isTv = false,
     this.isTablet = false,
@@ -52,6 +57,7 @@ class DeviceProfile {
     this.physicalRamMb,
     this.tier = DeviceTier.standard,
     this.obeysOrientationRequests = true,
+    this.hasSmallWindow = true,
   });
 
   bool get isLargeScreen => isTv || isTablet || isDesktopOS;
@@ -74,25 +80,33 @@ bool obeysOrientationRequests({
   int? androidSdk,
 }) => !isTablet || (!isIOS && (androidSdk ?? 0) < 36);
 
-@riverpod
-Future<DeviceProfile> deviceProfile(Ref ref) async {
+/// Whether an Android device has picture-in-picture: from Android 8, and only
+/// where the system says so. Phones with Android Go, for one, may leave it out.
+/// `MainActivity.hasSmallWindow` goes by the same.
+@visibleForTesting
+bool hasPip({required int androidSdk, required List<String> systemFeatures}) =>
+    androidSdk >= 26 &&
+    systemFeatures.contains('android.software.picture_in_picture');
+
+/// Reads this device's profile now: its form factor, its RAM and its tier.
+///
+/// [deviceProfileProvider] returns this. Start-up reads it too, before the
+/// first frame, when it builds the device facts.
+Future<DeviceProfile> readDeviceProfile() async {
   bool isTv = false;
   bool isTablet = false;
   bool isDesktopOS = false;
   int? physicalRamMb;
   var tier = DeviceTier.standard;
   var obeysOrientation = true;
+  var hasSmallWindow = true;
 
   if (!kIsWeb) {
     if (Platform.isAndroid || Platform.isIOS) {
-      final view = ui.PlatformDispatcher.instance.views.first;
-      final size = view.physicalSize / view.devicePixelRatio;
-      if (size.shortestSide >= 600) {
-        isTablet = true;
-      }
       final deviceInfo = DeviceInfoPlugin();
       if (Platform.isAndroid) {
         final androidInfo = await deviceInfo.androidInfo;
+        isTablet = isTabletScreen();
         // Two signals, because one of them misses. Certified Android TV
         // devices must declare leanback, but an uncertified AOSP box on a
         // television declares only the older television feature - and such a
@@ -100,8 +114,11 @@ Future<DeviceProfile> deviceProfile(Ref ref) async {
         // density measures 960x540dp and 540 is under the tablet threshold
         // above. A phone verdict is what lets the player pin an orientation on
         // something that cannot rotate.
-        isTv = androidInfo.systemFeatures.contains('android.software.leanback') ||
-            androidInfo.systemFeatures.contains('android.hardware.type.television');
+        isTv =
+            androidInfo.systemFeatures.contains('android.software.leanback') ||
+            androidInfo.systemFeatures.contains(
+              'android.hardware.type.television',
+            );
         physicalRamMb = androidInfo.physicalRamSize;
         // The OEM's low-RAM verdict, through the app's memory channel: see
         // [androidTier].
@@ -115,9 +132,16 @@ Future<DeviceProfile> deviceProfile(Ref ref) async {
           isTablet: isTablet,
           androidSdk: androidInfo.version.sdkInt,
         );
+        hasSmallWindow = hasPip(
+          androidSdk: androidInfo.version.sdkInt,
+          systemFeatures: androidInfo.systemFeatures,
+        );
       } else if (Platform.isIOS) {
         final iosInfo = await deviceInfo.iosInfo;
-        isTv = iosInfo.utsname.machine.startsWith('AppleTV') || iosInfo.model == 'Apple TV';
+        isTablet = isTabletScreen(iosModel: iosInfo.model);
+        isTv =
+            iosInfo.utsname.machine.startsWith('AppleTV') ||
+            iosInfo.model == 'Apple TV';
         physicalRamMb = iosInfo.physicalRamSize;
         tier = _tierFromRam(iosInfo.physicalRamSize);
         obeysOrientation = obeysOrientationRequests(
@@ -141,8 +165,12 @@ Future<DeviceProfile> deviceProfile(Ref ref) async {
     physicalRamMb: physicalRamMb,
     tier: tier,
     obeysOrientationRequests: obeysOrientation,
+    hasSmallWindow: hasSmallWindow,
   );
 }
+
+@riverpod
+Future<DeviceProfile> deviceProfile(Ref ref) => readDeviceProfile();
 
 /// An Android device's tier: low when the OEM says it is a low-RAM device
 /// (`ActivityManager.isLowRamDevice()`, read through [readDeviceMemory]),

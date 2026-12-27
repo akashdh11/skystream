@@ -70,7 +70,10 @@ class ExtensionUiTest {
 
     private val events = mutableListOf<Pair<String, Map<String, Any?>>>()
 
-    private fun ui(host: FakeHost) = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200)
+    /** Calls' time, apart from the engine's: a screen left open here holds no call of another test. */
+    private val calls = BrokerClock()
+
+    private fun ui(host: FakeHost) = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, callClock = calls)
 
     private fun named(type: String) = events.filter { it.first == type }.map { it.second }
 
@@ -125,7 +128,7 @@ class ExtensionUiTest {
         ui.act(1, 3, "close", null)
         assertEquals(listOf<Triple<Int, String, Any?>>(Triple(7, "check", true), Triple(3, "close", null)), host.acted)
         assertEquals(1, host.sessions.single().actions)
-        assertFailsWith<IllegalArgumentException> { ui.act(99, 1, "click", null) }
+        assertFailsWith<EngineRefusal> { ui.act(99, 1, "click", null) }
         Unit
     }
 
@@ -221,7 +224,7 @@ class ExtensionUiTest {
     fun `while the person waits on an extension, and for 5 s after, its window opens a screen the app shows`() = runBlocking {
         var now = 1_000L
         val host = FakeHost()
-        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now })
+        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now }, callClock = calls)
         val first = ui.personCall(plugin) { host.popups.sort(plugin, holdsPage = false) } as Sorting.Show
         assertEquals(listOf(mapOf("session" to first.session.id, "plugin" to plugin.absolutePath, "why" to "waiting")), named("uiOpened"))
         first.session.end("closed")
@@ -234,9 +237,27 @@ class ExtensionUiTest {
     }
 
     @Test
+    fun `of two copies, the one a person waits on or whose screen is open goes first, then one with a call running`() = runBlocking {
+        var now = 1_000L
+        val host = FakeHost()
+        val ui = ExtensionUi(host, { _, _ -> }, clock = { now }, callClock = calls)
+        assertEquals(2, ui.rank(plugin))
+        ui.call(plugin) { assertEquals(1, ui.rank(plugin)) }
+        val window = ui.personCall(plugin) {
+            assertEquals(0, ui.rank(plugin))
+            host.popups.sort(plugin, holdsPage = false) as Sorting.Show
+        }
+        now += ExtensionUi.WAITING_GRACE_MS + 1
+        assertEquals(0, ui.rank(plugin), "its screen is open")
+        assertEquals(2, ui.rank(File("/plugins/Copy.cs3")))
+        window.session.end("closed")
+        assertEquals(2, ui.rank(plugin))
+    }
+
+    @Test
     fun `a call failing still ends the wait, and overlapping calls hold it until the last ends`() = runBlocking {
         var now = 1_000L
-        val ui = ExtensionUi(FakeHost(), { _, _ -> }, clock = { now })
+        val ui = ExtensionUi(FakeHost(), { _, _ -> }, clock = { now }, callClock = calls)
         assertFailsWith<IllegalStateException> { ui.personCall<Unit>(plugin) { error("no links") } }
         now += ExtensionUi.WAITING_GRACE_MS + 1
         assertTrue(!ui.personWaiting(plugin), "ended, and long ago")
@@ -254,7 +275,7 @@ class ExtensionUiTest {
         lateinit var ui: ExtensionUi
         var look = false
         val seen = mutableListOf<Boolean>()
-        ui = ExtensionUi(FakeHost(), { _, _ -> }, clock = {
+        ui = ExtensionUi(FakeHost(), { _, _ -> }, callClock = calls, clock = {
             if (look) {
                 look = false
                 seen += ui.personWaiting(plugin)
@@ -276,7 +297,7 @@ class ExtensionUiTest {
 
     @Test
     fun `a window its extension made invisible isn't the person's, even while they wait - a page is sorted later, anything else kept`() = runBlocking {
-        // Faselhd's link resolver and MyCima's cookie fetch show a 1×1 dialog holding their scraper page (the final review).
+        // Fernelhd's link resolver and MyCora's cookie fetch show a 1×1 dialog holding their scraper page (the final review).
         val host = FakeHost()
         val ui = ui(host)
         ui.personCall(plugin) {
@@ -383,7 +404,7 @@ class ExtensionUiTest {
         // Phase 7c's §4: what the person's calls of that extension stand still for, and what ends a Play quietly.
         var now = 1_000L
         val host = FakeHost()
-        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now })
+        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now }, callClock = calls)
         ui.openSettings(plugin) {}
         val open = host.sessions.single()
         assertFalse(ui.fullScreenShowing(plugin))
@@ -408,7 +429,7 @@ class ExtensionUiTest {
         // The quiet end (Phase 7c's §4; the owner's call, 2026-10-09): a game is its call; a check before the links isn't.
         var now = 1_000L
         val host = FakeHost()
-        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now })
+        val ui = ExtensionUi(host, { type, fields -> events += type to fields }, openTimeoutMs = 200, clock = { now }, callClock = calls)
         ui.openSettings(plugin) {}
         val open = host.sessions.single()
         assertFalse(ui.fullScreenEndedWith(plugin, since = 500, withinMs = 2_000), "none showed")

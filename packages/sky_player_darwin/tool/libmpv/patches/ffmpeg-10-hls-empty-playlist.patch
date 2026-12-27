@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Kacper=20Michaj=C5=82ow?= <kasper93@gmail.com>
+Date: Thu, 29 Oct 2026 02:26:58 +0100
+Subject: [PATCH] avformat/hls: don't read a playlist without segments
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Only the Media Playlists of the variants were marked broken when they
+had no segments. A rendition playlist without segments got a demuxer
+context that was never opened, playlist_needed() reported it as needed
+because it had no streams, and the first read called av_read_frame() on
+the unopened context, which crashed. Mark every playlist without
+segments broken.
+
+Signed-off-by: Kacper Michajłow <kasper93@gmail.com>
+
+Taken over for SkyStream on 2026-12-23 as it is: FFmpeg's commit
+14633073a, made after n9.1.
+---
+ libavformat/hls.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 3488c78..ae8a7bf 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -2610,10 +2610,10 @@ static int hls_read_header(AVFormatContext *s)
+         }
+     }
+ 
+-    for (i = 0; i < c->n_variants; i++) {
+-        if (c->variants[i]->playlists[0]->n_segments == 0) {
+-            av_log(s, AV_LOG_WARNING, "Empty segment [%s]\n", c->variants[i]->playlists[0]->url);
+-            c->variants[i]->playlists[0]->broken = 1;
++    for (i = 0; i < c->n_playlists; i++) {
++        if (c->playlists[i]->n_segments == 0) {
++            av_log(s, AV_LOG_WARNING, "Empty segment [%s]\n", c->playlists[i]->url);
++            c->playlists[i]->broken = 1;
+         }
+     }
+ 

@@ -1,4 +1,6 @@
+import 'dart:convert' show utf8;
 import 'dart:io';
+import 'dart:isolate' show Isolate;
 
 import 'package:flutter/services.dart' show rootBundle;
 
@@ -14,8 +16,21 @@ class SiteKeys {
   /// The list as bundled with the app (MPL-2.0, publicsuffix.org).
   static const asset = 'assets/clearance/public_suffix_list.dat';
 
-  static Future<SiteKeys> load() async =>
-      SiteKeys.parse(await rootBundle.loadString(asset));
+  /// Reads the bundled list, then decodes and parses it in one isolate of its
+  /// own (1G Ruling 36): start-up begins the load before the first frame, so
+  /// neither may run on the UI isolate. `loadString` would decode a text this
+  /// size in a `compute` isolate of its own and keep a copy of it, so the bytes
+  /// are taken instead.
+  static Future<SiteKeys> load() async {
+    final bytes = await rootBundle.load(asset);
+    return Isolate.run(
+      () => SiteKeys.parse(
+        utf8.decode(
+          bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+        ),
+      ),
+    );
+  }
 
   /// Parses the list's text: one rule per line, `//` comments, `*.` wildcards
   /// and `!` exceptions.

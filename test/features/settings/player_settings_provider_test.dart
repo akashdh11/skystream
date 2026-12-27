@@ -5,9 +5,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:sky_data/sky_data.dart' show PrefKey, Preferences;
+import 'package:skystream/common/data/data_providers.dart'
+    show preferencesProvider;
+import 'package:skystream/common/profiles/last_restore.dart' show LastRestore;
 import 'package:skystream/core/storage/secure_token_storage.dart';
 import 'package:skystream/core/storage/storage_service.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
+
+import '../../support/kept_restore.dart';
+import '../../support/memory_secure_store.dart';
+import '../../support/storage_preferences.dart';
+import '../../support/v2/v2_storage_service.dart';
 
 /// Source of [PlayerSettings], read as text.
 ///
@@ -31,27 +40,29 @@ const Set<String> _fieldlessByDesign = <String>{
 
 /// Every read refuses, the way a Linux box with no libsecret does.
 class _BrokenCredentials extends SecureTokenStorage {
-  _BrokenCredentials() : super(StorageService());
+  _BrokenCredentials() : super(MemorySecureStore());
 
   @override
   Future<String?> read(String key) async =>
       throw StateError('credential store unavailable');
 }
 
-/// A real box behind a first read that fails.
+/// Preferences whose first read fails.
 ///
 /// The one way `build` can leave the provider in [AsyncError], which it then
 /// stays in for the rest of the session — every later setter has to cope.
-class _FailsFirstRead extends StorageService {
+final class _FailsFirstRead extends StoragePreferences {
+  _FailsFirstRead(super.storage);
+
   bool _failed = false;
 
   @override
-  T? getPlayerSetting<T>(String key, {T? defaultValue}) {
+  T peek<T>(PrefKey<T> key) {
     if (!_failed) {
       _failed = true;
-      throw StateError('settings box unavailable');
+      throw StateError('the settings are unavailable');
     }
-    return super.getPlayerSetting<T>(key, defaultValue: defaultValue);
+    return super.peek(key);
   }
 }
 
@@ -77,9 +88,10 @@ void main() {
   test('every copyWith parameter is backed by a field', () {
     final String src = File(_source).readAsStringSync();
 
-    final Set<String> fields = RegExp(
-      r'\bfinal\s+[^;]*?(\w+)\s*;',
-    ).allMatches(_classBody(src)).map((RegExpMatch m) => m.group(1)!).toSet();
+    final Set<String> fields = RegExp(r'\bfinal\s+[^;]*?(\w+)\s*;')
+        .allMatches(_classBody(src))
+        .map((RegExpMatch m) => m.group(1)!)
+        .toSet();
     expect(
       fields,
       contains('subtitleSize'),
@@ -88,9 +100,8 @@ void main() {
 
     final List<String> params = <String>[];
     for (final String line in _copyWithParams(src).split('\n').skip(1)) {
-      final RegExpMatch? m = RegExp(
-        r'(\w+)\s*(?:=\s*[^,]+)?,\s*$',
-      ).firstMatch(line);
+      final RegExpMatch? m = RegExp(r'(\w+)\s*(?:=\s*[^,]+)?,\s*$')
+          .firstMatch(line);
       if (m != null) params.add(m.group(1)!);
     }
     expect(
@@ -114,11 +125,10 @@ void main() {
     );
   });
 
-  test('the Wi-Fi quality ceiling defaults to 1080p, not 4K', () {
-    // Deliberate: a 3840x2160 render target is ~33 MB per frame and there is
-    // no in-app escape once a 4K stream is picked. Reverting this to q4k was
-    // proposed and rejected; the constant and both of its use sites stay.
-    expect(kDefaultWifiQuality, QualityPreference.q1080);
+  test('Wi-Fi quality is the device\'s own until somebody chooses one', () {
+    // It was 1080p while the player held each 4K picture twice in memory. The
+    // engines of today know what the device can do.
+    expect(kDefaultWifiQuality, QualityPreference.automatic);
     expect(const PlayerSettings().wifiQuality, kDefaultWifiQuality);
     expect(const PlayerSettings().mobileQuality, QualityPreference.q1080);
 
@@ -135,12 +145,25 @@ void main() {
     );
   });
 
+  test('the stored names of the qualities stay as version 2 wrote them', () {
+    expect(QualityPreference.values.map((quality) => quality.name), [
+      'any',
+      'q360',
+      'q480',
+      'q720',
+      'q1080',
+      'q4k',
+      'automatic',
+    ]);
+  });
+
   test('the live subtitle appearance fields survive copyWith', () {
     const PlayerSettings defaults = PlayerSettings();
     expect(defaults.subtitleSize, 22.0);
     expect(defaults.subtitleColor, 0xFFFFFFFF);
     expect(defaults.subtitleBackgroundColor, 0x00000000);
-    expect(defaults.subtitleBackgroundOpacity, 0.5);
+    expect(defaults.subtitleBackgroundOpacity, 0.75);
+    expect(defaults.subtitleOutline, SubtitleOutline.none);
 
     final PlayerSettings styled = defaults.copyWith(
       subtitleSize: 30.0,
@@ -160,7 +183,7 @@ void main() {
   /// they were copied verbatim into Android's cloud backup and into iOS
   /// device-to-device transfer and unencrypted Finder backups.
   ///
-  /// Driven against a real [StorageService] on a real Hive box in a temp
+  /// Driven against a real [V2StorageService] on a real Hive box in a temp
   /// directory and the real notifier, so "the box no longer holds it" is the
   /// genuine on-disk state and not a fake's opinion. The secure backend is the
   /// package's own in-memory test platform, whose map is the same instance
@@ -168,7 +191,7 @@ void main() {
   /// below read what the Keychain/Keystore would have been given.
   group('subtitle account passwords live in the platform secure store', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
     late Map<String, String> keychain;
 
     setUp(() async {
@@ -177,7 +200,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       keychain = <String, String>{};
       FlutterSecureStorage.setMockInitialValues(keychain);
@@ -194,7 +217,9 @@ void main() {
 
     ProviderContainer boot() {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(storage)],
+        overrides: [
+          preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+        ],
       );
       addTearDown(container.dispose);
       return container;
@@ -216,16 +241,20 @@ void main() {
         final ProviderContainer container = boot();
         await container.read(playerSettingsProvider.future);
         // `build` no longer waits on the secure store, so the two passwords
-        // arrive after the rest of the settings: once both are migrated, each
-        // a write to the box on disk, which a busy machine can take longer
-        // over than any fixed number of event-loop turns. Waited for.
-        final deadline = DateTime.now().add(const Duration(seconds: 5));
-        while (container
+        // arrive after the rest of the settings, and no read waits until the
+        // store has taken the plaintext copy (plan 6E). Each copy goes with a
+        // write to the box on disk, which a busy machine can take longer over
+        // than any fixed number of event-loop turns. Waited for.
+        bool isMoved() =>
+            container
                 .read(playerSettingsProvider)
                 .requireValue
                 .subdlPassword
-                .isEmpty &&
-            DateTime.now().isBefore(deadline)) {
+                .isNotEmpty &&
+            storage.getString(kOsPasswordKey) == null &&
+            storage.getString(kSubDlPasswordKey) == null;
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!isMoved() && DateTime.now().isBefore(deadline)) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         final PlayerSettings settings = container
@@ -262,6 +291,8 @@ void main() {
     test(
       'signing in writes the password to the secure store, not to Hive',
       () async {
+        keepRestore();
+        addTearDown(LastRestore.forget);
         final ProviderContainer container = boot();
         await container.read(playerSettingsProvider.future);
 
@@ -285,6 +316,12 @@ void main() {
         );
         expect(storage.getPlayerSetting<String>('player_subdl_pass'), isNull);
 
+        // The undo of a backup leaves both as they are.
+        expect(LastRestore.last.value!.signedIn, {
+          kOsPasswordKey,
+          kSubDlPasswordKey,
+        });
+
         // Re-reading the settings still produces the password the user typed.
         final PlayerSettings settings = container
             .read(playerSettingsProvider)
@@ -303,10 +340,9 @@ void main() {
       await container
           .read(playerSettingsProvider.notifier)
           .setOpenSubtitlesCredentials('ada', 'hunter2', 'os-api-key');
-      await container.read(playerSettingsProvider.notifier).setSubDlAuth(
-        apiKey: 'subdl-api-key',
-        pass: 'correct-horse',
-      );
+      await container
+          .read(playerSettingsProvider.notifier)
+          .setSubDlAuth(apiKey: 'subdl-api-key', pass: 'correct-horse');
 
       await container.read(playerSettingsProvider.notifier).clearCredentials();
 
@@ -333,7 +369,7 @@ void main() {
   /// decode preference were the factory defaults for the whole session.
   group('the settings resolve on the first read', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
 
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('player_settings_sync');
@@ -341,7 +377,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       FlutterSecureStorage.setMockInitialValues(<String, String>{});
     });
@@ -355,9 +391,9 @@ void main() {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     });
 
-    ProviderContainer boot(StorageService service) {
+    ProviderContainer boot(Preferences preferences) {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(service)],
+        overrides: [preferencesProvider.overrideWithValue(preferences)],
       );
       addTearDown(container.dispose);
       return container;
@@ -365,14 +401,12 @@ void main() {
 
     test('a consumer that never awaits gets the stored values', () async {
       await storage.setPlayerSetting('player_sub_size', 40.0);
-      await storage.setPlayerSetting('player_hw_dec', false);
       await storage.setPlayerSetting('player_default_resize', 'Cover');
 
       // No await anywhere: exactly what `initState` does on the frame the
       // player is pushed.
-      final AsyncValue<PlayerSettings> first = boot(
-        storage,
-      ).read(playerSettingsProvider);
+      final AsyncValue<PlayerSettings> first = boot(StoragePreferences(storage))
+          .read(playerSettingsProvider);
 
       expect(
         first.hasValue,
@@ -380,12 +414,11 @@ void main() {
         reason: 'the first read must not be a loading state',
       );
       expect(first.requireValue.subtitleSize, 40.0);
-      expect(first.requireValue.hardwareDecoding, isFalse);
       expect(first.requireValue.defaultResizeMode, 'Cover');
     });
 
     test('volume visibility defaults on and survives a new provider', () async {
-      final container = boot(storage);
+      final container = boot(StoragePreferences(storage));
       expect(
         container.read(playerSettingsProvider).requireValue.showVolume,
         isTrue,
@@ -398,65 +431,71 @@ void main() {
         isFalse,
       );
       expect(storage.getPlayerSetting<bool>('player_show_volume'), isFalse);
-      final restored = boot(storage).read(playerSettingsProvider).requireValue;
+      final restored = boot(StoragePreferences(storage))
+          .read(playerSettingsProvider)
+          .requireValue;
       expect(restored.showVolume, isFalse);
       expect(restored.copyWith(showResize: false).showVolume, isFalse);
       await container.read(playerSettingsProvider.notifier).setShowVolume(true);
       expect(
-        boot(storage).read(playerSettingsProvider).requireValue.showVolume,
+        boot(StoragePreferences(storage))
+            .read(playerSettingsProvider)
+            .requireValue
+            .showVolume,
         isTrue,
       );
     });
 
     test('a setter after a failed load writes and does not throw', () async {
-      final _FailsFirstRead broken = _FailsFirstRead();
-      await broken.init();
-      final ProviderContainer container = boot(broken);
+      final ProviderContainer container = boot(_FailsFirstRead(storage));
 
       expect(
         container.read(playerSettingsProvider).hasError,
         isTrue,
-        reason: 'the failed read has to reach the state, or this proves '
+        reason:
+            'the failed read has to reach the state, or this proves '
             'nothing',
       );
 
       // Fire-and-forget at every call site, so a throw here escapes as an
-      // unhandled async error and the Hive write is already done.
+      // unhandled async error and the write is already done.
       await expectLater(
         container
             .read(playerSettingsProvider.notifier)
             .setShowRemainingTime(true),
         completes,
       );
-      expect(broken.getPlayerSetting<bool>('player_show_remaining'), isTrue);
+      expect(storage.getPlayerSetting<bool>('player_show_remaining'), isTrue);
     });
 
     // The secure-store read is the one thing `build` no longer waits for, so
     // it runs on its own after the settings have already been handed out.
     // Nothing awaits it: a throw there is an unhandled async error, and the
     // settings it cannot add to are already in the viewer's hands.
-    test('an unreadable credential store does not escape as an error',
-        () async {
-      final ProviderContainer container = ProviderContainer(
-        overrides: [
-          storageServiceProvider.overrideWithValue(storage),
-          secureTokenStorageProvider.overrideWithValue(_BrokenCredentials()),
-        ],
-      );
-      addTearDown(container.dispose);
+    test(
+      'an unreadable credential store does not escape as an error',
+      () async {
+        final ProviderContainer container = ProviderContainer(
+          overrides: [
+            preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+            secureTokenStorageProvider.overrideWithValue(_BrokenCredentials()),
+          ],
+        );
+        addTearDown(container.dispose);
 
-      final PlayerSettings settings = container
-          .read(playerSettingsProvider)
-          .requireValue;
-      expect(settings.osPassword, '');
-      await pumpEventQueue();
+        final PlayerSettings settings = container
+            .read(playerSettingsProvider)
+            .requireValue;
+        expect(settings.osPassword, '');
+        await pumpEventQueue();
 
-      expect(
-        container.read(playerSettingsProvider).hasValue,
-        isTrue,
-        reason: 'the rest of the settings were readable and were returned',
-      );
-    });
+        expect(
+          container.read(playerSettingsProvider).hasValue,
+          isTrue,
+          reason: 'the rest of the settings were readable and were returned',
+        );
+      },
+    );
   });
 
   /// The one player setting that changes what happens before the viewer has
@@ -464,12 +503,12 @@ void main() {
   /// an install that has never opened the row has to behave exactly as it did
   /// before the row existed.
   ///
-  /// Driven against a real [StorageService] on a real Hive box, like the
+  /// Driven against a real [V2StorageService] on a real Hive box, like the
   /// credentials group above, because "it reads back" is a claim about the box
   /// and not about a fake's opinion.
   group('the subtitle default', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
 
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('player_settings_subtitles');
@@ -477,7 +516,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       FlutterSecureStorage.setMockInitialValues(<String, String>{});
     });
@@ -493,7 +532,9 @@ void main() {
 
     ProviderContainer boot() {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(storage)],
+        overrides: [
+          preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+        ],
       );
       addTearDown(container.dispose);
       return container;
@@ -570,7 +611,7 @@ void main() {
   /// read back Auto too rather than a choice no row offers.
   group('the audio language', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
 
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('player_settings_audio');
@@ -578,7 +619,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       FlutterSecureStorage.setMockInitialValues(<String, String>{});
     });
@@ -594,7 +635,9 @@ void main() {
 
     ProviderContainer boot() {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(storage)],
+        overrides: [
+          preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+        ],
       );
       addTearDown(container.dispose);
       return container;
@@ -677,7 +720,7 @@ void main() {
   /// On a real box, like the groups above.
   group('the subtitle style', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
 
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('player_settings_style');
@@ -685,7 +728,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       FlutterSecureStorage.setMockInitialValues(<String, String>{});
     });
@@ -701,7 +744,9 @@ void main() {
 
     ProviderContainer boot() {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(storage)],
+        overrides: [
+          preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+        ],
       );
       addTearDown(container.dispose);
       return container;
@@ -714,11 +759,13 @@ void main() {
       return container.read(playerSettingsProvider.notifier);
     }
 
-    test('is the look every install already had on a fresh one', () async {
+    test('is white on a black box on a fresh one, with no line round the '
+        'letters', () async {
       final PlayerSettings settings = await boot().read(
         playerSettingsProvider.future,
       );
-      expect(settings.subtitleOutline, SubtitleOutline.thin);
+      expect(settings.subtitleBackgroundOpacity, 0.75);
+      expect(settings.subtitleOutline, SubtitleOutline.none);
       expect(settings.subtitleRaise, 0.0);
       expect(settings.subtitleBold, isFalse);
       expect(settings.subtitleFont, SubtitleFont.standard);
@@ -808,9 +855,36 @@ void main() {
       final PlayerSettings settings = await boot().read(
         playerSettingsProvider.future,
       );
-      expect(settings.subtitleOutline, SubtitleOutline.thin);
+      expect(settings.subtitleOutline, SubtitleOutline.none);
       expect(settings.subtitleFont, SubtitleFont.standard);
       expect(settings.subtitleEncoding, isEmpty);
+    });
+
+    test('the letters have a line round them while they have no box, until '
+        'somebody chooses one', () async {
+      await storage.setPlayerSetting('player_sub_bg_opacity', 0.0);
+      final ProviderContainer container = boot();
+      final PlayerSettingsNotifier notifier = await notifierOf(container);
+      SubtitleOutline outline() =>
+          container.read(playerSettingsProvider).requireValue.subtitleOutline;
+      // As in version 2, for whoever took the box away there.
+      expect(outline(), SubtitleOutline.thin);
+      await notifier.setSubtitleBackground(0xFF000000, 0.75);
+      expect(outline(), SubtitleOutline.none);
+      await notifier.setSubtitleBackgroundOpacity(0);
+      expect(outline(), SubtitleOutline.thin);
+      expect(storage.getPlayerSetting<Object>('player_sub_outline'), isNull);
+
+      await notifier.setSubtitleOutline(SubtitleOutline.none);
+      expect(outline(), SubtitleOutline.none);
+      await notifier.setSubtitleOutline(SubtitleOutline.thin);
+      await notifier.setSubtitleBackgroundOpacity(1);
+      expect(outline(), SubtitleOutline.thin);
+
+      await notifier.resetSubtitleSettings();
+      expect(outline(), SubtitleOutline.none);
+      await notifier.setSubtitleBackgroundOpacity(0);
+      expect(outline(), SubtitleOutline.thin);
     });
 
     test('the lift, the text opacity and the encoding are held to what the '
@@ -850,8 +924,8 @@ void main() {
         expect(settings.subtitleSize, 22);
         expect(settings.subtitleColor, 0xFFFFFFFF);
         expect(settings.subtitleBackgroundColor, 0x00000000);
-        expect(settings.subtitleBackgroundOpacity, 0.5);
-        expect(settings.subtitleOutline, SubtitleOutline.thin);
+        expect(settings.subtitleBackgroundOpacity, 0.75);
+        expect(settings.subtitleOutline, SubtitleOutline.none);
         expect(settings.subtitleRaise, 0.0);
         expect(settings.subtitleBold, isFalse);
         expect(settings.subtitleFont, SubtitleFont.standard);
@@ -907,7 +981,7 @@ void main() {
   // tier default it was nudged into, so the old key is never read again.
   group('the buffer size', () {
     late Directory dir;
-    late StorageService storage;
+    late V2StorageService storage;
 
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('player_settings_buffer');
@@ -915,7 +989,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall call) async => dir.path,
       );
-      storage = StorageService();
+      storage = V2StorageService();
       await storage.init();
       FlutterSecureStorage.setMockInitialValues(<String, String>{});
     });
@@ -931,7 +1005,9 @@ void main() {
 
     ProviderContainer boot() {
       final ProviderContainer container = ProviderContainer(
-        overrides: [storageServiceProvider.overrideWithValue(storage)],
+        overrides: [
+          preferencesProvider.overrideWithValue(StoragePreferences(storage)),
+        ],
       );
       addTearDown(container.dispose);
       return container;

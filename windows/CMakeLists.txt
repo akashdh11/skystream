@@ -6,6 +6,31 @@ project(skystream LANGUAGES CXX)
 # the on-disk name of your application.
 set(BINARY_NAME "skystream")
 
+# The channel (overview §3.1), read the way AppChannel.resolve() reads it: --dart-define=SKYSTREAM_CHANNEL
+# decides, and without it --flavor. flutter_tools writes both into flutter/ephemeral/generated_config.cmake:
+# DART_DEFINES, one base64 entry per define (flutter_tools/lib/src/build_info.dart:1140-1156), and
+# set(FLUTTER_APP_FLAVOR "<flavor>" PARENT_SCOPE) (flutter_tools/lib/src/cmake.dart:115-117).
+# base64("SKYSTREAM_CHANNEL=") is the first token below: it is 18 bytes, so every such define with a value
+# starts with it. base64("SKYSTREAM_CHANNEL=preview") is the second.
+# A config that names neither stops the build, so that no build takes production's identity and data unasked:
+# every desktop build names its channel, as Android, iOS and macOS builds name their flavor. With no config yet,
+# as before flutter_tools has written one, the build stays production.
+# A preview build gets its own product name (runner/Runner.rc), which names its data folders.
+set(SKYSTREAM_PREVIEW FALSE)
+set(_flutter_config "${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
+if(EXISTS "${_flutter_config}")
+  file(READ "${_flutter_config}" _flutter_config_text)
+  if(_flutter_config_text MATCHES "[=,]U0tZU1RSRUFNX0NIQU5ORUw9[A-Za-z0-9+/]")
+    if(_flutter_config_text MATCHES "[=,]U0tZU1RSRUFNX0NIQU5ORUw9cHJldmlldw==[,\"]")
+      set(SKYSTREAM_PREVIEW TRUE)
+    endif()
+  elseif(_flutter_config_text MATCHES "set\\(FLUTTER_APP_FLAVOR \"preview\"")
+    set(SKYSTREAM_PREVIEW TRUE)
+  elseif(NOT _flutter_config_text MATCHES "set\\(FLUTTER_APP_FLAVOR ")
+    message(FATAL_ERROR "SkyStream desktop builds name their channel: --flavor preview for development, or --dart-define=SKYSTREAM_CHANNEL=production for a release.")
+  endif()
+endif()
+
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
 cmake_policy(VERSION 3.14...3.25)

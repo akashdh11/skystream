@@ -17,7 +17,8 @@ private enum DownloadContinuedProcessingError: LocalizedError {
 
 /// Owns iOS 26 BGContinuedProcessingTask instances for downloads.
 ///
-/// The system, not SkyStream, renders the Dynamic Island and Lock Screen UI.
+/// The system renders the Dynamic Island and Lock Screen UI, in the words that
+/// the Dart side gives (lib/common/downloads/ios_downloads.dart).
 /// background_downloader remains responsible for the actual URLSession
 /// transfer; this class only supplies system progress and cancellation.
 @available(iOS 26.0, *)
@@ -26,49 +27,51 @@ final class DownloadContinuedProcessingManager {
   static let shared = DownloadContinuedProcessingManager()
 
   struct Snapshot {
-    var displayName: String
-    var progress: Double
+    var title: String
+    var subtitle: String
+    var bytes: Int64
     var totalBytes: Int64
   }
 
-  var cancellationHandler: ((String) -> Void)?
+  /// Is told which download was cancelled, and calls back once it stands still.
+  var cancellationHandler: ((String, @escaping () -> Void) -> Void)?
+
+  /// iOS ends a display that doesn't move after some time, in the same way as a
+  /// person's Cancel. The download itself goes on.
+  private static let stalledAfter: TimeInterval = 20
+
+  /// How long the pause is waited for. The app can be put to sleep as soon as the
+  /// task is completed, and iOS ends an app that takes too long.
+  private static let pausesWithin: TimeInterval = 3
 
   private let scheduler = BGTaskScheduler.shared
   private var activeTasks: [String: BGContinuedProcessingTask] = [:]
   private var snapshots: [String: Snapshot] = [:]
   private var identifiers: [String: String] = [:]
+  /// When the bytes of each have last become more.
+  private var grewAt: [String: Date] = [:]
   private var registeredIdentifiers = Set<String>()
 
   private init() {}
 
-  func start(
-    taskId: String,
-    displayName: String,
-    progress: Double,
-    totalBytes: Int64
-  ) throws -> String? {
+  func start(taskId: String, snapshot: Snapshot) throws -> Bool {
     // Apple requires submission to originate from an explicit foreground
     // action. A restored automatic download therefore keeps using the normal
     // URLSession path without creating unexpected system UI.
     guard UIApplication.shared.applicationState == .active else {
-      return nil
+      return false
     }
 
-    let normalized = min(max(progress, 0.0), 1.0)
-    let snapshot = Snapshot(
-      displayName: displayName,
-      progress: normalized,
-      totalBytes: totalBytes
-    )
     snapshots[taskId] = snapshot
+    grewAt[taskId] = Date()
 
-    if let active = activeTasks[taskId] {
-      apply(snapshot, to: active)
-      return identifiers[taskId]
+    // The system has it already, and shows it now or in a moment.
+    if identifiers[taskId] != nil {
+      if let active = activeTasks[taskId] { apply(snapshot, to: active) }
+      return true
     }
 
-    let identifier = identifiers[taskId] ?? taskIdentifier(for: taskId)
-    identifiers[taskId] = identifier
+    let identifier = taskIdentifier(for: taskId)
 
     if !registeredIdentifiers.contains(identifier) {
       let accepted = scheduler.register(
@@ -93,21 +96,18 @@ final class DownloadContinuedProcessingManager {
 
     let request = BGContinuedProcessingTaskRequest(
       identifier: identifier,
-      title: title(for: displayName),
-      subtitle: subtitle(for: snapshot)
+      title: snapshot.title,
+      subtitle: snapshot.subtitle
     )
     request.strategy = .queue
     try scheduler.submit(request)
-    return identifier
+    identifiers[taskId] = identifier
+    return true
   }
 
-  func update(taskId: String, progress: Double, totalBytes: Int64) {
-    guard var snapshot = snapshots[taskId] else { return }
-
-    snapshot.progress = min(max(progress, 0.0), 1.0)
-    if totalBytes > 0 {
-      snapshot.totalBytes = totalBytes
-    }
+  func update(taskId: String, snapshot: Snapshot) {
+    guard let before = snapshots[taskId] else { return }
+    if snapshot.bytes > before.bytes { grewAt[taskId] = Date() }
     snapshots[taskId] = snapshot
 
     if let task = activeTasks[taskId] {
@@ -115,44 +115,32 @@ final class DownloadContinuedProcessingManager {
     }
   }
 
-  func finish(taskId: String, success: Bool, status: String) {
+  /// Takes the progress away. With a title it says these last words.
+  func end(taskId: String, isDone: Bool, title: String?, subtitle: String?) {
     cancelPendingRequest(for: taskId)
 
     if let task = activeTasks.removeValue(forKey: taskId) {
-      let snapshot = snapshots[taskId]
-      if success {
+      if isDone {
         if task.progress.totalUnitCount <= 0 {
-          task.progress.totalUnitCount = 1000
+          task.progress.totalUnitCount = 1
         }
         task.progress.completedUnitCount = task.progress.totalUnitCount
-        task.updateTitle(
-          "Download complete",
-          subtitle: snapshot?.displayName ?? ""
-        )
-      } else if status == "failed" {
-        task.updateTitle(
-          "Download failed",
-          subtitle: snapshot?.displayName ?? ""
-        )
+      }
+      if let title {
+        task.updateTitle(title, subtitle: subtitle ?? "")
       }
       task.expirationHandler = nil
-      task.setTaskCompleted(success: success)
+      task.setTaskCompleted(success: isDone)
     }
 
-    snapshots.removeValue(forKey: taskId)
-    identifiers.removeValue(forKey: taskId)
+    forget(taskId)
   }
 
-  func stop(taskId: String) {
-    cancelPendingRequest(for: taskId)
-
-    if let task = activeTasks.removeValue(forKey: taskId) {
-      task.expirationHandler = nil
-      task.setTaskCompleted(success: false)
-    }
-
+  private func forget(_ taskId: String) {
+    activeTasks.removeValue(forKey: taskId)
     snapshots.removeValue(forKey: taskId)
     identifiers.removeValue(forKey: taskId)
+    grewAt.removeValue(forKey: taskId)
   }
 
   private func attach(
@@ -163,12 +151,12 @@ final class DownloadContinuedProcessingManager {
 
     task.expirationHandler = { [weak self, weak task] in
       Task { @MainActor in
-        guard let self else { return }
-        self.cancellationHandler?(taskId)
-        task?.setTaskCompleted(success: false)
-        self.activeTasks.removeValue(forKey: taskId)
-        self.snapshots.removeValue(forKey: taskId)
-        self.identifiers.removeValue(forKey: taskId)
+        guard let task else { return }
+        guard let self else {
+          task.setTaskCompleted(success: false)
+          return
+        }
+        self.expire(task, taskId: taskId)
       }
     }
 
@@ -180,32 +168,45 @@ final class DownloadContinuedProcessingManager {
     }
   }
 
+  private func expire(_ task: BGContinuedProcessingTask, taskId: String) {
+    let hasStalled = grewAt[taskId].map {
+      Date().timeIntervalSince($0) >= Self.stalledAfter
+    } ?? false
+    // First: what Dart says of the pause finds no task here any more.
+    forget(taskId)
+
+    var isCompleted = false
+    let complete = {
+      if isCompleted { return }
+      isCompleted = true
+      task.setTaskCompleted(success: false)
+    }
+    // Only the display goes. iOS's own session goes on with the film, and a
+    // stream goes on when the app is in front again.
+    guard !hasStalled, let cancellationHandler else { return complete() }
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + Self.pausesWithin,
+      execute: complete
+    )
+    cancellationHandler(taskId, complete)
+  }
+
   private func apply(
     _ snapshot: Snapshot,
     to task: BGContinuedProcessingTask
   ) {
-    let normalized = min(max(snapshot.progress, 0.0), 1.0)
-
     if snapshot.totalBytes > 0 {
       task.progress.totalUnitCount = snapshot.totalBytes
-      let completed = Int64(
-        (Double(snapshot.totalBytes) * normalized).rounded(.down)
-      )
       task.progress.completedUnitCount = min(
-        max(completed, 0),
+        max(snapshot.bytes, 0),
         snapshot.totalBytes
       )
     } else {
       task.progress.totalUnitCount = 1000
-      task.progress.completedUnitCount = Int64(
-        (normalized * 1000.0).rounded(.down)
-      )
+      task.progress.completedUnitCount = 0
     }
 
-    task.updateTitle(
-      title(for: snapshot.displayName),
-      subtitle: subtitle(for: snapshot)
-    )
+    task.updateTitle(snapshot.title, subtitle: snapshot.subtitle)
   }
 
   private func cancelPendingRequest(for taskId: String) {
@@ -225,29 +226,50 @@ final class DownloadContinuedProcessingManager {
       : String(safeSuffix.prefix(80))
     return "\(bundleId).download.\(suffix)"
   }
+}
 
-  private func title(for displayName: String) -> String {
-    "Downloading “\(displayName)”"
+/// The half minute that iOS gives an app which goes out of sight, when it asks:
+/// a stream is saved by the app itself (lib/common/downloads/shared_executor.dart),
+/// so what is under way comes to its end, and the last seconds of a film are
+/// there when its owner comes back.
+@MainActor
+final class TimeOutOfSight {
+  static let shared = TimeOutOfSight()
+
+  /// Whether a stream is being saved.
+  var isWanted = false {
+    didSet { if !isWanted { end() } }
   }
 
-  private func subtitle(for snapshot: Snapshot) -> String {
-    guard snapshot.totalBytes > 0 else {
-      return "\(Int((snapshot.progress * 100.0).rounded()))% complete"
-    }
+  private var task = UIBackgroundTaskIdentifier.invalid
 
-    let downloaded = Int64(
-      (Double(snapshot.totalBytes) * snapshot.progress).rounded(.down)
+  private init() {
+    let center = NotificationCenter.default
+    center.addObserver(
+      self,
+      selector: #selector(begin),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
     )
-    return "\(format(bytes: downloaded)) of \(format(bytes: snapshot.totalBytes))"
+    center.addObserver(
+      self,
+      selector: #selector(end),
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
   }
 
-  private func format(bytes: Int64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    formatter.allowedUnits = [.useKB, .useMB, .useGB]
-    formatter.includesUnit = true
-    formatter.isAdaptive = true
-    return formatter.string(fromByteCount: max(bytes, 0))
+  @objc private func begin() {
+    guard isWanted, task == .invalid else { return }
+    task = UIApplication.shared.beginBackgroundTask(withName: "stream") {
+      [weak self] in self?.end()
+    }
+  }
+
+  @objc private func end() {
+    guard task != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(task)
+    task = .invalid
   }
 }
 #endif

@@ -12,7 +12,7 @@ public class ApplicationInfo {
     public int minSdkVersion = 21;
 
     /**
-     * Its label, in Android's order: its own, its class name, its package, so never null (FshareProvider's load
+     * Its label, in Android's order: its own, its class name, its package, so never null (FpondProvider's load
      * reads it). The engine's context gives the app's name as its own (StubEnv.appLabel).
      */
     public CharSequence loadLabel(PackageManager pm) {

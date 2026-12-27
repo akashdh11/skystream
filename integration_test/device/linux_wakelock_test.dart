@@ -4,7 +4,7 @@
 /// the app's wrapper ([installLinuxWakelock]) holding one.
 ///
 /// ```
-/// flutter test integration_test/device/linux_wakelock_test.dart -d linux
+/// flutter test integration_test/device/linux_wakelock_test.dart -d linux --dart-define=SKYSTREAM_CHANNEL=preview
 /// ```
 ///
 /// Counts GNOME's session inhibitors (`gdbus`), and prints one `WAKELOCK {json}` line.
@@ -17,7 +17,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:skystream/core/utils/linux_wakelock.dart';
+import 'package:skystream/app/platform/linux_wakelock.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 

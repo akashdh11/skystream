@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.LayoutInflaterCompat
+import dev.akash.cs3engine.android.LinkGuard
 import dev.akash.cs3engine.android.RestartGuard
 import dev.akash.cs3engine.android.ui.ExtensionLayoutIds
 import dev.akash.cs3engine.android.ui.RestoredFragments
@@ -13,7 +14,7 @@ import dev.akash.cs3engine.android.ui.RestoredFragments
  * The host app's activity must extend this: plugins cast their Context to CloudStream's
  * MainActivity or to AppCompatActivity when they open dialogs, and subscribe to its events.
  * Extensions can't restart the app through it (see RestartGuard; the application context is the
- * app's ExtensionHostApplication). Android restoring it leaves their fragments out (see RestoredFragments).
+ * app's ExtensionHostApplication), and a web page they open goes to the app (see LinkGuard). Android restoring it leaves their fragments out (see RestoredFragments).
  */
 open class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,11 +28,13 @@ open class MainActivity : AppCompatActivity() {
 
     override fun startActivity(intent: Intent?) {
         RestartGuard.check(this, intent)
+        if (LinkGuard.take(intent)) return
         super.startActivity(intent)
     }
 
     override fun startActivity(intent: Intent?, options: Bundle?) {
         RestartGuard.check(this, intent)
+        if (LinkGuard.take(intent)) return
         super.startActivity(intent, options)
     }
 

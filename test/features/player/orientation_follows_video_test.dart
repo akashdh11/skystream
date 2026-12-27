@@ -1,32 +1,33 @@
-import 'package:flutter/material.dart';
+import 'dart:async' show unawaited;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:skystream/core/domain/entity/multimedia_item.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sky_core/sky_core.dart';
 import 'package:skystream/core/providers/device_info_provider.dart';
 import 'package:skystream/core/services/download_service.dart';
-import 'package:skystream/features/player/presentation/player_platform_service.dart';
-import 'package:skystream/features/player/presentation/widgets/player_control_components.dart'
-    show PlayerBottomBar, PlayerIconButton;
+import 'package:skystream/features/player/data/player_platform_service.dart';
+import 'package:skystream/features/player/presentation/screen/player_screen.dart';
+import 'package:skystream/features/player/presentation/view_models/player_bar.dart'
+    show BarButton;
+import 'package:skystream/features/player/presentation/view_models/player_stops.dart';
 import 'package:skystream/features/settings/presentation/player_settings_provider.dart';
 import 'package:skystream/l10n/generated/app_localizations.dart';
 
+import 'support/engine_driver.dart';
+import 'support/player_finders.dart';
 import 'vlc_screen_harness.dart';
 
 /// The player's orientation follows the video, and only the video. Each rule
-/// is pinned on the real screen over the real engine channel.
+/// is pinned on the real screen.
 ///
-/// The decision comes off `displayVideoSize`, not `videoSize`: the latter is
-/// the elementary stream's declared width and height on every backend, so a
-/// clip shot in portrait reports 1920x1080. Android forwards the track's own
-/// orientation field and the texture platforms report a coded buffer libVLC
-/// has already rotated; a backend that offers neither pins nothing rather than
-/// guessing.
+/// It turns sideways as the player opens, before there is any picture, since
+/// nearly all films are wider than they are high. The engine then gives the size
+/// of the picture as it is shown, so a clip shot in portrait is taller than it
+/// is wide, and turns the handset back.
 ///
 /// A shape has to hold for [PlayerPlatformService.shapeSettleDelay] rather
-/// than arrive twice, because the natives drop a snapshot identical to the one
-/// before it and a paused engine sends none at all. `restoreOrientation`
-/// unpins only what was pinned, since nothing else in the app calls
-/// `setPreferredOrientations`.
+/// than arrive twice, because an engine reports only what has changed.
 ///
 /// A handset also gets a rotate button: a press turns the device the other
 /// way for the rest of that video, and the next one turns it to its own shape
@@ -34,7 +35,9 @@ import 'vlc_screen_harness.dart';
 ///
 /// The pin is a pair — landscapeLeft and landscapeRight, portraitUp and
 /// portraitDown — so the viewer can still turn the handset end for end.
-void main() {
+void main() => onEveryEngine(_cases);
+
+void _cases() {
   late List<List<String>> pinned;
 
   setUp(() {
@@ -64,45 +67,29 @@ void main() {
     'DeviceOrientation.portraitDown',
   ];
 
-  /// A native snapshot carrying both sizes the engine reports, as the two
-  /// Darwin plugins send them: `videoSize` off the media's video track and
-  /// `codedSize` off the buffer the decoder is writing into.
-  ///
-  /// [position] moves so the controller treats each as a fresh tick.
+  /// A report with the picture's size as it is [shown], or with none.
   Map<String, Object?> event({
     required int position,
-    Size? track,
-    Size? buffer,
+    Size? shown,
     String state = 'playing',
-    int? orientation,
   }) => <String, Object?>{
     ...snapshot(position: position, state: state),
-    if (track != null)
+    if (shown != null)
       'videoSize': <String, Object?>{
-        'width': track.width.round(),
-        'height': track.height.round(),
+        'width': shown.width.round(),
+        'height': shown.height.round(),
       },
-    if (buffer != null)
-      'codedSize': <String, Object?>{
-        'width': buffer.width.round(),
-        'height': buffer.height.round(),
-      },
-    // libVLC's raw `libvlc_video_orient_t`. Android's route to the same answer
-    // the texture platforms reach through the coded buffer.
-    'videoOrientation': ?orientation,
   };
 
-  /// The ordinary case: the track and the buffer agree about which way up the
-  /// picture is, and the buffer is the taller of the two because the decoder
-  /// pads height to a multiple of sixteen.
-  Map<String, Object?> upright(int width, int height, {required int position}) {
-    final pad = (height + 15) ~/ 16 * 16;
-    return event(
-      position: position,
-      track: Size(width.toDouble(), height.toDouble()),
-      buffer: Size(width.toDouble(), pad.toDouble()),
-    );
-  }
+  /// A picture of this size plays.
+  Map<String, Object?> upright(
+    int width,
+    int height, {
+    required int position,
+  }) => event(
+    position: position,
+    shown: Size(width.toDouble(), height.toDouble()),
+  );
 
   /// Lets the shape hold for as long as the settle asks, without the engine
   /// saying anything more.
@@ -120,23 +107,18 @@ void main() {
     panelDevicePixelRatio: 3,
   );
 
-  testWidgets('a landscape film settles the device landscape, once', (
+  testWidgets('the handset turns sideways as the player opens, once', (
     tester,
   ) async {
     await pumpPhone(tester);
-    await settle(tester);
-    pinned.clear();
-
-    await sendEvent(tester, upright(1920, 1080, position: 1500));
     expect(
       pinned,
-      isEmpty,
-      reason:
-          'the shape the engine has only just reported is a candidate, not a '
-          'verdict: libVLC revises the track during startup, and acting on '
-          'the first reading is what made the handset rotate twice',
+      [landscape],
+      reason: 'a film whose picture comes in an upright handset turns under it',
     );
+    await settle(tester);
 
+    await sendEvent(tester, upright(1920, 1080, position: 1500));
     await waitOutSettle(tester);
     expect(pinned, [landscape]);
 
@@ -158,6 +140,13 @@ void main() {
     pinned.clear();
 
     await sendEvent(tester, upright(1080, 1920, position: 1500));
+    expect(
+      pinned,
+      isEmpty,
+      reason:
+          'the shape the engine has only just reported is a candidate, not a '
+          'verdict: an engine may revise it during startup',
+    );
     await waitOutSettle(tester);
 
     expect(pinned, [portrait]);
@@ -165,121 +154,23 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
 
-  testWidgets(
-    'a clip shot in portrait on a phone turns the handset portrait, not '
-    'landscape',
-    (tester) async {
-      await pumpPhone(tester);
-      await settle(tester);
-      pinned.clear();
-
-      // What a handset camera writes: landscape frames plus a 90-degree
-      // rotation matrix. The media track therefore declares 1920x1080 -
-      // `libvlc_video_get_size` reads `libvlc_media_get_tracks_info`, a struct
-      // with no orientation member - while the buffer libVLC decodes into is
-      // 1088x1920, because `vmem.c` runs `video_format_ApplyRotation` before
-      // it hands the format to the sink.
-      await sendEvent(
-        tester,
-        event(
-          position: 1500,
-          track: const Size(1920, 1080),
-          buffer: const Size(1088, 1920),
-        ),
-      );
-      await waitOutSettle(tester);
-
-      expect(
-        pinned,
-        [portrait],
-        reason:
-            'the handset must turn the way the picture is, not the way the '
-            'frames happen to be stored; rotating this one landscape is worse '
-            'than the manual switch that was removed',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    },
-    variant: texturePlatform,
-  );
-
-  testWidgets('a backend that reports no rendered size pins nothing', (
-    tester,
-  ) async {
+  testWidgets('a picture of a size nobody knows turns nothing', (tester) async {
     await pumpPhone(tester);
     await settle(tester);
     pinned.clear();
 
-    // Android's shipping path is an AndroidView platform view, which sends
-    // `videoSize` and no `codedSize`. That one size cannot tell a landscape
-    // film from a portrait clip shot on a phone, so the player leaves the
-    // device wherever the viewer's own rotation setting has it.
-    await sendEvent(
-      tester,
-      event(position: 1500, track: const Size(1920, 1080)),
-    );
+    await sendEvent(tester, event(position: 1500));
     await waitOutSettle(tester);
-    await sendEvent(
-      tester,
-      event(position: 2500, track: const Size(1920, 1080)),
-    );
+    await sendEvent(tester, event(position: 2500));
     await waitOutSettle(tester);
 
     expect(
       pinned,
       isEmpty,
       reason:
-          'a rotation-blind size is not evidence, and a coin flip behind a '
-          'device rotation is worse than leaving the handset alone',
+          'a coin flip behind a device rotation is worse than leaving the '
+          'handset alone',
     );
-
-    await tester.pumpWidget(const SizedBox());
-  }, variant: texturePlatform);
-
-  testWidgets('Android turns the handset from the track\'s own rotation', (
-    tester,
-  ) async {
-    await pumpPhone(tester);
-    await settle(tester);
-    pinned.clear();
-
-    // Android sends no coded buffer, so its route to the upright shape is the
-    // rotation field beside the size. Shot in portrait on a handset, and
-    // therefore stored as landscape frames plus a quarter turn: orientation 6,
-    // RightTop, is what an MP4 tkhd matrix of 270 degrees becomes.
-    await sendEvent(
-      tester,
-      event(position: 1500, track: const Size(1920, 1080), orientation: 6),
-    );
-    await waitOutSettle(tester);
-
-    expect(
-      pinned,
-      [portrait],
-      reason:
-          'the stored frames are landscape; the picture is not. Android has '
-          'the rotation in the same track read as the size, so there is '
-          'nothing to guess at here',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  }, variant: texturePlatform);
-
-  testWidgets('Android leaves a genuinely landscape film in landscape', (
-    tester,
-  ) async {
-    await pumpPhone(tester);
-    await settle(tester);
-    pinned.clear();
-
-    // The same stored dimensions with no rotation on them at all.
-    await sendEvent(
-      tester,
-      event(position: 1500, track: const Size(1920, 1080), orientation: 0),
-    );
-    await waitOutSettle(tester);
-
-    expect(pinned, [landscape]);
 
     await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
@@ -310,22 +201,14 @@ void main() {
     await settle(tester);
     pinned.clear();
 
-    // One snapshot, and then silence. Every native side drops a snapshot
-    // identical to the one before it, so a paused engine has nothing further
-    // to say, and the controller's stall clock - which does re-publish while
-    // playback is running - is inert while the state is paused.
+    // One report, and then silence: a paused engine has nothing further to say.
     await sendEvent(
       tester,
-      event(
-        position: 1500,
-        state: 'paused',
-        track: const Size(1920, 1080),
-        buffer: const Size(1920, 1088),
-      ),
+      event(position: 1500, state: 'paused', shown: const Size(1080, 1920)),
     );
     await waitOutSettle(tester);
 
-    expect(pinned, [landscape]);
+    expect(pinned, [portrait]);
 
     await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
@@ -344,7 +227,7 @@ void main() {
     expect(pinned, [<String>[]]);
   }, variant: texturePlatform);
 
-  testWidgets('a player closed before the first frame leaves rotation alone', (
+  testWidgets('a player closed before the first frame hands the handset back', (
     tester,
   ) async {
     await pumpPhone(tester);
@@ -352,11 +235,78 @@ void main() {
     pinned.clear();
 
     // No size ever arrived - an unresolvable stream, or a viewer who changed
-    // their mind while the spinner was up. Nothing was pinned, so there is
-    // nothing to hand back.
+    // their mind while the spinner was up.
     await tester.pumpWidget(const SizedBox());
 
+    expect(pinned, [<String>[]]);
+  }, variant: texturePlatform);
+
+  testWidgets('what stands over the player before the first picture is held as '
+      'the viewer likes', (tester) async {
+    await pumpPhone(tester);
+    pinned.clear();
+
+    // A site's check, or an extension's own screen.
+    final navigator = Navigator.of(tester.element(find.byType(PlayerScreen)));
+    unawaited(
+      navigator.push(
+        PageRouteBuilder<void>(
+          pageBuilder: (context, _, _) => const Text('Are you a person?'),
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.text('Are you a person?'), findsOneWidget);
+    expect(pinned, [<String>[]]);
+
+    navigator.pop();
+    await settle(tester);
+    expect(pinned, [<String>[], landscape]);
+
+    // Once a picture is there, its shape holds whatever comes over it.
+    await sendEvent(tester, upright(1920, 1080, position: 1500));
+    await waitOutSettle(tester);
+    pinned.clear();
+    unawaited(
+      navigator.push(
+        PageRouteBuilder<void>(
+          pageBuilder: (context, _, _) => const Text('Are you a person?'),
+        ),
+      ),
+    );
+    await settle(tester);
     expect(pinned, isEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+  }, variant: texturePlatform);
+
+  testWidgets("the viewer's own turn holds for sound without a picture too, "
+      'whatever comes over the player', (tester) async {
+    await pumpPhone(tester);
+    await settle(tester);
+    await sendEvent(tester, event(position: 1500));
+    // It lies as the pin asked.
+    tester.view.physicalSize = const Size(1920, 1080);
+    await tester.pump();
+    filmControls(tester).press(PlayerStop.rotate);
+    await settle(tester);
+    expect(pinned.last, portrait);
+    pinned.clear();
+
+    final navigator = Navigator.of(tester.element(find.byType(PlayerScreen)));
+    unawaited(
+      navigator.push(
+        PageRouteBuilder<void>(
+          pageBuilder: (context, _, _) => const Text('Are you a person?'),
+        ),
+      ),
+    );
+    await settle(tester);
+    navigator.pop();
+    await settle(tester);
+    expect(pinned, isEmpty);
+
+    await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
 
   testWidgets('closing during the settle rotates nothing after the fact', (
@@ -369,25 +319,21 @@ void main() {
     // The shape arrived, the clock started, and the viewer left before it ran
     // out. A settle that outlived the screen would turn the device under
     // whatever they went back to.
-    await sendEvent(tester, upright(1920, 1080, position: 1500));
+    await sendEvent(tester, upright(1080, 1920, position: 1500));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(
       PlayerPlatformService.shapeSettleDelay + const Duration(milliseconds: 1),
     );
 
-    expect(pinned, isEmpty);
+    expect(pinned, [<String>[]]);
   }, variant: texturePlatform);
 
-  /// The rotate button, read off the bar's own action list rather than the
-  /// rendered strip: the strip scrolls on a handset, so a button squeezed off
-  /// its end is still a button the viewer can reach. Null when the bar offers
-  /// none.
-  PlayerIconButton? rotateButton(WidgetTester tester) => tester
-      .widget<PlayerBottomBar>(find.byType(PlayerBottomBar))
-      .actions
-      .whereType<PlayerIconButton>()
-      .where((b) => b.icon == Icons.screen_rotation_rounded)
-      .firstOrNull;
+  /// The rotate button, wherever the bars have room for it. Null when the player
+  /// has none.
+  BarButton? rotateButton(WidgetTester tester) =>
+      barButton(tester, PlayerStop.rotate);
+  void rotate(WidgetTester tester) =>
+      filmControls(tester).press(PlayerStop.rotate);
 
   /// A landscape film settled on a handset held upright, and the handset
   /// turned the way the pin asked.
@@ -409,17 +355,17 @@ void main() {
     final button = rotateButton(tester);
     expect(button, isNotNull, reason: 'a handset gets the button');
     expect(
-      button!.tooltip,
+      button!.label,
       (await AppLocalizations.delegate.load(const Locale('en'))).rotate,
     );
-    expect(button.highlight, isFalse, reason: 'the video still decides');
+    expect(button.on, isFalse, reason: 'the video still decides');
 
-    button.onPressed!();
+    rotate(tester);
     await tester.pump();
 
     expect(pinned, [portrait]);
     expect(
-      rotateButton(tester)!.highlight,
+      rotateButton(tester)!.on,
       isTrue,
       reason: 'lit while the press holds against the video',
     );
@@ -433,7 +379,7 @@ void main() {
     await pumpPhone(tester);
     await settle(tester);
     await settledLandscape(tester);
-    rotateButton(tester)!.onPressed!();
+    rotate(tester);
     await tester.pump();
     tester.view.physicalSize = const Size(1080, 1920);
     await tester.pump();
@@ -455,7 +401,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
 
-  testWidgets('the next episode turns the handset to its own shape again', (
+  testWidgets('the next episode leaves the handset as the viewer turned it', (
     tester,
   ) async {
     final first = Episode(
@@ -494,34 +440,20 @@ void main() {
       ],
     );
     await settledLandscape(tester);
-    rotateButton(tester)!.onPressed!();
+    rotate(tester);
     await tester.pump();
     tester.view.physicalSize = const Size(1080, 1920);
     await tester.pump();
     pinned.clear();
 
-    tester
-        .widget<PlayerIconButton>(
-          find.ancestor(
-            of: find.byIcon(Icons.skip_next_rounded),
-            matching: find.byType(PlayerIconButton),
-          ),
-        )
-        .onPressed!();
+    filmControls(tester).press(PlayerStop.next);
     await tester.pump();
 
     // The outgoing episode plays on through the disk lookup and the resolve,
-    // and its ticks still carry its own shape. That shape is not the next
-    // video's, so it turns nothing.
+    // and its ticks still carry its own shape.
     await sendEvent(tester, upright(1920, 1080, position: 3000));
     await waitOutSettle(tester);
-    expect(
-      pinned,
-      isEmpty,
-      reason:
-          'the handset holds where the viewer put it until the next '
-          'episode\'s own shape has settled',
-    );
+    expect(pinned, isEmpty);
 
     downloads.gate.complete();
     await settle(tester);
@@ -532,8 +464,8 @@ void main() {
     await sendEvent(tester, upright(1920, 1080, position: 1500));
     await waitOutSettle(tester);
 
-    expect(pinned, [landscape]);
-    expect(rotateButton(tester)!.highlight, isFalse);
+    expect(pinned, isEmpty, reason: 'who lies down lies down for all of them');
+    expect(rotateButton(tester)!.on, isTrue);
 
     await tester.pumpWidget(const SizedBox());
   }, variant: texturePlatform);
@@ -544,7 +476,7 @@ void main() {
     await pumpPhone(tester);
     await settle(tester);
     await settledLandscape(tester);
-    rotateButton(tester)!.onPressed!();
+    rotate(tester);
     await tester.pump();
     pinned.clear();
 
@@ -610,6 +542,7 @@ void main() {
             'a television is landscape by construction, and a desktop is a '
             'window: neither has an orientation to turn',
       );
+      expect(pinned, isEmpty);
 
       await tester.pumpWidget(const SizedBox());
     }

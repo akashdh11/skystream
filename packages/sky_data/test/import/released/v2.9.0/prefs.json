@@ -1,0 +1,11 @@
+{
+  "doh_enabled": true,
+  "doh_provider": "cloudflare",
+  "extension_removed_repo_urls": [
+    "https://gone.example.test/repo.json"
+  ],
+  "extension_repo_urls": [
+    "https://repo-one.example.test/repo.json"
+  ],
+  "extension_seen_plugins": "{\"https://repo-one.example.test/repo.json\":[\"com.example.alpha\"]}"
+}

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] avformat/dashdec: seek in a track that is one file
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes. For the DASH reader of FFmpeg n9.1.
+
+A film for on-demand DASH has one fragmented MP4 for each track, with an index
+(sidx) at its head. The reader told the MP4 demuxer that it can't seek there,
+so the index was passed over, and a seek forward read everything in between:
+to 1:00:00 an hour of picture and of sound. Such a track is an ordinary file,
+and its reader has a seek already, if the server can send a part of it.
+
+A file without an index is still read from its beginning to its end, as before.
+The MP4 demuxer would look for all of its fragments first, and for a film of
+half an hour that was the whole file before the first picture. So it is told to
+make no index of its own.
+---
+ libavformat/dashdec.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index 31d7923..b0daef8 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -2246,7 +2246,10 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation
+     av_freep(&pls->pb.pub.buffer);
+     ffio_init_context(&pls->pb, avio_ctx_buffer, INITIAL_BUFFER_SIZE, 0,
+                       pls, read_data, NULL, c->is_live ? NULL : seek_data);
+-    pls->pb.pub.seekable = 0;
++    if (pls->n_fragments == 1 && !c->is_live && !pls->init_section && !pls->fragments[0]->url_offset)
++        pls->pb.pub.seekable = AVIO_SEEKABLE_NORMAL;
++    else
++        pls->pb.pub.seekable = 0;
+ 
+     if ((ret = ff_copy_whiteblacklists(pls->ctx, s)) < 0) {
+         avformat_free_context(pls->ctx);
+@@ -2266,8 +2269,14 @@ static int reopen_demux_for_component(AVFormatContext *s, struct representation
+         goto fail;
+     }
+ 
++    /* The file is open now, and only now it shows whether the server can send a part of it. */
++    if (!pls->input || !(pls->input->seekable & AVIO_SEEKABLE_NORMAL))
++        pls->pb.pub.seekable = 0;
+     pls->ctx->pb = &pls->pb.pub;
+     pls->ctx->io_open  = nested_io_open;
++    /* A fragmented MP4 without a sidx is not searched to its end for all its fragments. */
++    if (pls->pb.pub.seekable && av_match_name("mov", in_fmt->name))
++        pls->ctx->flags |= AVFMT_FLAG_IGNIDX;
+ 
+     if (c->cenc_decryption_key)
+         av_dict_set(&in_fmt_opts, "decryption_key", c->cenc_decryption_key, 0);

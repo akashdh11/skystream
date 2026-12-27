@@ -1,3 +1,15 @@
+# Builds every system's files and puts them into a draft of the release, which
+# its owner publishes by hand. The version is pubspec.yaml's, the text is
+# CHANGELOG.md, and the files are those of scripts/release_files.txt: with one of
+# them missing there is no draft. Run the failed jobs again then.
+#
+# Start it on the default branch, for a commit whose CI run is green. That run
+# has libmpv in the cache: without it Windows and Linux take up to three hours
+# longer. A second start ends the one before it.
+#
+# The repository's variable SKYSTREAM_SERVER is the address of the server for sync
+# and watch parties (Settings, Secrets and variables, Actions, Variables). Without
+# it the builds are complete but for these two, which the app then doesn't offer.
 name: Build & Release
 
 on:
@@ -29,13 +41,29 @@ on:
         default: true
         type: boolean
 
+# One at a time: an older run that ends last would put its files in the place of
+# the newer ones.
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+# Until its owner publishes it, the draft is theirs alone. The run's own page
+# isn't: whoever is signed in can load a job's files there, for seven days.
+
+# Only the last job may write.
 permissions:
-  contents: write
+  contents: read
 
 env:
   # Pinned for the same reason as ci.yml: an unpinned `stable` means the
   # artifacts we ship are built by a newer SDK than the one CI gated on.
-  FLUTTER_VERSION: 3.47.7
+  FLUTTER_VERSION: 3.50.4
+  # The Apple jobs run on xcode-27 with the Xcode that 3.0 was tried with, and
+  # not on macos-latest, which has Xcode 26 and no newer one
+  # (test/platform/apple_runner_test.dart).
+  # No app for Windows or Linux is built without the libmpv made for it
+  # (packages/sky_player_mpv/cmake/bundled_libmpv.cmake). Nothing else reads it.
+  SKY_PLAYER_MPV_REQUIRE_BUNDLED: '1'
   # Pinned for the same reason. Chocolatey's innosetup package stopped at 6.7.1
   # when jrsoftware moved its downloads to GitHub releases (March 2026), so the
   # Windows job downloads the installer below from its release and checks its
@@ -48,6 +76,22 @@ env:
   INNO_SETUP_SHA256: 0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f
 
 jobs:
+  # TorrServer's artifacts for this release (go-artifacts.yml): every platform
+  # job puts its own in place, and none builds without it.
+  go:
+    name: Go
+    uses: ./.github/workflows/go-artifacts.yml
+    with:
+      ios: ${{ inputs.build_ios }}
+
+  # libmpv for this release (libmpv.yml): the Windows and the Linux job put it in
+  # place, and don't build without it. If one of its three builds or their checks
+  # fails, neither job runs: run the failed jobs again.
+  libmpv:
+    name: libmpv
+    if: ${{ github.event.inputs.build_windows == 'true' || github.event.inputs.build_linux == 'true' }}
+    uses: ./.github/workflows/libmpv.yml
+
   version:
     name: Get Version
     runs-on: ubuntu-latest
@@ -55,40 +99,41 @@ jobs:
       version: ${{ steps.get_version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      # GitHub lets no workflow make a release for a commit whose workflow files
+      # differ from the default branch's. The last job would find that out hours
+      # later.
+      - name: Check that a Release Can Be Made for This Commit
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --depth=1 origin "$DEFAULT_BRANCH"
+          git diff --exit-code --stat FETCH_HEAD HEAD -- .github/workflows \
+            || { echo "::error::.github/workflows differs from $DEFAULT_BRANCH: bring them in line, then start this again"; exit 1; }
       - name: Extract Version from pubspec.yaml
         id: get_version
         run: |
           VERSION=$(grep 'version:' pubspec.yaml | cut -d ' ' -f 2 | cut -d '+' -f 1)
-          echo "version=v$VERSION" >> $GITHUB_OUTPUT
-      
+          echo "version=v$VERSION" >> "$GITHUB_OUTPUT"
+      # A tag that is there already stays where it is, whatever the draft names:
+      # the release would show another commit's source beside these files.
+      - name: Check that the Version Is Free
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+        run: |
+          # On a line of its own, so that a remote that can't be asked fails here.
+          refs=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")
+          tagged=$(tail -n 1 <<< "$refs" | cut -f 1)
+          [ -z "$tagged" ] || [ "$tagged" = "$GITHUB_SHA" ] \
+            || { echo "::error::the tag $VERSION names another commit, $tagged: raise the version in pubspec.yaml"; exit 1; }
+
       - name: Create Dummy Assets Dir
         run: mkdir -p assets/plugins/
 
-  create_release:
-    name: Create Release
-    needs: version
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Create Release
-        uses: ncipollo/release-action@v1
-        with:
-          tag: ${{ needs.version.outputs.version }}
-          name: ${{ needs.version.outputs.version }}
-          bodyFile: "CHANGELOG.md"
-          allowUpdates: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-
   android:
     name: Android Build
-    needs: [version, create_release]
+    needs: [version, go]
     if: ${{ github.event.inputs.build_android == 'true' }}
     runs-on: ubuntu-latest
-    env:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -109,31 +154,45 @@ jobs:
       - name: Install Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Remove desktop TorrServer binaries to reduce APK size by ~104 MB
-      # These are only needed for macOS, Windows, and Linux
-      - name: Strip Desktop Binaries
-        run: rm -f packages/flutter_torrent_server/assets/torrserver/TorrServer-*
-        
+      # TorrServer as go-artifacts.yml built it for this release: Android's library, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-android
+          key: ${{ needs.go.outputs.key }}
+          expect: android/repo/com/local/torrentserver/1.0/torrentserver-1.0.aar
+      # Without the key Gradle signs with a debug key, and no installed copy
+      # could be updated to such a release.
       - name: Decode Keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_STORE_PASSWORD; do
+            [ -n "${!name}" ] || { echo "::error::the secret $name is not set"; exit 1; }
+          done
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
-          echo "storePassword=$ANDROID_STORE_PASSWORD" > android/key.properties
-          echo "keyPassword=$ANDROID_KEY_PASSWORD" >> android/key.properties
-          echo "keyAlias=$ANDROID_KEY_ALIAS" >> android/key.properties
-          echo "storeFile=release.jks" >> android/key.properties
+          {
+            echo "storePassword=$ANDROID_STORE_PASSWORD"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "storeFile=release.jks"
+          } > android/key.properties
 
       - name: Generate dart-defines file
         shell: bash
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "production",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -146,61 +205,115 @@ jobs:
           JSON_EOF
 
       - name: Build Split APKs
-        run: flutter build apk --release --split-per-abi --dart-define-from-file=dart-defines.json
+        run: flutter build apk --release --split-per-abi --flavor production --split-debug-info=symbols --dart-define-from-file=dart-defines.json
 
       - name: Build Universal APK
-        run: flutter build apk --release --dart-define-from-file=dart-defines.json
+        run: flutter build apk --release --flavor production --split-debug-info=symbols --dart-define-from-file=dart-defines.json
 
       - name: Build Debug APK
-        run: flutter build apk --debug --dart-define-from-file=dart-defines.json
+        run: flutter build apk --debug --flavor production --dart-define-from-file=dart-defines.json
 
       - name: Rename APKs
         run: |
           VERSION="${{ needs.version.outputs.version }}"
           cd build/app/outputs/flutter-apk/
           
+          # Flutter names a flavored APK app-<flavor>-<mode>.apk, and a split
+          # one app-<abi>-<flavor>-<mode>.apk. The names of a release are those of
+          # scripts/release_files.txt.
+
           # Universal Release
-          if [ -f "app-release.apk" ]; then
-            mv "app-release.apk" "../../../../skystream-android-universal-${VERSION}.apk"
+          if [ -f "app-production-release.apk" ]; then
+            mv "app-production-release.apk" "../../../../skystream-android-universal-${VERSION}.apk"
           fi
           
           # Universal Debug
-          if [ -f "app-debug.apk" ]; then
-            mv "app-debug.apk" "../../../../skystream-android-debug-${VERSION}.apk"
+          if [ -f "app-production-debug.apk" ]; then
+            mv "app-production-debug.apk" "../../../../skystream-android-debug-${VERSION}.apk"
           fi
           
           # Splits
-          for f in app-*-release.apk; do
+          for f in app-*-production-release.apk; do
             if [ -f "$f" ]; then
-              # Extract ABI: app-<abi>-release.apk -> <abi>
+              # Extract ABI: app-<abi>-production-release.apk -> <abi>
               abi="${f#app-}"
-              abi="${abi%-release.apk}"
+              abi="${abi%-production-release.apk}"
               mv "$f" "../../../../skystream-android-${abi}-${VERSION}.apk"
             fi
           done
 
-      - name: Upload Release Assets
-        uses: ncipollo/release-action@v1
+          # A missing build or a rename that matched nothing fails here, and not
+          # only when the release is put together.
+          cd ../../../../
+          for asset in universal debug arm64-v8a armeabi-v7a x86_64; do
+            test -f "skystream-android-${asset}-${VERSION}.apk" \
+              || { echo "::error::skystream-android-${asset}-${VERSION}.apk was not built"; exit 1; }
+          done
+
+      # The two builds above write their symbols into the same files.
+      - name: Check that the Symbols Fit Both Builds
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          id() { readelf -n "$1" | sed -n 's/.*Build ID: //p' | head -n 1; }
+          while read -r abi build; do
+            wanted=$(id "symbols/app.$build.symbols")
+            for asset in "$abi" universal; do
+              unzip -p "skystream-android-$asset-$VERSION.apk" "lib/$abi/libapp.so" > libapp.so
+              [ -n "$wanted" ] && [ "$(id libapp.so)" = "$wanted" ] \
+                || { echo "::error::app.$build.symbols isn't of the build in skystream-android-$asset-$VERSION.apk"; exit 1; }
+            done
+          done << 'BUILDS'
+          arm64-v8a android-arm64
+          armeabi-v7a android-arm
+          x86_64 android-x64
+          BUILDS
+
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
         with:
-          tag: ${{ needs.version.outputs.version }}
-          allowUpdates: true
-          replacesArtifacts: true
-          artifacts: "*.apk"
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          name: symbols-android
+          path: symbols/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Hand Over the APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: |
+            skystream-android-universal-${{ needs.version.outputs.version }}.apk
+            skystream-android-arm64-v8a-${{ needs.version.outputs.version }}.apk
+            skystream-android-armeabi-v7a-${{ needs.version.outputs.version }}.apk
+            skystream-android-x86_64-${{ needs.version.outputs.version }}.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      # For whoever looks into a fault. It isn't part of the release.
+      - name: Keep the Debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-android
+          path: skystream-android-debug-${{ needs.version.outputs.version }}.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
 
   ios:
     name: iOS Build (Unsigned)
-    needs: [version, create_release]
+    needs: [version, go]
     if: ${{ github.event.inputs.build_ios == 'true' }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
-      - name: Select Latest Xcode
+      - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -209,29 +322,26 @@ jobs:
       - name: Install Dependencies
         run: |
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Same strip the Android job does, and for the same reason: these six
-      # binaries are desktop builds of TorrServer (darwin/linux/windows) and
-      # iOS cannot execute any of them. iOS runs TorrServer from its own
-      # native ios/TorrServer.xcframework instead, and the plugin registers
-      # FlutterTorrentServerDesktop -- the only code that reads these files --
-      # for linux, macos and windows only
-      # (packages/flutter_torrent_server/pubspec.yaml). The package pubspec
-      # globs the whole assets/torrserver/ directory, so without this the IPA
-      # carried ~104 MB it could never use.
-      - name: Strip Desktop Binaries
-        run: rm -f packages/flutter_torrent_server/assets/torrserver/TorrServer-*
+      # TorrServer as go-artifacts.yml built it for this release: iOS's xcframework, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: torrserver-ios
+          key: ${{ needs.go.outputs.key }}
+          expect: ios/TorrServer.xcframework
 
       - name: Generate dart-defines file
         shell: bash
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "production",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -245,50 +355,59 @@ jobs:
 
       - name: Build iOS (No Codesign)
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=dart-defines.json
+          flutter build ios --release --no-codesign --flavor production --split-debug-info="$PWD/symbols" --dart-define-from-file=dart-defines.json
           mkdir -p Payload
           mv build/ios/iphoneos/Runner.app Payload/
           zip -r skystream-ios-unsigned-${{ needs.version.outputs.version }}.ipa Payload
           
-      - name: Upload Release Assets
-        uses: ncipollo/release-action@v1
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
         with:
-          tag: ${{ needs.version.outputs.version }}
-          allowUpdates: true
-          replacesArtifacts: true
-          artifacts: "skystream-ios-unsigned-${{ needs.version.outputs.version }}.ipa"
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          name: symbols-ios
+          path: symbols/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Hand Over the IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: skystream-ios-unsigned-${{ needs.version.outputs.version }}.ipa
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
 
   macos:
     name: macOS Build
-    needs: [version, create_release]
+    needs: [version, go]
     if: ${{ github.event.inputs.build_macos == 'true' }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     strategy:
-      # One arch failing must never cancel the other. Without this, GitHub's
-      # default fail-fast: true cancels the in-flight sibling leg, so a broken
-      # arm64 build means the release ships NO artifact for this platform at
-      # all - strictly worse than shipping the one arch that works.
+      # One failed build doesn't end the other: "Re-run failed jobs" then builds
+      # that one alone. Without all of them there is no draft.
       fail-fast: false
       matrix:
         arch: [arm64, x64]
         include:
           - arch: arm64
             torrserver_binary: TorrServer-darwin-arm64
+            go_artifact: torrserver-darwin-arm64
             xcode_arch: arm64
             java_arch: aarch64
           - arch: x64
             torrserver_binary: TorrServer-darwin-amd64
+            go_artifact: torrserver-darwin-amd64
             xcode_arch: x86_64
             java_arch: x64
     steps:
       - uses: actions/checkout@v7
-      - name: Select Latest Xcode
+      - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.3'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -298,18 +417,16 @@ jobs:
         run: |
           flutter config --enable-macos-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Keep only the required TorrServer binary for this architecture
-      - name: Strip Unused Binaries
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          ls -la
-          # Keep only the binary for this architecture
-          find . -type f ! -name "${{ matrix.torrserver_binary }}" -delete
-          ls -la
-          
+      # TorrServer as go-artifacts.yml built it for this release: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
 
       # CloudStream extensions run on Java on the desktop. The build carries a
       # trimmed Java runtime made from this JDK
@@ -330,9 +447,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "production",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -348,37 +466,41 @@ jobs:
       - name: Build macOS (${{ matrix.arch }})
         run: |
           # First, generate the Xcode project with flutter
-          flutter build macos --release --config-only --dart-define-from-file=dart-defines.json
+          flutter build macos --release --config-only --flavor production --split-debug-info="$PWD/symbols" --dart-define-from-file=dart-defines.json
           
           # Build using xcodebuild with single architecture
           cd macos
           xcodebuild -workspace Runner.xcworkspace \
-            -configuration Release \
-            -scheme Runner \
+            -configuration Release-production \
+            -scheme production \
             -derivedDataPath ../build/macos \
             ARCHS="${{ matrix.xcode_arch }}" \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
       
-      # Re-sign all frameworks: vlc_player's podspec runs install_name_tool on
-      # VLCKit.framework after compile, which invalidates its signature, and
-      # arm64 macOS refuses to load an unsigned framework.
+      # The player's ready-made frameworks come for both processors.
+      - name: Keep One Processor's Code
+        run: scripts/one_processor.sh "build/macos/Build/Products/Release-production/SkyStream.app" "${{ matrix.xcode_arch }}"
+
+      # Re-sign all frameworks: the build above signs nothing
+      # (CODE_SIGNING_ALLOWED=NO), and arm64 macOS refuses to load an unsigned
+      # framework.
       # The frameworks built in CI have code signing issues that cause
       # assertion failures in mpv_render_context_create
       - name: Re-sign Frameworks
         run: |
-          APP_PATH="build/macos/Build/Products/Release/skystream.app"
+          APP_PATH="build/macos/Build/Products/Release-production/SkyStream.app"
           FRAMEWORKS_PATH="$APP_PATH/Contents/Frameworks"
           
           echo "Re-signing frameworks..."
-          find "$FRAMEWORKS_PATH" -name "*.framework" -type d | while read framework; do
+          find "$FRAMEWORKS_PATH" -name "*.framework" -type d | while read -r framework; do
             echo "Signing: $framework"
             codesign --force --deep --sign - "$framework"
           done
           
           # Also sign any dylibs
-          find "$FRAMEWORKS_PATH" -name "*.dylib" -type f | while read dylib; do
+          find "$FRAMEWORKS_PATH" -name "*.dylib" -type f | while read -r dylib; do
             echo "Signing: $dylib"
             codesign --force --sign - "$dylib"
           done
@@ -389,72 +511,70 @@ jobs:
           
           echo "Done re-signing."
         
-      # CRITICAL: Use -y flag to preserve symlinks!
-      # macOS frameworks contain symlinks (e.g. VLCKit.framework/VLCKit -> Versions/A/VLCKit)
-      # Without -y, zip stores the file content instead of the symlink,
-      # causing the framework to fail to load at runtime.
-      - name: Generate DMG and Zip
+      # No ZIP beside it: v2.0.0 to v2.2.1 would take it on Windows.
+      - name: Generate DMG
         run: |
           VERSION="${{ needs.version.outputs.version }}"
-          cd build/macos/Build/Products/Release
+          cd build/macos/Build/Products/Release-production
           
-          # Create DMG
+          # Create DMG. ULMO packs it tighter, and macOS 10.15 and newer open it.
           mkdir -p dmg_temp
-          cp -R skystream.app dmg_temp/
+          cp -R "SkyStream.app" dmg_temp/
           ln -s /Applications dmg_temp/Applications
-          hdiutil create -volname "SkyStream" -srcfolder dmg_temp -ov -format UDZO "../../../../../skystream-macos-${{ matrix.arch }}-${VERSION}.dmg"
-          
-          # Fallback ZIP
-          zip -ry "../../../../../skystream-macos-${{ matrix.arch }}-${VERSION}.zip" skystream.app
+          hdiutil create -volname "SkyStream" -srcfolder dmg_temp -ov -format ULMO "../../../../../skystream-macos-${{ matrix.arch }}-${VERSION}.dmg"
 
-      - name: Upload Release Assets
-        uses: ncipollo/release-action@v1
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
         with:
-          tag: ${{ needs.version.outputs.version }}
-          allowUpdates: true
-          replacesArtifacts: true
-          artifacts: |
-            skystream-macos-${{ matrix.arch }}-${{ needs.version.outputs.version }}.dmg
-            skystream-macos-${{ matrix.arch }}-${{ needs.version.outputs.version }}.zip
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          name: symbols-macos-${{ matrix.arch }}
+          path: symbols/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Hand Over the Disk Image
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: skystream-macos-${{ matrix.arch }}-${{ needs.version.outputs.version }}.dmg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
 
   windows:
     name: Windows Build
-    needs: [version, create_release]
+    needs: [version, go, libmpv]
     if: ${{ github.event.inputs.build_windows == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
-      # One arch failing must never cancel the other. Without this, GitHub's
-      # default fail-fast: true cancels the in-flight sibling leg, so a broken
-      # arm64 build means the release ships NO artifact for this platform at
-      # all - strictly worse than shipping the one arch that works.
+      # One failed build doesn't end the other: "Re-run failed jobs" then builds
+      # that one alone. Without all of them there is no draft.
       fail-fast: false
       matrix:
         include:
           - os: windows-2022
             arch: x64
             torrserver_binary: TorrServer-windows-amd64.exe
+            go_artifact: torrserver-windows-amd64
             java_arch: x64
           # arm64 on windows-11-arm is DISABLED, not forgotten. build_libs.sh
           # has always produced TorrServer-windows-arm64.exe and the desktop
           # plugin selects it by architecture at runtime, so that half is ready
-          # - but the app itself cannot link on ARM64 yet:
-          # packages/vlc_player/windows/CMakeLists.txt needs libVLC, and
-          # VideoLAN publishes no Windows ARM64 build at
-          # download.videolan.org/pub/videolan/vlc/<ver>/. The x86-64 runtime it
-          # downloads cannot be linked into an ARM64 DLL, so this leg fails at
-          # link time every run.
+          # - but the app itself cannot be built for ARM64 yet: libmpv.yml builds
+          # no libmpv for Windows on ARM64, and no app is built without one.
           #
-          # Left commented rather than deleted: uncomment once an ARM64 libVLC
-          # exists and vlc_player's arch guard is taught to select it. Until
-          # then an always-red leg would make a release's pass/fail meaningless.
+          # Left commented rather than deleted: uncomment once libmpv.yml builds
+          # for Windows on ARM64. Until then an always-red leg would make a
+          # release's pass/fail meaningless.
           # (fail-fast: false above means it could no longer take the x64
           # artifact down with it, but red-every-release is still noise.)
           # - os: windows-11-arm
           #   arch: arm64
           #   torrserver_binary: TorrServer-windows-arm64.exe
+          #   go_artifact: torrserver-windows-arm64
+          #   java_arch: aarch64
     steps:
       - uses: actions/checkout@v7
       
@@ -466,17 +586,24 @@ jobs:
         run: |
           flutter config --enable-windows-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Keep only the Windows TorrServer binary
-      - name: Strip Unused Binaries
-        shell: pwsh
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          Get-ChildItem -File | Where-Object { $_.Name -ne "${{ matrix.torrserver_binary }}" } | Remove-Item
-          Get-ChildItem
+      # TorrServer as go-artifacts.yml built it for this release: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
 
+      # The player's libmpv, as libmpv.yml built and checked it for this release.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: windows
+          arch: ${{ matrix.arch }}
+          key: ${{ needs.libmpv.outputs.windows }}
 
       # CloudStream extensions run on Java on the desktop. The build carries a
       # trimmed Java runtime made from this JDK
@@ -497,9 +624,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "production",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -512,29 +640,7 @@ jobs:
           JSON_EOF
 
       - name: Build Windows
-        run: flutter build windows --release --dart-define-from-file=dart-defines.json
-
-      - name: Check libVLC's plugin cache tool
-        shell: pwsh
-        run: |
-          $Release = "build\windows\${{ matrix.arch }}\runner\Release"
-          # The folder must be given as a full path. libVLC loads each plugin
-          # with LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR), which refuses
-          # a relative path, and saves the cache of the folder it was given
-          # last, over the full one it made of its own plugins folder: with a
-          # relative path every plugin fails to load and plugins.dat ends up
-          # 24 bytes (measured with VLC 3.0.24's vlc-cache-gen: 309,705 bytes
-          # with the full path). The installer already passes {app}\plugins.
-          $Plugins = (Resolve-Path "$Release\plugins").Path
-          & "$Release\vlc-cache-gen.exe" $Plugins
-          if ($LASTEXITCODE -ne 0) { throw "vlc-cache-gen.exe failed on the bundle" }
-          $Cache = Get-Item "$Release\plugins\plugins.dat" -ErrorAction Stop
-          if ($Cache.Length -lt 100000) { throw "plugins.dat is only $($Cache.Length) bytes" }
-          # Made for this check only. A cache made here would be stale on any
-          # user's machine (ZIP and installer timestamps are rounded to 2 s,
-          # and the ZIP's are local), so the installer makes one on install
-          # and the portable app on its first launch.
-          Get-ChildItem "$Release\plugins" -Filter "plugins.dat*" | Remove-Item
+        run: flutter build windows --release --split-debug-info=symbols --dart-define-from-file=dart-defines.json
 
       - name: Install Inno Setup
         shell: pwsh
@@ -571,41 +677,54 @@ jobs:
         run: |
           $Version = "${{ needs.version.outputs.version }}"
           Compress-Archive -Path build\windows\${{ matrix.arch }}\runner\Release\* -DestinationPath "skystream-windows-${{ matrix.arch }}-$Version.zip"
+          # Beside it: an artifact keeps the folders between its files.
+          Move-Item -Path windows\packaging\exe\Output\*.exe -Destination .
 
-      - name: Upload Release Assets
-        uses: ncipollo/release-action@v1
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
         with:
-          tag: ${{ needs.version.outputs.version }}
-          allowUpdates: true
-          replacesArtifacts: true
-          artifacts: |
-            windows/packaging/exe/Output/*.exe
+          name: symbols-windows-${{ matrix.arch }}
+          path: symbols/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Hand Over the Installer and the ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: |
+            SkyStream-Windows-${{ matrix.arch }}-Setup-*.exe
             skystream-windows-${{ matrix.arch }}-${{ needs.version.outputs.version }}.zip
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
 
   linux:
     name: Linux Build
-    needs: [version, create_release]
+    needs: [version, go, libmpv]
     if: ${{ github.event.inputs.build_linux == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
-      # One arch failing must never cancel the other. Without this, GitHub's
-      # default fail-fast: true cancels the in-flight sibling leg, so a broken
-      # arm64 build means the release ships NO artifact for this platform at
-      # all - strictly worse than shipping the one arch that works.
+      # One failed build doesn't end the other: "Re-run failed jobs" then builds
+      # that one alone. Without all of them there is no draft.
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-26.04
             arch: x64
             torrserver_binary: TorrServer-linux-amd64
+            go_artifact: torrserver-linux-amd64
             java_arch: x64
+            name: linux-x64
           - os: ubuntu-26.04-arm
             arch: arm64
             torrserver_binary: TorrServer-linux-arm64
+            go_artifact: torrserver-linux-arm64
             java_arch: aarch64
+            name: linux_arm64
     # The newest runners, building inside Ubuntu 22.04. The build's glibc is
     # the floor for the shipped .deb, tarball and AppImage: 22.04 is glibc
     # 2.35, so Ubuntu 22.04, Debian 12 and everything newer can run them. Built
@@ -639,8 +758,8 @@ jobs:
       - name: Setup Flutter (ARM64 Linux)
         if: ${{ matrix.arch == 'arm64' }}
         run: |
-          git clone https://github.com/flutter/flutter.git -b ${{ env.FLUTTER_VERSION }} --depth 1 $RUNNER_TOOL_CACHE/flutter
-          echo "$RUNNER_TOOL_CACHE/flutter/bin" >> $GITHUB_PATH
+          git clone https://github.com/flutter/flutter.git -b ${{ env.FLUTTER_VERSION }} --depth 1 "$RUNNER_TOOL_CACHE/flutter"
+          echo "$RUNNER_TOOL_CACHE/flutter/bin" >> "$GITHUB_PATH"
       - name: Install Linux Dependencies
         run: |
           # --no-install-recommends: without it apt fetches 190+ recommended
@@ -651,24 +770,31 @@ jobs:
           apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
           apt-get install -y --no-install-recommends \
             clang g++ cmake ninja-build pkg-config file \
-            libgtk-3-dev liblzma-dev libvlc-dev libasound2-dev libsecret-1-dev \
+            libgtk-3-dev liblzma-dev libasound2-dev libsecret-1-dev \
             libwebkit2gtk-4.1-dev
 
       - name: Install Flutter Dependencies
         run: |
           flutter config --enable-linux-desktop
           flutter pub get
-          flutter gen-l10n
-          dart run build_runner build --delete-conflicting-outputs
+          dart run tool/codegen.dart
 
-      # Keep only the Linux TorrServer binary
-      - name: Strip Unused Binaries
-        run: |
-          cd packages/flutter_torrent_server/assets/torrserver
-          ls -la
-          find . -type f ! -name "${{ matrix.torrserver_binary }}" -delete
-          ls -la
-          
+      # TorrServer as go-artifacts.yml built it for this release: this arch's binary, and no
+      # other TorrServer file (the package pubspec globs assets/torrserver/).
+      - name: Get TorrServer
+        uses: ./.github/actions/torrserver
+        with:
+          artifact: ${{ matrix.go_artifact }}
+          key: ${{ needs.go.outputs.key }}
+          expect: assets/torrserver/${{ matrix.torrserver_binary }}
+
+      # The player's libmpv, as libmpv.yml built and checked it for this release.
+      - name: Get libmpv
+        uses: ./.github/actions/libmpv
+        with:
+          system: linux
+          arch: ${{ matrix.arch }}
+          key: ${{ needs.libmpv.outputs.linux }}
 
       # CloudStream extensions run on Java on the desktop. The build carries a
       # trimmed Java runtime made from this JDK
@@ -689,9 +815,10 @@ jobs:
         run: |
           cat > dart-defines.json << 'JSON_EOF'
           {
+            "SKYSTREAM_CHANNEL": "production",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
-            "SIMKL_CLIENT_SECRET": "${{ secrets.SIMKL_CLIENT_SECRET }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
             "TRAKT_CLIENT_ID": "${{ secrets.TRAKT_CLIENT_ID }}",
             "TRAKT_CLIENT_SECRET": "${{ secrets.TRAKT_CLIENT_SECRET }}",
@@ -704,32 +831,44 @@ jobs:
           JSON_EOF
 
       - name: Build Linux Packages
-        id: packages
         run: |
           VERSION="${{ needs.version.outputs.version }}"
           export PATH="$PATH:$HOME/.pub-cache/bin"
           dart pub global activate fastforge 0.6.12
 
           # Build .deb
-          fastforge package --platform linux --targets deb --flutter-build-args=dart-define-from-file=dart-defines.json
+          fastforge package --platform linux --targets deb --flutter-build-args=split-debug-info=symbols,dart-define-from-file=dart-defines.json
+
+          mv symbols symbols-of-deb
 
           # Rename .deb file to match tar.gz convention
-          mv dist/*/*.deb "skystream-linux-${{ matrix.arch }}-${VERSION}.deb"
+          mv dist/*/*.deb "skystream-${{ matrix.name }}-${VERSION}.deb"
 
           # Generate the standard .tar.gz bundle as well
-          flutter build linux --release --dart-define-from-file=dart-defines.json
-          (cd build/linux/${{ matrix.arch }}/release/bundle && tar -czvf "../../../../../skystream-linux-${{ matrix.arch }}-${VERSION}.tar.gz" .)
+          flutter build linux --release --split-debug-info=symbols --dart-define-from-file=dart-defines.json
+          # One symbol file has to fit the .deb's program too.
+          cmp "symbols-of-deb/app.linux-${{ matrix.arch }}.symbols" "symbols/app.linux-${{ matrix.arch }}.symbols" \
+            || { echo "::error::the .deb and the other packages hold different programs"; exit 1; }
+          (cd build/linux/${{ matrix.arch }}/release/bundle && tar -czvf "../../../../../skystream-${{ matrix.name }}-${VERSION}.tar.gz" .)
 
       # The AppImage is packed from the tarball's bundle. A failure here fails
-      # the job, but the step below still uploads the .deb and the tarball.
+      # the job, and with it the release.
       - name: Build Linux AppImage
         run: |
-          APPIMAGE="skystream-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.AppImage"
+          # What the app's player takes from the system, with the two libraries
+          # that the image brings along (build_appimage.sh).
+          apt-get install -y --no-install-recommends \
+            libegl1 libpulse0 libva2 libva-drm2 libva-wayland2 libva-x11-2 \
+            libxpresent1 libxss1
+
+          APPIMAGE="skystream-${{ matrix.name }}-${{ needs.version.outputs.version }}.AppImage"
           ./scripts/build_appimage.sh "${{ matrix.arch }}" "build/linux/${{ matrix.arch }}/release/bundle" "$APPIMAGE"
 
           # Smoke run: the app itself must be up 20 seconds in, so AppRun found
           # every library and the binary started from inside the image. Unpacked
-          # to run, as the runner may have no FUSE.
+          # to run, as the runner may have no FUSE. Without those two on the
+          # system: AppRun stops the app unless its player finds the image's own.
+          dpkg --remove --force-depends libxpresent1 libxss1
           apt-get install -y --no-install-recommends xvfb xauth procps
           APPIMAGE_EXTRACT_AND_RUN=1 timeout 60 xvfb-run -a "./$APPIMAGE" > appimage-smoke.log 2>&1 &
           sleep 20
@@ -739,17 +878,62 @@ jobs:
           fi
           pkill -x skystream || true
 
-      - name: Upload Release Assets
-        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-        uses: ncipollo/release-action@v1
+      # What makes this build's stack traces readable (docs/reading-a-crash.md).
+      - name: Hand Over the Symbols
+        uses: actions/upload-artifact@v7
         with:
-          tag: ${{ needs.version.outputs.version }}
-          allowUpdates: true
-          replacesArtifacts: true
-          artifacts: |
-            skystream-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.tar.gz
-            skystream-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.deb
-            skystream-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.AppImage
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          name: symbols-linux-${{ matrix.arch }}
+          path: symbols/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Hand Over the Packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            skystream-${{ matrix.name }}-${{ needs.version.outputs.version }}.tar.gz
+            skystream-${{ matrix.name }}-${{ needs.version.outputs.version }}.deb
+            skystream-${{ matrix.name }}-${{ needs.version.outputs.version }}.AppImage
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+  # The one job that touches the release, once every file is there. It runs when
+  # a system was left out by its switch (the draft's title says "incomplete"),
+  # and not after a job that failed.
+  release:
+    name: Draft the Release
+    needs: [version, android, ios, macos, windows, linux]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: symbols-*
+          path: symbols
+          merge-multiple: true
+      - name: Check the Files and Draft the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SYSTEMS: >-
+            ${{ inputs.build_android && 'android' || '' }}
+            ${{ inputs.build_ios && 'ios' || '' }}
+            ${{ inputs.build_macos && 'macos' || '' }}
+            ${{ inputs.build_windows && 'windows' || '' }}
+            ${{ inputs.build_linux && 'linux' || '' }}
+        run: |
+          scripts/pack_symbols.sh "$VERSION" symbols "release/skystream-symbols-$VERSION.tar.xz"
+          scripts/draft_release.sh "$VERSION" release

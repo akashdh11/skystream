@@ -16,10 +16,22 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.9.0
+version: 3.0.0
 
 environment:
   sdk: ^3.13.0
+
+# A pub workspace (spec §5.1). The five kept packages below stay path
+# dependencies and are NOT members: they keep their own resolution, tests and examples.
+workspace:
+  - packages/nightfall
+  - packages/sky_core
+  - packages/sky_net
+  - packages/sky_data
+  - packages/sky_extensions
+  - packages/sky_downloads
+  - packages/sky_player_platform_interface
+  - packages/sky_test
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -32,85 +44,95 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  # Material, from its own package (plan 2U): Flutter 3.50 deprecates
+  # package:flutter/material.dart, so the app's Material code imports this one.
+  # Its delegates give Material's and Cupertino's own texts the user's language
+  # (lib/app/app.dart).
+  material_ui: ^1.11.0
 
-  expressive_loading_indicator: ^0.0.1
+  # The workspace packages (spec §5.1): each resolves to its folder under packages/.
+  nightfall: ^0.1.0
+  sky_core: ^0.1.0
+  sky_net: ^0.1.0
+  sky_data: ^0.1.0
+  sky_extensions: ^0.1.0
+  sky_downloads: ^0.1.0
+  sky_player_platform_interface: ^0.1.0
 
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
   flutter_riverpod: ^3.4.3
-  hooks_riverpod: ^3.4.3
   riverpod_annotation: ^4.0.7
   collection: ^1.18.0
   go_router: ^18.0.0
   dio: ^5.9.0
-  # No google_fonts: the type ramp is bundled under assets/fonts/ so the first
-  # frame is typeset correctly with no network round trip. See the `fonts:`
-  # section below.
-  cached_network_image: ^4.0.0
+  # No google_fonts: the app's font is bundled with nightfall, so the first frame
+  # is typeset correctly with no network round trip.
   package_info_plus: any
   shared_preferences: ^2.5.4
   path_provider: ^2.1.5
   wakelock_plus: ^1.4.0
   wakelock_plus_platform_interface: ^1.7.0
-  hive_flutter: ^1.1.0
+  # The system's own calls that keep a computer awake while it downloads: by the
+  # desktop's bus on Linux, and by kernel32 on Windows. Both came with others already.
+  dbus: ^0.8.1
+  ffi: ^2.2.0
   flutter_js_ng:
     path: packages/flutter_js_ng
-  # Held at 1.x. 2.0.0 swapped the library that derives the scheme, so
-  # DynamicColorBuilder now hands back a material_ui ColorScheme rather
-  # than Flutter's - main.dart:407,418 stop compiling, and AppTheme's
-  # createLightTheme/createDarkTheme would both need adapting. Worth doing
-  # with a side-by-side visual check of Material You pickup, not blind.
-  # material_ui is the Material library Flutter 3.47 moved out of the
-  # framework, so 2.x belongs with migrating the app off
-  # package:flutter/material.dart (imports in ~250 files, the localization
-  # delegates, MaterialUiCompatibilityBridge for packages still on it). 2.x
-  # adds nothing SkyStream uses (2.1 is a Linux accent-colour source).
-  dynamic_color: ^1.9.0
   window_manager: ^0.5.1
   device_info_plus: any
   crypto: ^3.0.7
+  # The phone remote's pairing and its sealed line. It came with sky_extensions and
+  # sky_downloads already.
+  pointycastle: ^4.0.0
   flutter_torrent_server:
     path: packages/flutter_torrent_server
   file_picker: ^13.1.0
   archive: ^4.0.7
   permission_handler: ^13.0.0
+  share_plus: ^13.3.1
   url_launcher: ^6.3.2
   version: ^3.0.2
   open_file: ^4.0.0
-  flutter_displaymode: ^0.7.0
   intl: ^0.20.2
   flutter_svg: ^2.2.3
-  dpad: ^3.0.0
-  shimmer: ^4.0.0
-  # The player engine.
-  vlc_player:
-    path: packages/vlc_player
+  # The player engines: Media3 on Android; AVPlayer and mpv on iPhone, iPad and
+  # Mac; mpv on Windows and Linux.
+  sky_player_android:
+    path: packages/sky_player_android
+  sky_player_darwin:
+    path: packages/sky_player_darwin
+  sky_player_mpv:
+    path: packages/sky_player_mpv
+  # The device's media volume and the screen's brightness, for the player's
+  # swipes on Android and iOS. See packages/device_levels/README.md.
+  device_levels:
+    path: packages/device_levels
   flutter_cache_manager: ^3.4.1
+  # The cache manager's files are this package's `File`s, and the artwork cache
+  # gives it files of its own (`WholeFileSystem`).
+  file: ^7.0.1
   path: ^1.9.1
+  # One name can be written in several ways (é is one sign or two), and most
+  # disks take them for the same file: names of downloads have one form.
+  unorm_dart: ^0.3.4
   http: ^1.6.0
   # Wall-clock time that tests can move: the check's Retry-After dates and the
-  # recovery policy's schedule read it, and the fake VLC engine builds its
-  # controllers under the test's fake clock through the same zone.
+  # recovery policy's schedule read it.
   clock: ^1.1.2
   connectivity_plus: ^7.1.1
   html_unescape: ^2.0.0
-  html: ^0.15.6
   # 9.6.2 did not compile under Kotlin 2.4.20 (49 errors across 9 of its
   # source files); 9.6.3 does (debug APK built 2026-10-02). 9.6.x needs Flutter
   # 3.47 and Dart 3.13, and makes Wi-Fi-only tasks on Android 28+ wait for real
   # Wi-Fi rather than an unmetered carrier network.
-  background_downloader: ^9.6.3
-  flutter_hooks: ^0.21.3+1
-  # Direct, and no longer capped: package:encrypt (last released 2023) was
-  # the only thing holding this at 3.x, and 4.0.0 drops the discontinued
-  # `js` package. AES lives in lib/core/extensions/engine/aes_decrypt.dart.
-  pointycastle: ^4.0.0
+  # Exactly 9.6.6, no range: the rounds on iPhone and iPad were made on it, and
+  # 9.6.8 is untried. From 9.8.0 on the package keeps what a paused download
+  # needs in a native store of its own on iOS and no longer hands it to ours
+  # (KeptParts), so after Pause a film begins from zero again.
+  background_downloader: 9.6.6
   talker: ^5.1.16
-  talker_flutter: ^5.1.16
-  visibility_detector: ^0.4.0+2
-  qr_flutter: ^4.1.0
-  # Platform keychain/keystore for OAuth tokens (Trakt/Simkl/MAL/AniList).
-  # Falls back to encrypted Hive on Linux/Windows where libsecret is missing.
+  # The system's keychain or keystore, for sign-ins and passwords. sky_data
+  # uses it; it stands here too so that a build never takes the plugin for one
+  # of the tests alone.
   flutter_secure_storage: ^11.0.0
   # CloudStream (.cs3) extensions. See packages/cs3_engine/README.md.
   cs3_engine:
@@ -133,6 +155,10 @@ dev_dependencies:
   # unit suite for exactly that reason, and compiled cleanly in CI.
   integration_test:
     sdk: flutter
+  # The perf suites' driver (test_driver/perf_driver.dart) runs on the host in
+  # `flutter drive` and summarises their timelines with its TimelineSummary.
+  flutter_driver:
+    sdk: flutter
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
@@ -140,6 +166,10 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  # Only tests name it here: nightfall draws the pictures, and depends on it itself.
+  cached_network_image: ^4.0.0
+  # Only the tests write version 2's boxes; the importer in sky_data reads them.
+  hive_flutter: ^1.1.0
   # No custom_lint: riverpod_lint 3.x is an analysis_server_plugin and never
   # depended on it, so `dart run custom_lint` loaded zero plugins and every
   # riverpod rule was silently off. Its analyzer ^8.0.0 ceiling was also the
@@ -149,6 +179,28 @@ dev_dependencies:
   riverpod_generator: ^4.0.9
   build_runner: ^2.4.9
   go_router_builder: ^4.2.1
+
+  # Test support shared by the app and the packages: a dev dependency only.
+  sky_test: ^0.1.0
+  # The architecture tests read sources through the analyzer's AST API, so it is
+  # pinned exactly, and read pubspecs through yaml.
+  analyzer: 14.5.0
+  yaml: ^3.1.3
+  # Moves time in the app's own tests, such as the error capture's repeat
+  # window. The version is the one the lock holds.
+  fake_async: ^1.3.3
+  # The v2 import's end-to-end test counts the rows of sky_data's tables. The
+  # constraint is the one packages/sky_data uses.
+  drift: ^2.35.2
+  # In-memory preferences (InMemorySharedPreferencesAsync) for the tests that
+  # open sky_data's Preferences. The version is the one the lock holds.
+  shared_preferences_platform_interface: ^2.4.2
+  # Only two tests import it (test/core/logger/app_logger_test.dart and
+  # test/core/services/download_service_test.dart); the app logs through talker.
+  talker_flutter: ^5.1.16
+  # The delegates' test reads cupertino_ui's localizations, which material_ui's
+  # delegates load (test/app/material_ui_delegates_test.dart).
+  cupertino_ui: ^1.1.6
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -161,53 +213,33 @@ flutter:
   uses-material-design: true
   generate: true
 
+  # We hand out an image for Intel Macs as well. A later Flutter builds for
+  # Apple's processors alone, as a person's own setting can today; this line
+  # comes before both.
+  config:
+    enable-macos-arm64-only: false
+
+  # The licences of what the app ships that is no Dart package: TorrServer's Go
+  # modules, the engine's libraries, Java. tool/third_party_licences.dart writes
+  # the file. The app's own licence, the GPL, is in the root's LICENSE, which
+  # Flutter takes by itself.
+  licenses:
+    - licenses/third_party.txt
+
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/plugins/
     - assets/images/
-    # The licence text for the bundled type family, shown in the in-app
-    # licence page (see AppTheme's LicenseRegistry entry).
-    - assets/fonts/OFL.txt
-    # SkyStream's own licence (GPL-3.0), for the same page: Flutter lists the
-    # dependencies' licences there, never the app's.
-    - LICENSE
     # The Public Suffix List (MPL-2.0), which tells which site a host belongs
     # to: a bot check's clearance holds for one site.
     - assets/clearance/
+    # The app's texts, a file for each language (tool/texts.dart writes them).
+    - lib/l10n/generated/texts/
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
 
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/to/asset-from-package
 
-  # The application type family, bundled rather than fetched.
-  #
-  # It used to be pulled from fonts.gstatic.com at runtime by google_fonts, so
-  # a first launch without a network - a TV box before Wi-Fi is configured, a
-  # plane, a captive portal - rendered the whole app in a fallback face, and
-  # every first launch made a request to a third-party server before the user
-  # had done anything.
-  #
-  # Outfit is licensed under the SIL Open Font License 1.1
-  # (assets/fonts/OFL.txt), which permits redistribution inside an application.
-  # Only the six weights the app actually asks for are shipped: 400/500/600/700
-  # from the theme's text styles, 800/900 from widget-level overrides. Flutter
-  # snaps any other FontWeight to the nearest one shipped.
-  fonts:
-    - family: Outfit
-      fonts:
-        - asset: assets/fonts/Outfit-Regular.ttf
-          weight: 400
-        - asset: assets/fonts/Outfit-Medium.ttf
-          weight: 500
-        - asset: assets/fonts/Outfit-SemiBold.ttf
-          weight: 600
-        - asset: assets/fonts/Outfit-Bold.ttf
-          weight: 700
-        - asset: assets/fonts/Outfit-ExtraBold.ttf
-          weight: 800
-        - asset: assets/fonts/Outfit-Black.ttf
-          weight: 900
-  #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package

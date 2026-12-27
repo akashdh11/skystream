@@ -56,10 +56,9 @@
     /**
      * Searches for media items.
      * @param {string} query
-     * @param {number} page
      * @param {(res: Response) => void} cb 
      */
-    async function search(query, page, cb) {
+    async function search(query, cb) {
         try {
             // Standard: Return a List of items
             // Samples show both a movie and a series

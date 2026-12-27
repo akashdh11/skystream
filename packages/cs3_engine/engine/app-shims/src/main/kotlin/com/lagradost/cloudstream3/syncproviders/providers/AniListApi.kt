@@ -8,7 +8,8 @@ import com.lagradost.cloudstream3.syncproviders.SyncIdName
 
 /**
  * AniList, as the app's account settings offer it. Nobody is signed in to it here, so it has no
- * lists to give. Its data classes are kept: plugins parse AniList's own answers into them.
+ * lists to give. Its data classes are kept: plugins parse AniList's own answers into them. Those whose Compose
+ * number extensions read have it (see [com.lagradost.cloudstream3.plugins.Plugin]'s).
  */
 class AniListApi : SyncAPI() {
     override val name = "AniList"
@@ -26,13 +27,23 @@ class AniListApi : SyncAPI() {
     data class Title(
         @JsonProperty("english") val english: String?,
         @JsonProperty("romaji") val romaji: String?,
-    )
+    ) {
+        @Suppress("ConstPropertyName")
+        companion object {
+            const val `$stable`: Int = 0
+        }
+    }
 
     data class CoverImage(
         @JsonProperty("medium") val medium: String?,
         @JsonProperty("large") val large: String?,
         @JsonProperty("extraLarge") val extraLarge: String?,
-    )
+    ) {
+        @Suppress("ConstPropertyName")
+        companion object {
+            const val `$stable`: Int = 0
+        }
+    }
 
     data class RecommendedMedia(
         @JsonProperty("id") val id: Int?,
@@ -43,7 +54,12 @@ class AniListApi : SyncAPI() {
     data class RecommendationConnection(
         @JsonProperty("edges") val edges: List<RecommendationEdge> = emptyList(),
         @JsonProperty("nodes") val nodes: List<Recommendation> = emptyList(),
-    )
+    ) {
+        @Suppress("ConstPropertyName")
+        companion object {
+            const val `$stable`: Int = 8
+        }
+    }
 
     data class RecommendationEdge(
         @JsonProperty("node") val node: Recommendation,
@@ -63,7 +79,12 @@ class AniListApi : SyncAPI() {
     data class SeasonNextAiringEpisode(
         @JsonProperty("episode") val episode: Int?,
         @JsonProperty("timeUntilAiring") val timeUntilAiring: Int?,
-    )
+    ) {
+        @Suppress("ConstPropertyName")
+        companion object {
+            const val `$stable`: Int = 0
+        }
+    }
 
     data class MediaTitle(
         @JsonProperty("romaji") val romaji: String?,
@@ -78,5 +99,10 @@ class AniListApi : SyncAPI() {
         @JsonProperty("lastPage") val lastPage: Int?,
         @JsonProperty("perPage") val perPage: Int?,
         @JsonProperty("hasNextPage") val hasNextPage: Boolean?,
-    )
+    ) {
+        @Suppress("ConstPropertyName")
+        companion object {
+            const val `$stable`: Int = 0
+        }
+    }
 }

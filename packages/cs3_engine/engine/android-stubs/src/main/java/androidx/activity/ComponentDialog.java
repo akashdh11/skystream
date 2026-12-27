@@ -34,6 +34,8 @@ public class ComponentDialog extends Dialog implements LifecycleOwner, OnBackPre
 
     @Override public void onBackPressed() { dispatcher.onBackPressed(); }
 
+    @Override public boolean cs3TakesBack() { return dispatcher.hasEnabledCallbacks(); }
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         registry().handleLifecycleEvent(Lifecycle.Event.ON_CREATE);

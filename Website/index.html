@@ -7,7 +7,7 @@
 
   <!-- ── Primary Meta ── -->
   <title>SkyStream: Free Open Source Media Streaming App</title>
-  <meta name="description" content="SkyStream is a free, open-source media streaming app for Android, Android TV, iOS, tvOS, Windows, macOS, and Linux. Powered by a JavaScript extension engine. No ads, no subscriptions, no content included. Install extensions to unlock any source." />
+  <meta name="description" content="SkyStream is a free, open-source media streaming app for Android, Android TV, iOS, Windows, macOS, and Linux. Plays from the extensions you install. No ads, no subscriptions, no content included. Install extensions to unlock any source." />
   <meta name="keywords" content="skystream, open source streaming app, cloudstream alternative, media player, android streaming, ios streaming, free streaming app, javascript extensions, flutter media player" />
   <meta name="author" content="akashdh11" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
@@ -18,7 +18,7 @@
   <meta property="og:site_name" content="SkyStream" />
   <meta property="og:url" content="https://skystream.app/" />
   <meta property="og:title" content="SkyStream: Free Open Source Media Streaming App" />
-  <meta property="og:description" content="A free, cross-platform media streaming client for Android, Android TV, iOS, tvOS, Windows, macOS, and Linux. Powered by a custom JavaScript extension engine. No ads, no subscriptions." />
+  <meta property="og:description" content="A free, cross-platform media streaming client for Android, Android TV, iOS, Windows, macOS, and Linux. Plays from the extensions you install. No ads, no subscriptions." />
   <meta property="og:image" content="https://skystream.app/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -29,7 +29,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:site" content="@skystream_app" />
   <meta name="twitter:title" content="SkyStream: Free Open Source Media Streaming App" />
-  <meta name="twitter:description" content="Free, cross-platform media streaming for Android, Android TV, iOS, tvOS, Windows, macOS & Linux. JavaScript extension engine. No ads, no subscriptions." />
+  <meta name="twitter:description" content="Free, cross-platform media streaming for Android, Android TV, iOS, Windows, macOS & Linux. Plays from the extensions you install. No ads, no subscriptions." />
   <meta name="twitter:image" content="https://skystream.app/og-image.png" />
   <meta name="twitter:image:alt" content="SkyStream app screenshot" />
 
@@ -47,17 +47,17 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "SkyStream",
-    "description": "A free, open-source, cross-platform media streaming client powered by a custom JavaScript extension engine. Available for Android, Android TV, iOS, tvOS, Windows, macOS, and Linux.",
+    "description": "A free, open-source, cross-platform media streaming client that plays from the extensions you install. Available for Android, Android TV, iOS, Windows, macOS, and Linux.",
     "url": "https://skystream.app/",
     "applicationCategory": "MultimediaApplication",
-    "operatingSystem": "Android, Android TV, iOS, tvOS, Windows, macOS, Linux",
+    "operatingSystem": "Android, Android TV, iOS, Windows, macOS, Linux",
     "offers": {
       "@type": "Offer",
       "price": "0",
       "priceCurrency": "USD"
     },
-    "softwareVersion": "2.2.1",
-    "license": "https://github.com/akashdh11/skystream/blob/main/LICENSE",
+    "softwareVersion": "3.0.0",
+    "license": "https://github.com/akashdh11/skystream/blob/master/LICENSE",
     "downloadUrl": "https://github.com/akashdh11/skystream/releases/latest",
     "codeRepository": "https://github.com/akashdh11/skystream",
     "author": {
@@ -77,7 +77,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,300;12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
 
   <!-- ── Styles ── -->
-</head>
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
@@ -154,7 +153,7 @@
         Stream anything.<br><span class="hl">Own&nbsp;everything.</span>
       </h1>
       <p class="hero-p">
-        SkyStream is a modern, cross-platform media client inspired by CloudStream, rebuilt from scratch with Flutter. Runs on Android, Android TV, iOS, tvOS, Windows, macOS, and Linux. Install JavaScript extensions to unlock any source. No ads. No subscriptions. No strings.
+        SkyStream is a modern, cross-platform media client inspired by CloudStream, rebuilt from scratch with Flutter. Runs on Android, Android TV, iOS, Windows, macOS, and Linux. Install the extensions you want to watch from. No ads. No subscriptions. No strings.
       </p>
       <div class="hero-warning" role="note">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -167,15 +166,14 @@
         </a>
         <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[0].click()">Android TV</a>
         <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[1].click()">iOS</a>
-        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[2].click()">tvOS</a>
-        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[3].click()">Windows</a>
-        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[4].click()">macOS</a>
-        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[5].click()">Linux</a>
+        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[2].click()">Windows</a>
+        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[3].click()">macOS</a>
+        <a href="#install" class="btn btn-ghost btn-lg" onclick="document.querySelectorAll('.tab-btn')[4].click()">Linux</a>
       </div>
       <div class="hero-links">
-        <a href="https://github.com/akashdh11/skystream/blob/main/docs/CONTRIBUTING.md">Contributor Guide</a>
-        <a href="https://github.com/akashdh11/skystream/blob/main/docs/PLUGIN_DEVELOPMENT_GUIDE.md">Extension Docs</a>
-        <a href="https://github.com/akashdh11/skystream/blob/main/LICENSE">GPL-3.0 License</a>
+        <a href="https://github.com/akashdh11/skystream/blob/master/docs/CONTRIBUTING.md">Contributor Guide</a>
+        <a href="https://github.com/akashdh11/skystream/blob/master/docs/PLUGIN_DEVELOPMENT_GUIDE.md">Extension Docs</a>
+        <a href="https://github.com/akashdh11/skystream/blob/master/LICENSE">GPL-3.0 License</a>
       </div>
     </div>
   </div>
@@ -186,18 +184,18 @@
   <div class="stats-bar reveal" role="list" aria-label="SkyStream at a glance">
     <div class="stat" role="listitem">
       <div class="stat-label">Total Downloads</div>
-      <div class="stat-value" id="gh-dl-count">10k+</div>
+      <div class="stat-value" id="gh-dl-count">100k+</div>
       <div class="stat-sub">across all platforms</div>
     </div>
     <div class="stat" role="listitem">
       <div class="stat-label">Extensions</div>
-      <div class="stat-value">50+</div>
-      <div class="stat-sub">community plugins</div>
+      <div class="stat-value">4 kinds</div>
+      <div class="stat-sub">SkyStream · CloudStream · Nuvio · Stremio</div>
     </div>
     <div class="stat" role="listitem">
       <div class="stat-label">Platforms</div>
-      <div class="stat-value">7</div>
-      <div class="stat-sub">Android · Android TV · iOS · tvOS · Win · Mac · Linux</div>
+      <div class="stat-value">6</div>
+      <div class="stat-sub">Android · Android TV · iOS · Win · Mac · Linux</div>
     </div>
     <div class="stat" role="listitem">
       <div class="stat-label">Price</div>
@@ -219,10 +217,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
           </div>
-          <h3>Extension System</h3>
+          <h3>Four kinds of extensions</h3>
         </div>
         <div class="feat-right">
-          <p>Install custom <code>.sky</code> or <code>.js</code> JavaScript plugins from any repository URL. Add via <strong>Settings › Extensions › Add Repository</strong>. Supports shortcodes for quick install. The same engine runs on every platform, no per-platform rebuilds.</p>
+          <p>SkyStream plugins, CloudStream extensions, Nuvio plugins and Stremio add-ons, side by side and with one search for all of them. Add them under <strong>Settings › Extensions</strong> by an address or a short code. Each extension has a page that says what is wrong when it doesn't work.</p>
         </div>
       </div>
 
@@ -231,10 +229,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           </div>
-          <h3>Direct Playback</h3>
+          <h3>Downloads</h3>
         </div>
         <div class="feat-right">
-          <p>Zero-copy instant playback for local <code>MP4</code> and <code>MKV</code> files straight from your device storage. Paste any <strong>magnet link or torrent file</strong> and it begins streaming immediately, no separate torrent client required.</p>
+          <p>Keep films and episodes on your device. Several at once, with pause and resume; they go on after a restart. SkyStream has its own torrent engine, so you need no other app for torrents.</p>
         </div>
       </div>
 
@@ -243,10 +241,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
           </div>
-          <h3>Network Streams</h3>
+          <h3>Your own links and files</h3>
         </div>
         <div class="feat-right">
-          <p>Paste any arbitrary video URL like <code>M3U8</code>, <code>MP4</code>, <code>HLS</code> directly in Settings and start watching. No extension needed for URLs you already have. Great for IPTV, personal media servers, and direct links.</p>
+          <p>Play a video address, a magnet link, a torrent or a file from your device under <strong>Settings › Developer Options</strong>. You need no extension for these.</p>
         </div>
       </div>
 
@@ -255,10 +253,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           </div>
-          <h3>Smart History</h3>
+          <h3>Continue watching</h3>
         </div>
         <div class="feat-right">
-          <p>A unified "Continue Watching" list tracks progress across local files, streams, and extension content with <strong>robust timestamp tracking</strong>. Resume exactly where you left off, across sessions and app restarts.</p>
+          <p>Home and your Library remember where you stopped, in films and in episodes, and take you back to that second.</p>
         </div>
       </div>
 
@@ -267,10 +265,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           </div>
-          <h3>90Hz / 120Hz Performance</h3>
+          <h3>Made for small devices too</h3>
         </div>
         <div class="feat-right">
-          <p>Optimised frame scheduling and render pipeline for <strong>ProMotion displays</strong>. The UI stays responsive at full refresh rate even during active network streams and playback. No jank, no compromise.</p>
+          <p>SkyStream sizes its pictures, pages and buffers to the device it runs on, so a TV stick with little memory gets an app that fits it.</p>
         </div>
       </div>
 
@@ -279,10 +277,10 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
           </div>
-          <h3>Subtitles &amp; Languages</h3>
+          <h3>Subtitles &amp; languages</h3>
         </div>
         <div class="feat-right">
-          <p>External <code>SRT</code> and <code>VTT</code> file support. Online subtitle search via <strong>OpenSubtitles</strong>, SubDL, and SubSource. Manual sync controls. UI fully translated into 40+ languages including Hindi, Spanish, French, German, Arabic, and more, all community-driven.</p>
+          <p>Subtitles in the video, from a file, or found online with <strong>OpenSubtitles</strong>, SubDL and SubSource. Set their size, colour and timing. The app is translated into more than 40 languages.</p>
         </div>
       </div>
 
@@ -291,10 +289,22 @@
           <div class="feat-icon-box" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
           </div>
-          <h3>Material 3 UI</h3>
+          <h3>A page for every screen</h3>
         </div>
         <div class="feat-right">
-          <p>Material You with dynamic colour extraction from wallpapers on supported Android versions. Responsive layouts adapt automatically between phones, tablets, Android TV, and large-screen desktop. Light and dark themes included.</p>
+          <p>Phones, tablets, TVs and computers each have pages made for them. A TV needs only its remote, a computer only its keyboard.</p>
+        </div>
+      </div>
+
+      <div class="feat-row" role="listitem">
+        <div class="feat-left">
+          <div class="feat-icon-box" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M20 12V22H4V12"/><path d="M22 7H2v5h20V7z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 010-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 000-5C13 2 12 7 12 7z"/></svg>
+          </div>
+          <h3>Trackers</h3>
+        </div>
+        <div class="feat-right">
+          <p>Connect <strong>Trakt</strong>, <strong>Simkl</strong>, <strong>MyAnimeList</strong> or <strong>AniList</strong>. What you watch is marked there, also when you were offline while watching.</p>
         </div>
       </div>
 
@@ -319,37 +329,32 @@
         <tr>
           <td>Android</td>
           <td><span class="status-full">Full support</span></td>
-          <td>arm64-v8a recommended for modern phones · armeabi-v7a for TV</td>
+          <td>Android 7 or newer · <code>arm64-v8a</code> for most phones, <code>armeabi-v7a</code> for most TVs</td>
         </tr>
         <tr>
           <td>Android TV</td>
           <td><span class="status-full">Full support</span></td>
-          <td>Same APK as Android. Built with seamless responsiveness for both mobile and TV. <a href="#install" style="color:var(--accent);text-decoration:none;" onclick="document.querySelectorAll('.tab-btn')[0].click()">See Android install guide.</a></td>
+          <td>Android 7 or newer · the same files as for phones. <a href="#install" style="color:var(--accent);text-decoration:none;" onclick="document.querySelectorAll('.tab-btn')[0].click()">See Android install guide.</a></td>
         </tr>
         <tr>
           <td>iOS</td>
           <td><span class="status-partial">Sideloading required</span></td>
-          <td>Not on App Store · Use Impactor or Sideloadly (both free)</td>
-        </tr>
-        <tr>
-          <td>tvOS</td>
-          <td><span class="status-partial">Sideloading required</span></td>
-          <td>Apple TV big-screen experience · Same sideloading process as iOS</td>
+          <td>iOS and iPadOS 18 or newer · not on the App Store · use Impactor or Sideloadly (both free)</td>
         </tr>
         <tr>
           <td>Windows</td>
           <td><span class="status-full">Full support</span></td>
-          <td>Download <code>skystream-windows.zip</code> and extract</td>
+          <td>Windows 10 or newer, 64-bit · an installer, or a <code>.zip</code> to run without installing</td>
         </tr>
         <tr>
           <td>macOS</td>
           <td><span class="status-full">Full support</span></td>
-          <td>Right-click › Open to bypass Gatekeeper on first launch</td>
+          <td>macOS 15 or newer · Apple silicon and Intel</td>
         </tr>
         <tr>
           <td>Linux</td>
           <td><span class="status-full">Full support</span></td>
-          <td>Requires <code>libvlc</code>. Install via <code>apt install libvlc5 vlc-plugin-base</code></td>
+          <td>glibc 2.35 or newer (Ubuntu 22.04, Debian 12), x64 and arm64 · <code>.deb</code>, AppImage or archive · <a href="#install" style="color:var(--accent);text-decoration:none;" onclick="document.querySelectorAll('.tab-btn')[4].click()">See Linux install guide.</a></td>
         </tr>
       </tbody>
     </table>
@@ -366,7 +371,6 @@
     <div class="tabs-row" role="tablist" aria-label="Platform install tabs">
       <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-android" onclick="switchTab(this,'android')">Android</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-ios" onclick="switchTab(this,'ios')">iOS</button>
-      <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-tvos" onclick="switchTab(this,'tvos')">tvOS</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-windows" onclick="switchTab(this,'windows')">Windows</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-macos" onclick="switchTab(this,'macos')">macOS</button>
       <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-linux" onclick="switchTab(this,'linux')">Linux</button>
@@ -379,7 +383,7 @@
           <div class="step-n">1</div>
           <div class="step-body">
             <h4>Download the APK</h4>
-            <p>From the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>, download <code>skystream-android-arm64-v8a-v2.2.1.apk</code> for modern phones, or <code>armeabi-v7a</code> for Android TV.</p>
+            <p>From the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>, download <code>skystream-android-arm64-v8a-vX.Y.Z.apk</code> for most phones, or <code>skystream-android-armeabi-v7a-vX.Y.Z.apk</code> for most TVs.</p>
           </div>
         </div>
         <div class="step">
@@ -393,7 +397,7 @@
           <div class="step-n">3</div>
           <div class="step-body">
             <h4>Add extensions</h4>
-            <p>Launch SkyStream, go to <strong>Settings › Extensions › Add Repository</strong> and enter a repository URL or shortcode. Extensions use <code>.sky</code> or <code>.js</code> format.</p>
+            <p>Open SkyStream, go to <strong>Settings › Extensions</strong>, and add a repository by its address or short code.</p>
           </div>
         </div>
       </div>
@@ -407,7 +411,7 @@
           <div class="step-n">1</div>
           <div class="step-body">
             <h4>Download the IPA</h4>
-            <p>Get <code>skystream-ios-unsigned-v2.2.1.ipa</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>. SkyStream is not on the App Store. Sideloading is required.</p>
+            <p>Get <code>skystream-ios-unsigned-vX.Y.Z.ipa</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>. SkyStream is not on the App Store. Sideloading is required.</p>
           </div>
         </div>
         <div class="step">
@@ -428,56 +432,28 @@
       <a href="https://github.com/akashdh11/skystream/releases/latest" class="btn btn-solid btn-md" target="_blank" rel="noopener">Download IPA →</a>
     </div>
 
-    <!-- tvOS -->
-    <div id="tab-tvos" class="tab-panel install-card" role="tabpanel">
-      <div class="step-list">
-        <div class="step">
-          <div class="step-n">1</div>
-          <div class="step-body">
-            <h4>Download the tvOS IPA</h4>
-            <p>Get <code>skystream-tvos-unsigned-v2.2.1.ipa</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>. SkyStream is now available on Apple TV for a seamless big-screen experience. Sideloading is required as it is not on the App Store.</p>
-          </div>
-        </div>
-        <div class="step">
-          <div class="step-n">2</div>
-          <div class="step-body">
-            <h4>Sideload with Sideloadly</h4>
-            <p>Install <a href="https://sideloadly.io/" target="_blank" rel="noopener">Sideloadly</a> on your Mac or Windows PC. Connect your Apple TV via USB-C, select your device in Sideloadly, drag in the IPA, enter your Apple ID, and click Start.</p>
-          </div>
-        </div>
-        <div class="step">
-          <div class="step-n">3</div>
-          <div class="step-body">
-            <h4>Trust the developer profile</h4>
-            <p>On your Apple TV: <strong>Settings › Users and Accounts › [your account] › Trust</strong>. SkyStream will now launch. Use the Siri Remote to navigate and add extensions via <strong>Settings › Extensions › Add Repository</strong>.</p>
-          </div>
-        </div>
-      </div>
-      <a href="https://github.com/akashdh11/skystream/releases/latest" class="btn btn-solid btn-md" target="_blank" rel="noopener">Download for tvOS →</a>
-    </div>
-
     <!-- Windows -->
     <div id="tab-windows" class="tab-panel install-card" role="tabpanel">
       <div class="step-list">
         <div class="step">
           <div class="step-n">1</div>
           <div class="step-body">
-            <h4>Download the Windows archive</h4>
-            <p>Grab <code>skystream-windows.zip</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
+            <h4>Download SkyStream</h4>
+            <p>Get the installer, <code>SkyStream-Windows-x64-Setup-vX.Y.Z.exe</code>, or <code>skystream-windows-x64-vX.Y.Z.zip</code> to run it without installing, from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">2</div>
           <div class="step-body">
-            <h4>Extract and run</h4>
-            <p>Unzip the archive and run <code>skystream.exe</code>. If Windows SmartScreen warns you, click <strong>More Info → Run Anyway</strong>.</p>
+            <h4>Install or unzip</h4>
+            <p>Run the installer, or unzip the archive and run <code>skystream.exe</code>. If Windows SmartScreen warns you, click <strong>More Info → Run Anyway</strong>.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">3</div>
           <div class="step-body">
             <h4>Add extensions</h4>
-            <p>Open SkyStream and go to <strong>Settings › Extensions › Add Repository</strong> to get started.</p>
+            <p>Open SkyStream, go to <strong>Settings › Extensions</strong>, and add a repository by its address or short code.</p>
           </div>
         </div>
       </div>
@@ -490,22 +466,22 @@
         <div class="step">
           <div class="step-n">1</div>
           <div class="step-body">
-            <h4>Download the macOS archive</h4>
-            <p>Grab <code>skystream-macos.zip</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
+            <h4>Download SkyStream</h4>
+            <p>Get <code>skystream-macos-arm64-vX.Y.Z.dmg</code>, or <code>skystream-macos-x64-vX.Y.Z.dmg</code> for a Mac with an Intel processor, from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">2</div>
           <div class="step-body">
-            <h4>Extract and open</h4>
-            <p>Unzip and drag <code>skystream.app</code> to your Applications folder. On first launch, <strong>right-click → Open</strong> to bypass the "Unidentified Developer" warning.</p>
+            <h4>Install and open</h4>
+            <p>Open the <code>.dmg</code> and drag SkyStream to Applications. If macOS warns you on the first start, go to <strong>System Settings → Privacy &amp; Security</strong> and click <strong>Open Anyway</strong>.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">3</div>
           <div class="step-body">
             <h4>Add extensions</h4>
-            <p>Open SkyStream and go to <strong>Settings › Extensions › Add Repository</strong> to get started.</p>
+            <p>Open SkyStream, go to <strong>Settings › Extensions</strong>, and add a repository by its address or short code.</p>
           </div>
         </div>
       </div>
@@ -518,22 +494,22 @@
         <div class="step">
           <div class="step-n">1</div>
           <div class="step-body">
-            <h4>Install VLC and WebKitGTK</h4>
-            <p>SkyStream plays video with <code>libvlc</code> and clears bot checks with WebKitGTK 4.1. The <code>.deb</code> installs both for you. For the AppImage or the archive, install them first: <code>sudo apt install libvlc5 vlc-plugin-base libwebkit2gtk-4.1-0</code> (Debian/Ubuntu) or the equivalent for your distro.</p>
+            <h4>Install WebKitGTK and the player's libraries</h4>
+            <p>SkyStream brings its own player, which uses a few of your system's libraries, and clears bot checks with WebKitGTK 4.1. The <code>.deb</code> installs everything for you. For the AppImage or the archive, install them first: <code>sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libsecret-1-0 libegl1 libpulse0 libva2 libva-drm2 libva-wayland2 libva-x11-2 libxpresent1 libxss1</code> (Debian/Ubuntu) or the equivalent for your distro. ALSA's library is on nearly every desktop already; if the app says it's missing, install <code>libasound2</code>, or <code>libasound2t64</code> from Ubuntu 24.04 and Debian 13 on.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">2</div>
           <div class="step-body">
             <h4>Download the AppImage or Linux package</h4>
-            <p>Grab <code>skystream-linux.AppImage</code>, <code>skystream-linux.deb</code>, or <code>skystream-linux.tar.gz</code> from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
+            <p>Get the <code>.deb</code>, the <code>.AppImage</code> or the <code>.tar.gz</code> for your processor (<code>skystream-linux-x64-…</code> or <code>skystream-linux_arm64-…</code>) from the <a href="https://github.com/akashdh11/skystream/releases/latest" target="_blank" rel="noopener">Releases page</a>.</p>
           </div>
         </div>
         <div class="step">
           <div class="step-n">3</div>
           <div class="step-body">
             <h4>Run the application</h4>
-            <p>Install the <code>.deb</code> with <code>sudo apt install ./skystream-linux-*.deb</code>. Make the AppImage executable with <code>chmod +x skystream-linux-*.AppImage</code> and run it: it tells you if anything it needs is missing. Or extract the archive and run <code>./skystream</code>. Then add extensions via <strong>Settings › Extensions › Add Repository</strong>.</p>
+            <p>Install the <code>.deb</code> with <code>sudo apt install ./skystream-linux-*.deb</code>. Make the AppImage executable with <code>chmod +x skystream-linux-*.AppImage</code> and run it: it tells you if anything it needs is missing. Or extract the archive and run <code>./skystream</code>. Then add extensions under <strong>Settings › Extensions</strong>.</p>
           </div>
         </div>
       </div>
@@ -563,7 +539,7 @@
         <div class="badge">Lead Developer</div>
         <h3>akashdh11</h3>
         <div class="handle">@akashdh11</div>
-        <p>Creator and lead maintainer of SkyStream. Built the cross-platform Flutter architecture, custom JavaScript extension engine, and Material 3 design system from the ground up.</p>
+        <p>Creator and lead maintainer of SkyStream. Built the cross-platform Flutter architecture, its extension engine and its design from the ground up.</p>
         <div class="contrib-links">
           <a href="https://github.com/akashdh11/skystream" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.418 2.865 8.167 6.839 9.49.5.092.683-.217.683-.482 0-.237-.009-.868-.013-1.703-2.782.605-3.369-1.342-3.369-1.342-.454-1.153-1.11-1.46-1.11-1.46-.907-.62.069-.608.069-.608 1.003.07 1.531 1.031 1.531 1.031.892 1.53 2.341 1.088 2.91.832.091-.647.35-1.088.636-1.338-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.03-2.682-.103-.253-.447-1.27.098-2.646 0 0 .84-.269 2.75 1.025A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.294 2.748-1.025 2.748-1.025.546 1.376.202 2.393.1 2.646.641.698 1.029 1.591 1.029 2.682 0 3.841-2.337 4.687-4.565 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.578.688.48C19.137 20.164 22 16.416 22 12c0-5.523-4.477-10-10-10z"/></svg>
@@ -591,7 +567,7 @@
     </div>
 
     <p style="margin-top:20px;font-size:.83rem;color:var(--text-3);">
-      Want your name here? <a href="https://github.com/akashdh11/skystream/blob/main/docs/CONTRIBUTING.md" style="color:var(--accent);text-decoration:none;">Read the contributor guide →</a>
+      Want your name here? <a href="https://github.com/akashdh11/skystream/blob/master/docs/CONTRIBUTING.md" style="color:var(--accent);text-decoration:none;">Read the contributor guide →</a>
     </p>
   </section>
 </div>
@@ -648,45 +624,9 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.418 2.865 8.167 6.839 9.49.5.092.683-.217.683-.482 0-.237-.009-.868-.013-1.703-2.782.605-3.369-1.342-3.369-1.342-.454-1.153-1.11-1.46-1.11-1.46-.907-.62.069-.608.069-.608 1.003.07 1.531 1.031 1.531 1.031.892 1.53 2.341 1.088 2.91.832.091-.647.35-1.088.636-1.338-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.03-2.682-.103-.253-.447-1.27.098-2.646 0 0 .84-.269 2.75 1.025A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.294 2.748-1.025 2.748-1.025.546 1.376.202 2.393.1 2.646.641.698 1.029 1.591 1.029 2.682 0 3.841-2.337 4.687-4.565 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.578.688.48C19.137 20.164 22 16.416 22 12c0-5.523-4.477-10-10-10z"/></svg>
         Star on GitHub
       </a>
-      <a href="https://github.com/akashdh11/skystream/blob/main/docs/CONTRIBUTING.md" target="_blank" rel="noopener" class="btn-blk-o">Contribution Guide</a>
+      <a href="https://github.com/akashdh11/skystream/blob/master/docs/CONTRIBUTING.md" target="_blank" rel="noopener" class="btn-blk-o">Contribution Guide</a>
     </div>
   </div>
-</div>
-
-<!-- ══════════ COMING SOON ══════════ -->
-<div class="wrap">
-  <section class="section reveal" aria-labelledby="roadmap-heading">
-    <div class="sec-eyebrow">Roadmap</div>
-    <h2 class="sec-h" id="roadmap-heading">Coming soon.</h2>
-    <p class="sec-sub">Features actively being worked on for the next release.</p>
-    <div class="features-wrap" role="list">
-
-      <div class="feat-row" role="listitem">
-        <div class="feat-left">
-          <div class="feat-icon-box" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M20 12V22H4V12"/><path d="M22 7H2v5h20V7z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 010-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 000-5C13 2 12 7 12 7z"/></svg>
-          </div>
-          <h3>Trakt &amp; Simkl Sync</h3>
-        </div>
-        <div class="feat-right">
-          <p>Connect your <strong>Trakt</strong> or <strong>Simkl</strong> account to sync your watch history, ratings, and watchlists across devices and services. Your progress in SkyStream will automatically reflect on your profile. No manual logging required.</p>
-        </div>
-      </div>
-
-      <div class="feat-row" role="listitem">
-        <div class="feat-left">
-          <div class="feat-icon-box" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
-          </div>
-          <h3>Full D-Pad / Leanback (Android TV)</h3>
-        </div>
-        <div class="feat-right">
-          <p>Complete D-Pad navigation and a dedicated <strong>leanback UI</strong> optimised for the 10-foot Android TV experience. Every screen, menu, and player control will be fully navigable with just a remote. No touch required.</p>
-        </div>
-      </div>
-
-    </div>
-  </section>
 </div>
 
 <!-- ══════════ FAQ ══════════ -->
@@ -703,7 +643,7 @@
             <svg width="9" height="9" viewBox="0 0 9 9"><line x1="4.5" y1="1" x2="4.5" y2="8" stroke="currentColor" stroke-width="1.5"/><line x1="1" y1="4.5" x2="8" y2="4.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
         </button>
-        <div class="faq-a" role="region">No. SkyStream ships with zero video sources by default. You install extensions (JavaScript plugins) through <strong>Settings › Extensions › Add Repository</strong> to add sources of your own choice.</div>
+        <div class="faq-a" role="region">No. SkyStream ships with zero video sources by default. You add the sources you want under <strong>Settings › Extensions</strong>.</div>
       </div>
 
       <div class="faq-item" role="listitem">
@@ -713,7 +653,7 @@
             <svg width="9" height="9" viewBox="0 0 9 9"><line x1="4.5" y1="1" x2="4.5" y2="8" stroke="currentColor" stroke-width="1.5"/><line x1="1" y1="4.5" x2="8" y2="4.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
         </button>
-        <div class="faq-a" role="region">Go to <strong>Settings › Extensions › Add Repository</strong> and enter a repository URL or shortcode. SkyStream supports <code>.sky</code> and <code>.js</code> extension files. Extensions are user-installed JavaScript plugins that handle all content discovery and scraping.</div>
+        <div class="faq-a" role="region">Go to <strong>Settings › Extensions</strong>, choose the kind of extension, and add a repository by its address or short code. Then install what you want from it. Stremio add-ons are added by their own address.</div>
       </div>
 
       <div class="faq-item" role="listitem">
@@ -723,7 +663,7 @@
             <svg width="9" height="9" viewBox="0 0 9 9"><line x1="4.5" y1="1" x2="4.5" y2="8" stroke="currentColor" stroke-width="1.5"/><line x1="1" y1="4.5" x2="8" y2="4.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
         </button>
-        <div class="faq-a" role="region">SkyStream is a streaming client only. It does not host, store, or distribute any media content. Everything is streamed directly from the third-party sources provided by extensions you install.</div>
+        <div class="faq-a" role="region">SkyStream is a streaming client only. It does not host, store, or distribute any media content. Everything comes from the sources of the extensions you install. What you download stays on your device.</div>
       </div>
 
       <div class="faq-item" role="listitem">
@@ -733,7 +673,7 @@
             <svg width="9" height="9" viewBox="0 0 9 9"><line x1="4.5" y1="1" x2="4.5" y2="8" stroke="currentColor" stroke-width="1.5"/><line x1="1" y1="4.5" x2="8" y2="4.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
         </button>
-        <div class="faq-a" role="region">No. SkyStream is an independent application built entirely from scratch in Flutter. While it draws architectural inspiration from CloudStream and supports similar extension formats, it uses a custom cross-platform JavaScript engine, making it a simplified, modern re-imagining, not a fork or direct clone.</div>
+        <div class="faq-a" role="region">No. SkyStream is an independent application built entirely from scratch in Flutter. It can run CloudStream's extensions, beside its own kind and two others, and it runs on phones, TVs and computers.</div>
       </div>
 
       <div class="faq-item" role="listitem">
@@ -753,7 +693,7 @@
             <svg width="9" height="9" viewBox="0 0 9 9"><line x1="4.5" y1="1" x2="4.5" y2="8" stroke="currentColor" stroke-width="1.5"/><line x1="1" y1="4.5" x2="8" y2="4.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
         </button>
-        <div class="faq-a" role="region">Extensions are JavaScript files. The full specification and API reference is in the <a href="https://github.com/akashdh11/skystream/blob/main/docs/PLUGIN_DEVELOPMENT_GUIDE.md" target="_blank" rel="noopener" style="color:var(--accent);">Plugin Development Guide</a>. Please do not build extensions that provide access to copyrighted material without authorisation. SkyStream does not condone copyright infringement.</div>
+        <div class="faq-a" role="region">SkyStream's own plugins are written in JavaScript. The full specification and API reference is in the <a href="https://github.com/akashdh11/skystream/blob/master/docs/PLUGIN_DEVELOPMENT_GUIDE.md" target="_blank" rel="noopener" style="color:var(--accent);">Plugin Development Guide</a>. Please do not build extensions that provide access to copyrighted material without authorisation. SkyStream does not condone copyright infringement.</div>
       </div>
 
     </div>
@@ -777,8 +717,8 @@
         <a href="https://discord.gg/73XGA8Mxn9" target="_blank" rel="noopener">Discord</a>
         <a href="https://t.me/+Ez5Vsv2pUUFjZmNl" target="_blank" rel="noopener">Telegram</a>
         <a href="https://github.com/akashdh11/skystream/issues" target="_blank" rel="noopener">Issues</a>
-        <a href="https://github.com/akashdh11/skystream/blob/main/docs/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute</a>
-        <a href="https://github.com/akashdh11/skystream/blob/main/docs/PLUGIN_DEVELOPMENT_GUIDE.md" target="_blank" rel="noopener">Plugins</a>
+        <a href="https://github.com/akashdh11/skystream/blob/master/docs/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute</a>
+        <a href="https://github.com/akashdh11/skystream/blob/master/docs/PLUGIN_DEVELOPMENT_GUIDE.md" target="_blank" rel="noopener">Plugins</a>
         <span class="footer-mit">MIT</span>
       </div>
     </div>

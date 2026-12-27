@@ -22,7 +22,6 @@ void main() {
   group('every switch is off unless it is asked for', () {
     test('an empty environment turns nothing on', () {
       env(const <String, String>{});
-      expect(PlayerDiagnostics.verboseVlcLog, isFalse);
       expect(PlayerDiagnostics.suppressVideoSurface, isFalse);
     });
 
@@ -31,22 +30,17 @@ void main() {
     // shipping a suppressed video surface.
     test('a set-but-empty or zero value is off', () {
       for (final value in const <String>['', ' ', '0', 'false', 'no', 'off']) {
-        env(<String, String>{
-          'SKYSTREAM_VLC_VERBOSE': value,
-          'SKYSTREAM_NO_VIDEO': value,
-        });
+        env(<String, String>{'SKYSTREAM_NO_VIDEO': value});
         expect(
-          PlayerDiagnostics.verboseVlcLog,
+          PlayerDiagnostics.suppressVideoSurface,
           isFalse,
           reason: '"$value" must not read as on',
         );
-        expect(PlayerDiagnostics.suppressVideoSurface, isFalse);
       }
     });
 
     test('an unrelated variable turns nothing on', () {
-      env(const <String, String>{'VLC_VERBOSE': '2', 'NO_VIDEO': '1'});
-      expect(PlayerDiagnostics.verboseVlcLog, isFalse);
+      env(const <String, String>{'NO_VIDEO': '1'});
       expect(PlayerDiagnostics.suppressVideoSurface, isFalse);
     });
   });
@@ -54,9 +48,9 @@ void main() {
   group('what a person can reasonably type is accepted', () {
     test('the four spellings of yes', () {
       for (final value in const <String>['1', 'true', 'yes', 'on']) {
-        env(<String, String>{'SKYSTREAM_VLC_VERBOSE': value});
+        env(<String, String>{'SKYSTREAM_NO_VIDEO': value});
         expect(
-          PlayerDiagnostics.verboseVlcLog,
+          PlayerDiagnostics.suppressVideoSurface,
           isTrue,
           reason: '"$value" has to read as on',
         );
@@ -66,43 +60,6 @@ void main() {
     test('case and surrounding whitespace do not matter', () {
       env(const <String, String>{'SKYSTREAM_NO_VIDEO': ' TRUE '});
       expect(PlayerDiagnostics.suppressVideoSurface, isTrue);
-    });
-  });
-
-  // The two are independent because the bisection depends on it: the run that
-  // suppresses the video surface is the run whose libVLC log has to be read.
-  test('the switches do not imply each other', () {
-    env(const <String, String>{'SKYSTREAM_NO_VIDEO': '1'});
-    expect(PlayerDiagnostics.suppressVideoSurface, isTrue);
-    expect(PlayerDiagnostics.verboseVlcLog, isFalse);
-
-    env(const <String, String>{'SKYSTREAM_VLC_VERBOSE': '1'});
-    expect(PlayerDiagnostics.verboseVlcLog, isTrue);
-    expect(PlayerDiagnostics.suppressVideoSurface, isFalse);
-  });
-
-  // Spec 1.9: the live delay is picked by measurement, and this is how a run
-  // asks for one.
-  group('SKYSTREAM_LIVE_DELAY_MS', () {
-    test('unset, the shipped delay stands', () {
-      env(const <String, String>{});
-      expect(PlayerDiagnostics.liveDelayMs, isNull);
-    });
-
-    test('a positive whole number of milliseconds is taken', () {
-      env(const <String, String>{'SKYSTREAM_LIVE_DELAY_MS': ' 6000 '});
-      expect(PlayerDiagnostics.liveDelayMs, 6000);
-    });
-
-    test('zero, a negative, a fraction or a word is ignored', () {
-      for (final value in const <String>['', '0', '-6000', '6.5', 'six']) {
-        env(<String, String>{'SKYSTREAM_LIVE_DELAY_MS': value});
-        expect(
-          PlayerDiagnostics.liveDelayMs,
-          isNull,
-          reason: '"$value" is no delay',
-        );
-      }
     });
   });
 }

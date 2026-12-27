@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -20,6 +22,7 @@ import kotlin.test.assertTrue
 class RemoteWebViewHostTest {
     private val mapper = ObjectMapper()
     private val sent = LinkedBlockingQueue<JsonNode>()
+    private val log = HostHooks.log
 
     @BeforeTest
     fun listen() {
@@ -30,7 +33,9 @@ class RemoteWebViewHostTest {
     @AfterTest
     fun reset() {
         HostHooks.event = {}
+        HostHooks.log = log
         RemoteWebViewHost.answerTimeoutMs = 90_000
+        RemoteWebViewHost.lineMs = 60_000
     }
 
     /** The next `webRequest` the engine sent. */
@@ -40,12 +45,13 @@ class RemoteWebViewHostTest {
 
     @Test
     fun `a solve goes out as one and comes back as the site's clearance`() {
-        val solving = CompletableFuture.supplyAsync { RemoteWebViewHost.solveCloudflare("https://example.com/a") }
+        val solving = CompletableFuture.supplyAsync { RemoteWebViewHost.solveCloudflare("https://example.com/a", isPage = true) }
         val event = next()
         assertEquals("webRequest", event.path("event").asText())
         assertEquals("solve", event.path("op").asText())
         assertEquals("https://example.com/a", event.path("url").asText())
         assertFalse(event.has("failed"), "no clearance was refused")
+        assertFalse(event.has("isPage"), "it is said of no page load alone")
         RemoteWebViewHost.reply(
             event.path("rid").asLong(),
             json("""{"cookies":{"cf_clearance":"ok"},"userAgent":"Browser/1.0"}"""),
@@ -60,16 +66,18 @@ class RemoteWebViewHostTest {
             RemoteWebViewHost.solveCloudflare(
                 "https://example.com/a",
                 WebClearance(mapOf("cf_clearance" to "lapsed"), "Browser/1.0"),
+                isPage = false,
             )
         }
         val event = next()
         assertEquals("lapsed", event.path("failed").path("cf_clearance").asText())
+        assertFalse(event.path("isPage").asBoolean(true))
         RemoteWebViewHost.reply(
             event.path("rid").asLong(),
-            json("""{"cookies":{"cf_clearance":"held"},"userAgent":"Browser/1.0","earned":false}"""),
+            json("""{"cookies":{"cf_clearance":"held"},"secure":["cf_clearance"],"userAgent":"Browser/1.0","earned":false}"""),
         )
         assertEquals(
-            WebClearance(mapOf("cf_clearance" to "held"), "Browser/1.0", earned = false),
+            WebClearance(mapOf("cf_clearance" to "held"), "Browser/1.0", earned = false, secure = setOf("cf_clearance")),
             solving.get(2, TimeUnit.SECONDS),
         )
     }
@@ -157,12 +165,35 @@ class RemoteWebViewHostTest {
         runBlocking {
             val before = BrokerClock.shared.running()
             val started = System.nanoTime()
+            val opening = CompletableFuture.supplyAsync { RemoteWebViewHost.started(next().path("rid").asLong()) }
             RemoteWebViewHost.resolvePage("https://b.example/", emptyMap(), null, 300, {}) { _, _ -> false }
             val took = (System.nanoTime() - started) / 1_000_000
+            assertTrue(opening.get(2, TimeUnit.SECONDS), "it was waited for")
             assertTrue(took in 250..2_000, "took $took ms")
             assertTrue(BrokerClock.shared.running() - before < 150)
-            next()
         }
+
+    @Test
+    fun `a resolve's time begins once its page is there, however long it stood in line`(): Unit = runBlocking {
+        val resolving = async(Dispatchers.Default) {
+            RemoteWebViewHost.resolvePage("https://d.example/", emptyMap(), null, 400, {}) { url, _ -> url.endsWith(".m3u8") }
+        }
+        val rid = next().path("rid").asLong()
+        delay(600)
+        assertTrue(resolving.isActive, "it stands in line")
+        assertTrue(RemoteWebViewHost.started(rid))
+        delay(200)
+        assertTrue(resolving.isActive, "its page has only just come")
+        assertTrue(RemoteWebViewHost.captured(rid, "https://d.example/a.m3u8", null))
+        withTimeout(2_000) { resolving.await() }
+    }
+
+    @Test
+    fun `a resolve whose page never comes ends, and a page that comes after all is wanted no more`(): Unit = runBlocking {
+        RemoteWebViewHost.lineMs = 200
+        RemoteWebViewHost.resolvePage("https://e.example/", emptyMap(), null, 5_000, {}) { _, _ -> false }
+        assertFalse(RemoteWebViewHost.started(next().path("rid").asLong()))
+    }
 
     @Test
     fun `an extension that fails on a request doesn't end the resolve`(): Unit = runBlocking {
@@ -176,6 +207,29 @@ class RemoteWebViewHostTest {
         assertFalse(RemoteWebViewHost.captured(rid, "https://c.example/bad", null))
         assertTrue(RemoteWebViewHost.captured(rid, "https://c.example/good", null))
         withTimeout(2_000) { resolving.await() }
+    }
+
+    @Test
+    fun `what fails is logged with its site, not with its address and the token in it`(): Unit = runBlocking {
+        val lines = CopyOnWriteArrayList<String>()
+        HostHooks.log = { lines += it }
+        RemoteWebViewHost.answerTimeoutMs = 200
+        RemoteWebViewHost.fetchInPage(PageRequest("https://a.example/live.m3u8?token=abc", "GET", emptyMap(), null))
+        next()
+        val resolving = async(Dispatchers.Default) {
+            RemoteWebViewHost.resolvePage("https://c.example/", emptyMap(), null, 5_000, {}) { url, _ -> error("no $url") }
+        }
+        val rid = next().path("rid").asLong()
+        RemoteWebViewHost.captured(rid, "https://b.example/live.m3u8?token=abc", null)
+        RemoteWebViewHost.reply(rid, json("{}"))
+        withTimeout(2_000) { resolving.await() }
+        assertEquals(
+            listOf(
+                "fetch for a.example: no answer from the app (TimeoutException)",
+                "Resolve: the extension failed on a request to b.example (IllegalStateException)",
+            ),
+            lines,
+        )
     }
 
     @Test

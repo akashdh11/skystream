@@ -1,0 +1,5 @@
+tags:
+  # Tests that measure how long something takes and fail beside others on a busy
+  # computer. The gate (tool/check.sh) runs them after the rest, one file at a
+  # time. A test gets the tag when it was seen to fail so, not in advance.
+  alone: {}

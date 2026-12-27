@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SkyStream <build@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] x11: say where the pointer is when it comes in
+
+Written for SkyStream, 2026-12-23, and under the LGPL, version 2.1 or later,
+like the file it changes.
+
+EnterNotify only said that the pointer is in the window, and the place came
+with its first move. A window that comes up under a pointer that rests gets no
+move, so mpv went on with the place of the window before, or with 0,0: a click
+without a move landed there. Wayland and Windows tell the place too.
+
+The event has it, from the same corner as MotionNotify. An EnterNotify that a
+grab makes is still passed over above.
+---
+ video/out/x11_common.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/video/out/x11_common.c b/video/out/x11_common.c
+index f113192..300ce71 100644
+--- a/video/out/x11_common.c
++++ b/video/out/x11_common.c
+@@ -1317,6 +1317,10 @@ void vo_x11_check_events(struct vo *vo)
+         case EnterNotify:
+             if (Event.xcrossing.mode != NotifyNormal)
+                 break;
++            /* Changed for SkyStream, 2026-12-23: with its place, since a
++             * pointer that rests sends no MotionNotify. */
++            mp_input_set_mouse_pos(x11->input_ctx, Event.xcrossing.x,
++                                                   Event.xcrossing.y, false);
+             mp_input_put_key(x11->input_ctx, MP_KEY_MOUSE_ENTER);
+             break;
+         case ButtonPress:

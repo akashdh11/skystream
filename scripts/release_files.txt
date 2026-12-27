@@ -1,0 +1,31 @@
+# Every file of a release, as scripts/draft_release.sh checks and uploads them.
+# First the system, as release.yml's switches name it, or "any" for a file that
+# is there whatever was built, then the name, with {version} for 3.0.0.
+#
+# The names are read by the updaters of the versions people have:
+# test/platform/release_files_test.dart asks each of them what it would take.
+# v2.0.0 to v2.2.1 take the first file with an ending they know, and GitHub
+# lists a release's files by name, "-" before the letters and "_" after them.
+# So the file that most devices run has to sort before its siblings: the "_" of
+# Linux' arm64 is there for that. On Android it is arm64-v8a and not the
+# universal one: a universal APK has the version code 1 and the others have 1001
+# and more, so Android refuses it over any of them.
+# The Mac's names are those of v2.9.0, by the owner's word (30 December 2026).
+# v2.2.5 to v2.9.0 don't look at the system's version: they offer 3.0 to a Mac
+# older than macOS 15 too, where it doesn't start.
+android skystream-android-arm64-v8a-v{version}.apk
+android skystream-android-armeabi-v7a-v{version}.apk
+android skystream-android-universal-v{version}.apk
+android skystream-android-x86_64-v{version}.apk
+ios     skystream-ios-unsigned-v{version}.ipa
+linux   skystream-linux-x64-v{version}.AppImage
+linux   skystream-linux-x64-v{version}.deb
+linux   skystream-linux-x64-v{version}.tar.gz
+linux   skystream-linux_arm64-v{version}.AppImage
+linux   skystream-linux_arm64-v{version}.deb
+linux   skystream-linux_arm64-v{version}.tar.gz
+macos   skystream-macos-arm64-v{version}.dmg
+macos   skystream-macos-x64-v{version}.dmg
+windows SkyStream-Windows-x64-Setup-{version}.exe
+windows skystream-windows-x64-v{version}.zip
+any     skystream-symbols-v{version}.tar.xz

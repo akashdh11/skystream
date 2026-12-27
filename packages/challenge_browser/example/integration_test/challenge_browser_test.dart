@@ -1,17 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:challenge_browser/challenge_browser.dart';
 import 'package:challenge_browser_example/test_site.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 /// The plugin on this platform's real engine, against a local site with two origins.
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
+    // Under another app's window ours is hidden, macOS says. Flutter would draw
+    // no more frames then, and a test waits for the next one without an end.
+    SystemChannels.lifecycle.setMessageHandler((_) async => null);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }
 
   late TestSite site;
   late ChallengeBrowser browser;
@@ -33,11 +40,12 @@ void main() {
   }
 
   Future<void> loaded(WidgetTester tester, String path) async {
+    final wanted = Uri.parse(path).path;
     events.clear();
     await browser.load(site.url(path));
     await waitFor(
       tester,
-      () => events.any((e) => e is PageFinished && e.url.path == path),
+      () => events.any((e) => e is PageFinished && e.url.path == wanted),
       'load $path',
     );
   }
@@ -109,6 +117,48 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a page whose script never ends keeps no other page for good: Android has '
+    'one process for all of them, which ends then',
+    (tester) async {
+      final endless = await ChallengeBrowser.create();
+      final ofEndless = <BrowserEvent>[];
+      endless.events.listen(ofEndless.add);
+      await endless.load(site.url('/endless'));
+      await waitFor(
+        tester,
+        () => ofEndless.any((e) => e is PageStarted),
+        'the endless page to start',
+      );
+
+      await browser.setUserAgent('Tester/1');
+      await browser.addDocumentStartScript('window.early = 7;');
+      final since = Stopwatch()..start();
+      await loaded(tester, '/');
+      debugPrint('It came after ${since.elapsed.inSeconds} s');
+      expect(await run('document.title'), 'Home');
+      expect(await run('window.early'), 7);
+      expect(await run('navigator.userAgent'), 'Tester/1');
+      expect(ofEndless.last, isA<RendererGone>());
+      expect(events.whereType<RendererGone>(), isEmpty);
+
+      // The next one finds a process that answers.
+      since.reset();
+      final next = await ChallengeBrowser.create();
+      final ofNext = <BrowserEvent>[];
+      next.events.listen(ofNext.add);
+      await next.load(site.url('/'));
+      await waitFor(
+        tester,
+        () => ofNext.any((e) => e is PageFinished),
+        'the next page',
+      );
+      expect(since.elapsed, lessThan(const Duration(seconds: 5)));
+      await next.dispose();
+    },
+    skip: defaultTargetPlatform != TargetPlatform.android,
+  );
+
   group('taps', () {
     /// Loads the widget stand-in and waits for its frame.
     Future<void> widget(WidgetTester tester, String dir) async {
@@ -135,11 +185,18 @@ void main() {
       );
     }
 
-    Future<void> waitForTitle(WidgetTester tester, String title) async {
-      for (var i = 0; i < 50 && await run('document.title') != title; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
+    /// Taps at [x], [y] until the widget is ticked: three times, four seconds
+    /// apart, as the app's solver does. A web view that is still busy with a
+    /// page's first moments drops what is tapped there.
+    Future<void> tapUntilTicked(WidgetTester tester, double x, double y) async {
+      for (var tap = 0; tap < 3; tap++) {
+        await browser.tap(x, y);
+        for (var i = 0; i < 40; i++) {
+          if (await run('document.title') == 'Ticked') return;
+          await tester.pump(const Duration(milliseconds: 100));
+        }
       }
-      expect(await run('document.title'), title);
+      fail('Three taps at $x, $y ticked nothing.');
     }
 
     testWidgets("a tap at the widget ticks the frame's checkbox", (
@@ -151,8 +208,7 @@ void main() {
         await expectLater(browser.tap(81, 338), throwsA(anything));
         return;
       }
-      await browser.tap(81, 338);
-      await waitForTitle(tester, 'Ticked');
+      await tapUntilTicked(tester, 81, 338);
       expect(
         await run(
           'document.querySelector(\'input[name="cf-turnstile-response"]\').value',
@@ -164,8 +220,7 @@ void main() {
     testWidgets('a tap mirrors for a right-to-left widget', (tester) async {
       if (!(await ChallengeBrowser.capabilities()).canTap) return;
       await widget(tester, 'rtl');
-      await browser.tap(943, 338);
-      await waitForTitle(tester, 'Ticked');
+      await tapUntilTicked(tester, 943, 338);
     });
 
     testWidgets(
@@ -274,6 +329,37 @@ void main() {
       );
     });
 
+    testWidgets(
+      'an isolated read while a page is on its way does not spoil those of the page',
+      (tester) async {
+        if (!(await ChallengeBrowser.capabilities()).isolatedWorlds) return;
+        Future<Object?> isolated(String script) async => jsonDecode(
+          await browser.evaluateIsolated(
+            script,
+            timeout: const Duration(seconds: 2),
+          ),
+        );
+        await browser.load(site.url('/slow'));
+        await waitFor(
+          tester,
+          () => events.any((e) => e is PageStarted),
+          'start /slow',
+        );
+        // The site hasn't answered: this is the document before it.
+        expect(await isolated('document.title'), isNot('Slow'));
+        await waitFor(
+          tester,
+          () => events.any((e) => e is PageFinished && e.url.path == '/slow'),
+          'load /slow',
+        );
+        expect(await isolated('document.title'), 'Slow');
+        // One world for the document, not one for each read.
+        await isolated('window.kept = 1');
+        expect(await isolated('window.kept'), 1);
+        expect(await run('typeof window.kept'), 'undefined');
+      },
+    );
+
     testWidgets('evaluateIsolated is unsupported without an isolated world', (
       tester,
     ) async {
@@ -350,11 +436,38 @@ void main() {
         ),
         Uri.parse('dev.example.app://oauth/cb?code=2'),
       );
+      // An engine that asks all the same does so now and then only.
+      for (var n = 0; n < 15; n++) {
+        await stoppedAt('/redirect?to=${to('$callback?code=$n')}');
+      }
       expect(
         site.callbackHits,
         0,
         reason: 'a stopped navigation requests nothing',
       );
+
+      // A frame inside the page is none of it: it goes there, and nobody is told. WebKit on Linux
+      // doesn't say which of the two goes, so there it is stopped as the page is.
+      final isPartOfIt = defaultTargetPlatform == TargetPlatform.linux;
+      await loaded(tester, '/');
+      events.clear();
+      await browser.evaluate(
+        'document.body.appendChild(document.createElement("iframe")).src = '
+        '"/redirect?to=${to('$callback?code=frame')}", true',
+      );
+      await waitFor(
+        tester,
+        () => isPartOfIt
+            ? events.any((e) => e is NavigationStopped)
+            : site.callbackHits == 1,
+        'the frame to go where it was sent to',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        events.whereType<NavigationStopped>(),
+        hasLength(isPartOfIt ? 1 : 0),
+      );
+      expect(await run('location.pathname'), '/');
 
       // Without the stop, the same redirect loads.
       await browser.setNavigationStops(const []);
@@ -362,7 +475,7 @@ void main() {
       await browser.load(site.url('/redirect?to=${to('$callback?code=3')}'));
       await waitFor(
         tester,
-        () => site.callbackHits == 1,
+        () => site.callbackHits == (isPartOfIt ? 1 : 2),
         'the callback to load',
       );
       expect(events.whereType<NavigationStopped>(), isEmpty);
@@ -485,7 +598,7 @@ void main() {
         ),
       );
       await tester.pump(const Duration(seconds: 1));
-      await _keys.invokeMethod<bool>('focusFlutter');
+      await _toFront(tester);
       before.requestFocus();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -523,6 +636,161 @@ void main() {
     skip: !_keysHook,
   );
 
+  group('Tab from the app', () {
+    late FocusNode before;
+    late FocusNode after;
+
+    /// [path] between two buttons, with the keyboard on the first of them, or
+    /// in the page with [autofocus].
+    Future<void> open(
+      WidgetTester tester,
+      String path, {
+      bool autofocus = false,
+    }) async {
+      await loaded(tester, path);
+      before = FocusNode(debugLabel: 'Before');
+      after = FocusNode(debugLabel: 'After');
+      await _toFront(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ElevatedButton(
+                  focusNode: before,
+                  onPressed: () {},
+                  child: const Text('Before'),
+                ),
+                Expanded(
+                  child: ChallengeBrowserView(
+                    browser: browser,
+                    autofocus: autofocus,
+                  ),
+                ),
+                ElevatedButton(
+                  focusNode: after,
+                  onPressed: () {},
+                  child: const Text('After'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      if (autofocus) return;
+      before.requestFocus();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> tab(WidgetTester tester) async {
+      await _keys.invokeMethod<void>('tab', false);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    /// The box of `/closed` has the keys, after one more Tab on macOS: WebKit
+    /// stops at the frame round it first there.
+    Future<void> atTheBox(WidgetTester tester) async {
+      if (defaultTargetPlatform == TargetPlatform.macOS) await tab(tester);
+      await waitValue(tester, 'document.title === "focused" ? 1 : null');
+    }
+
+    Future<void> boxInSight(WidgetTester tester) => waitValue(tester, '''
+          (function(){
+            const at = document.getElementById("host").getBoundingClientRect();
+            return at.top > -1 && at.bottom < innerHeight + 1 ? 1 : null;
+          })()''');
+
+    testWidgets(
+      'enters a page at its first control, though a closed shadow root hides that from scripts',
+      (tester) async {
+        await open(tester, '/closed');
+        await tab(tester);
+        await atTheBox(tester);
+        await _keys.invokeMethod<void>('space');
+        await waitValue(tester, 'document.title === "ticked" ? 1 : null');
+      },
+      skip: !_keysHook,
+    );
+
+    testWidgets('enters it there after a click further down', (tester) async {
+      await open(tester, '/closed');
+      final page = tester.getRect(find.byType(ChallengeBrowserView));
+      final end =
+          (await run('''
+            (function(){
+              const at = document.getElementById("end").getBoundingClientRect();
+              return [at.left + 10, at.top + at.height / 2];
+            })()'''))!
+              as List;
+      await _keys.invokeMethod<void>('click', [
+        page.left + (end[0] as num).toDouble(),
+        page.top + (end[1] as num).toDouble(),
+      ]);
+      await waitFor(tester, () => _hasFocus, 'the click to focus the page');
+      before.requestFocus();
+      // Half a second after a click the page still has its own focus.
+      await tester.pump(const Duration(milliseconds: 700));
+      await tab(tester);
+      await atTheBox(tester);
+    }, skip: !_keysHook);
+
+    testWidgets('brings that control into sight, far down the page', (
+      tester,
+    ) async {
+      await open(tester, '/closed?down=3000');
+      await tab(tester);
+      await atTheBox(tester);
+      await boxInSight(tester);
+    }, skip: !_keysHook);
+
+    testWidgets('a page that opens with the keys shows where they are', (
+      tester,
+    ) async {
+      await open(tester, '/closed?down=3000', autofocus: true);
+      // The keys come into the page with the last frame of open: a Tab sent
+      // before they are there would still be the app's.
+      await boxInSight(tester);
+      await atTheBox(tester);
+      await boxInSight(tester);
+    }, skip: !_keysHook);
+
+    testWidgets('enters it there again when the control it left is gone', (
+      tester,
+    ) async {
+      await open(tester, '/');
+      await tab(tester);
+      await tab(tester);
+      await tab(tester);
+      await waitForActive(tester, 'last');
+      await run('document.getElementById("last").remove(), true');
+      await tab(tester);
+      await waitFor(tester, () => after.hasPrimaryFocus, 'Tab to reach After');
+      before.requestFocus();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tab(tester);
+      await waitForActive(tester, 'first');
+    }, skip: !_keysHook);
+
+    testWidgets(
+      'stays in a page without a control, and the next one leaves it',
+      (tester) async {
+        await open(tester, '/language');
+        await tab(tester);
+        await tester.pump(const Duration(seconds: 1));
+        expect(after.hasPrimaryFocus, isFalse);
+        await tab(tester);
+        await waitFor(
+          tester,
+          () => after.hasPrimaryFocus,
+          'Tab to reach After',
+        );
+      },
+      // On the other platforms that is the engine's own doing.
+      skip: !_keysHook || defaultTargetPlatform != TargetPlatform.linux,
+    );
+  });
+
   testWidgets(
     'a click in the page brings Flutter\'s focus along, and Tab carries on from there',
     (tester) async {
@@ -551,7 +819,7 @@ void main() {
         ),
       );
       await tester.pump(const Duration(seconds: 1));
-      await _keys.invokeMethod<bool>('focusFlutter');
+      await _toFront(tester);
       before.requestFocus();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -613,7 +881,7 @@ void main() {
       );
       await tester.pumpWidget(app(page: true));
       await tester.pump(const Duration(seconds: 1));
-      await _keys.invokeMethod<bool>('focusFlutter');
+      await _toFront(tester);
       first.requestFocus();
       await tester.pump(const Duration(milliseconds: 300));
       await _keys.invokeMethod<void>('tab', false);
@@ -663,7 +931,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(seconds: 1));
-    await _keys.invokeMethod<bool>('focusFlutter');
+    await _toFront(tester);
     before.requestFocus();
     await tester.pump(const Duration(milliseconds: 300));
     await _keys.invokeMethod<void>('tab', false);
@@ -713,7 +981,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(seconds: 1));
-    await _keys.invokeMethod<bool>('focusFlutter');
+    await _toFront(tester);
     before.requestFocus();
     await tester.pump(const Duration(milliseconds: 300));
     await _keys.invokeMethod<void>('tab', false);
@@ -722,6 +990,103 @@ void main() {
     await _keys.invokeMethod<void>('escape');
     await waitFor(tester, () => escaped == 1, 'Escape to reach Flutter');
   }, skip: !_keysHook);
+
+  testWidgets(
+    'back from another app, the keys go on in the page where they were',
+    (tester) async {
+      await loaded(tester, '/');
+      final before = FocusNode(debugLabel: 'Before');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ElevatedButton(
+                  focusNode: before,
+                  onPressed: () {},
+                  child: const Text('Before'),
+                ),
+                Expanded(child: ChallengeBrowserView(browser: browser)),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await _toFront(tester);
+      before.requestFocus();
+      await tester.pump(const Duration(milliseconds: 300));
+      await _keys.invokeMethod<void>('tab', false);
+      await waitForActive(tester, 'first');
+      await _keys.invokeMethod<void>('tab', false);
+      await waitForActive(tester, 'field');
+
+      // A password copied from another app, say.
+      await _away(tester, during: () async {});
+      await waitForActive(tester, 'field');
+      await _keys.invokeMethod<void>('tab', false);
+      await waitForActive(tester, 'last');
+    },
+    skip: !_keysHook,
+  );
+
+  testWidgets(
+    'a sheet that closes behind another app gives the keys back to Flutter',
+    (tester) async {
+      await loaded(tester, '/');
+      final cleared = Completer<void>();
+      late Future<ChallengeSheetResult> result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => result = showChallengeSheet(
+                    context,
+                    browser: browser,
+                    strings: _strings,
+                    cleared: cleared.future,
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _toFront(tester);
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await waitFor(
+        tester,
+        () => _hasFocus,
+        'the keyboard to start in the page',
+      );
+      await _keys.invokeMethod<void>('tab', false);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await _away(
+        tester,
+        during: () async {
+          cleared.complete();
+          await waitFor(
+            tester,
+            () => find.byType(Dialog).evaluate().isEmpty,
+            'the sheet to close',
+          );
+        },
+      );
+      expect(await result, ChallengeSheetResult.verified);
+      await _keys.invokeMethod<void>('tab', false);
+      await waitFor(
+        tester,
+        () => _focusedText() == 'Open',
+        'Tab to reach Open',
+      );
+    },
+    skip: !_keysHook,
+  );
 
   testWidgets(
     'the check sheet: the keyboard starts in the page, ticks the check, and it closes verified',
@@ -750,7 +1115,7 @@ void main() {
           ),
         ),
       );
-      await _keys.invokeMethod<bool>('focusFlutter');
+      await _toFront(tester);
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       await waitFor(
@@ -782,6 +1147,85 @@ void main() {
     },
     skip: !_keysHook,
   );
+
+  testWidgets(
+    'TV: after focus moved by code into the page, the D-pad goes up to the sheet\'s buttons and back into the page, and Back closes',
+    (tester) async {
+      // The test binding forgets the app's state after each test, and without one
+      // Flutter doesn't tell Android that Back is the sheet's: from Android 16 on
+      // Back would end the activity, and the test would wait without an end.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await loaded(tester, '/');
+      late Future<ChallengeSheetResult> result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => result = showChallengeSheet(
+                    context,
+                    browser: browser,
+                    strings: _strings,
+                    tv: true,
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      // No key moved it there: the sheet's autofocus did, by code. The page's
+      // own focus then settles on one of its three controls, where the remote's
+      // keys go.
+      await waitFor(tester, () => _hasFocus, 'focus to start in the page');
+      await waitValue(
+        tester,
+        'document.activeElement && document.activeElement.id || null',
+      );
+
+      // Up goes back through the page's controls, then out of the page to the
+      // buttons above it: three presses at most, from its last control.
+      for (var presses = 0; presses < 3 && _hasFocus; presses++) {
+        await _keys.invokeMethod<void>('dpad', 'up');
+        for (var i = 0; i < 20 && _hasFocus; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+      expect(_hasFocus, isFalse, reason: 'up leaves the page');
+      expect(['Retry', 'Close', 'Done'], contains(_focusedText()));
+
+      await _keys.invokeMethod<void>('dpad', 'down');
+      await waitFor(tester, () => _hasFocus, 'down to go back into the page');
+
+      await _keys.invokeMethod<void>('back');
+      await waitFor(
+        tester,
+        () => find.byType(Dialog).evaluate().isEmpty,
+        'Back to close the sheet',
+      );
+      expect(await result, ChallengeSheetResult.closed);
+    },
+    skip: !_dpadHook,
+  );
+
+  testWidgets('a screen reader gets the shown page', (tester) async {
+    await loaded(tester, '/');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChallengeBrowserView(browser: browser)),
+      ),
+    );
+    bool? read;
+    for (var i = 0; i < 50 && read == null; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      read = await _keys.invokeMethod<bool>('pageIsRead');
+    }
+    expect(read, isTrue);
+  }, skip: !_dpadHook);
 
   group('served folders', () {
     late Directory folder;
@@ -1016,16 +1460,37 @@ const _strings = ChallengeSheetStrings(
   verified: 'Verified',
 );
 
-/// The example app's test hook for keys and clicks sent through the native window.
+/// The example app's test hook for keys and clicks sent through the native
+/// window: a keyboard's and a mouse's on the desktops ([_keysHook]), and a
+/// remote's D-pad and Back on Android ([_dpadHook]).
 const _keys = MethodChannel('challenge_browser_example/keys');
 
-/// The example app's runner has the hook here.
+/// Puts the keyboard on Flutter's view, as a click on it would. On Windows the
+/// tests' keys are the system's own and go to the window in front, and a
+/// program somebody else started comes to the front only when Windows lets it:
+/// so this waits until it says so, and names it when it doesn't.
+Future<void> _toFront(WidgetTester tester) async {
+  for (var i = 0; i < 50; i++) {
+    final inFront = await _keys.invokeMethod<bool>('focusFlutter') ?? false;
+    // The other desktops' keys go to this window wherever it stands.
+    if (inFront || defaultTargetPlatform != TargetPlatform.windows) return;
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  fail("Another window stays in front, and the test's keys would go there.");
+}
+
+/// The example app's desktop runners have the keyboard's and the mouse's hook
+/// here.
 bool get _keysHook => switch (defaultTargetPlatform) {
   TargetPlatform.macOS ||
   TargetPlatform.windows ||
   TargetPlatform.linux => true,
   _ => false,
 };
+
+/// The example app's Android activity has the remote's hook here: native key
+/// events, since a key Flutter synthesizes never reaches a shown page there.
+bool get _dpadHook => defaultTargetPlatform == TargetPlatform.android;
 
 bool get _mobile =>
     defaultTargetPlatform == TargetPlatform.android ||
@@ -1035,6 +1500,22 @@ bool get _mobile =>
 /// WebView reads an extension's files and shows its dialogs itself.
 bool get _servesAndHolds => defaultTargetPlatform != TargetPlatform.android;
 
+/// Runs [during] with another app in front, as far as Flutter is told, then
+/// comes back.
+Future<void> _away(
+  WidgetTester tester, {
+  required Future<void> Function() during,
+}) async {
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  await tester.pump(const Duration(milliseconds: 500));
+  try {
+    await during();
+  } finally {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
 /// True while Flutter's focus is inside a shown page, rather than on a button.
 bool get _hasFocus {
   final label = FocusManager.instance.primaryFocus?.debugLabel ?? '';
@@ -1042,4 +1523,20 @@ bool get _hasFocus {
       label.contains('UiKitView') ||
       label.contains('PlatformView') ||
       label.contains('ChallengeBrowserView');
+}
+
+/// The words on the control that has Flutter's focus: a button's label.
+String? _focusedText() {
+  String? text;
+  void visit(Element element) {
+    if (text != null) return;
+    if (element.widget case Text(:final data)) {
+      text = data;
+    } else {
+      element.visitChildren(visit);
+    }
+  }
+
+  FocusManager.instance.primaryFocus?.context?.visitChildElements(visit);
+  return text;
 }

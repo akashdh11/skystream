@@ -5,7 +5,7 @@
 /// Pure Dart on purpose: no Flutter, no engine, no providers.
 library;
 
-import '../../../core/domain/entity/multimedia_item.dart';
+import 'package:sky_core/sky_core.dart';
 
 /// The title (and, when known, the ids and episode) to search subtitles for.
 ///
@@ -22,6 +22,7 @@ class SubtitleSearchTarget {
     this.tmdbId,
     this.season,
     this.episode,
+    this.isFilm,
   });
 
   /// Builds the target for [item], scoped to [episode] when one is playing.
@@ -48,6 +49,11 @@ class SubtitleSearchTarget {
         (item.episodes?.length ?? 0) <= 1;
     final season = film ? 0 : episode?.season ?? 0;
     final number = film ? 0 : episode?.episode ?? 0;
+    final show =
+        item.contentType == MultimediaContentType.series ||
+        (item.episodes?.length ?? 0) > 1 ||
+        season > 0 ||
+        number > 0;
     return SubtitleSearchTarget(
       title: item.title,
       imdbId: normalizeImdbId(
@@ -56,6 +62,11 @@ class SubtitleSearchTarget {
       tmdbId: item.tmdbId,
       season: season > 0 ? season : null,
       episode: number > 0 ? number : null,
+      isFilm: film
+          ? true
+          : show
+          ? false
+          : null,
     );
   }
 
@@ -65,8 +76,10 @@ class SubtitleSearchTarget {
   /// IMDb id with its `tt` prefix, or null when the title has none.
   final String? imdbId;
 
-  /// TMDb numeric id, or null. Note SubSource has no TMDb parameter, so a
-  /// TMDb-only target is a title search there.
+  /// TMDb numeric id, or null. TMDb numbers films and series apart - 1396 is
+  /// Breaking Bad, and Tarkovsky's Mirror - so [isFilm] has to go with it.
+  /// Note SubSource has no TMDb parameter, so a TMDb-only target is a title
+  /// search there.
   final int? tmdbId;
 
   /// 1-based season, or null for films and unknown episodes.
@@ -74,6 +87,11 @@ class SubtitleSearchTarget {
 
   /// 1-based episode within [season], or null.
   final int? episode;
+
+  /// Whether it is a film: false for a series, also one whose [season] nobody
+  /// knows, and null where nobody knows. A film and a series may have one name
+  /// and one number.
+  final bool? isFilm;
 
   /// True when at least one provider can do an exact-match search.
   bool get hasId => imdbId != null || tmdbId != null;
@@ -95,13 +113,15 @@ class SubtitleSearchTarget {
       other.imdbId == imdbId &&
       other.tmdbId == tmdbId &&
       other.season == season &&
-      other.episode == episode;
+      other.episode == episode &&
+      other.isFilm == isFilm;
 
   @override
-  int get hashCode => Object.hash(title, imdbId, tmdbId, season, episode);
+  int get hashCode =>
+      Object.hash(title, imdbId, tmdbId, season, episode, isFilm);
 
   @override
   String toString() =>
       'SubtitleSearchTarget($title, imdb: $imdbId, tmdb: $tmdbId, '
-      'S$season E$episode)';
+      'S$season E$episode, film: $isFilm)';
 }

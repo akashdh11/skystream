@@ -6,8 +6,10 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"server/log"
+	"server/safego"
 )
 
 type BTSets struct {
@@ -50,8 +52,19 @@ func (v *BTSets) String() string {
 	return string(buf)
 }
 
-var BTsets *BTSets
+// btsets holds the settings in force. A write stores a new value; nothing
+// writes through the pointer Sets returns, which every goroutine may be
+// reading.
+var btsets atomic.Pointer[BTSets]
 
+// Sets is the settings in force (nil before InitSets). Read it, never write
+// through it: SetBTSets stores a new value.
+func Sets() *BTSets {
+	return btsets.Load()
+}
+
+// SetBTSets makes sets, which the caller hands over and no longer writes, the
+// settings in force and saves them.
 func SetBTSets(sets *BTSets) {
 	if ReadOnly {
 		return
@@ -84,31 +97,45 @@ func SetBTSets(sets *BTSets) {
 	if sets.TorrentsSavePath == "" {
 		sets.UseDisk = false
 	} else if sets.UseDisk {
-		BTsets = sets
-
-		go filepath.WalkDir(sets.TorrentsSavePath, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && strings.ToLower(d.Name()) == ".tsc" {
-				BTsets.TorrentsSavePath = path
-				log.TLogln("Find directory \"" + BTsets.TorrentsSavePath + "\", use as cache dir")
-				return io.EOF
-			}
-			if d.IsDir() && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
+		base := sets.TorrentsSavePath
+		safego.Go("settings: find .tsc", func() {
+			findTSC(base)
 		})
 	}
 
-	BTsets = sets
-	buf, err := json.Marshal(BTsets)
+	btsets.Store(sets)
+	buf, err := json.Marshal(sets)
 	if err != nil {
 		log.TLogln("Error marshal btsets", err)
 		return
 	}
 	tdb.Set("Settings", "BitTorr", buf)
+}
+
+// findTSC looks under base for a ".tsc" directory and, when one is there and
+// the settings still name base, uses it as the cache directory for this run
+// (not saved).
+func findTSC(base string) {
+	_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && strings.ToLower(d.Name()) == ".tsc" {
+			cur := btsets.Load()
+			if cur == nil || cur.TorrentsSavePath != base {
+				return io.EOF
+			}
+			next := *cur
+			next.TorrentsSavePath = path
+			btsets.CompareAndSwap(cur, &next)
+			log.TLogln("Find directory \"" + path + "\", use as cache dir")
+			return io.EOF
+		}
+		if d.IsDir() && strings.HasPrefix(d.Name(), ".") {
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
 
 func SetDefaultConfig() {
@@ -119,9 +146,9 @@ func SetDefaultConfig() {
 	sets.RetrackersMode = 1
 	sets.TorrentDisconnectTimeout = 30
 	sets.ReaderReadAHead = 95 // 95%
-	BTsets = sets
+	btsets.Store(sets)
 	if !ReadOnly {
-		buf, err := json.Marshal(BTsets)
+		buf, err := json.Marshal(sets)
 		if err != nil {
 			log.TLogln("Error marshal btsets", err)
 			return
@@ -133,11 +160,13 @@ func SetDefaultConfig() {
 func loadBTSets() {
 	buf := tdb.Get("Settings", "BitTorr")
 	if len(buf) > 0 {
-		err := json.Unmarshal(buf, &BTsets)
+		sets := new(BTSets)
+		err := json.Unmarshal(buf, sets)
 		if err == nil {
-			if BTsets.ReaderReadAHead < 5 {
-				BTsets.ReaderReadAHead = 5
+			if sets.ReaderReadAHead < 5 {
+				sets.ReaderReadAHead = 5
 			}
+			btsets.Store(sets)
 			return
 		}
 		log.TLogln("Error unmarshal btsets", err)

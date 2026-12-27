@@ -1,0 +1,16 @@
+# What the build program takes as others have built it. It gets each file under this name in this folder, and unpacks
+# nothing it finds there itself, so build.sh does that. Folder, file, address and sha256, with tabs between.
+openssl-3.3.5	openssl.zip	https://github.com/mpvkit/openssl-build/releases/download/3.3.5/openssl-all.zip	8bc37424aa98fdeac17fd00fbeea7b784a39f1f800cc7f9e0c948d3b169c6f2f
+libunibreak-0.17.4	libunibreak.zip	https://github.com/mpvkit/libass-build/releases/download/0.17.4/libunibreak-all.zip	06f7e68102bb9f9f963b2517455dc543f438f7beccd002edcd63dcd1cbccd9a5
+libfreetype-0.17.4	libfreetype.zip	https://github.com/mpvkit/libass-build/releases/download/0.17.4/libfreetype-all.zip	f0eec59e51f4137ba57afa849393ba4815c25418870b9511990bd4ebeacdbfaf
+libfribidi-0.17.4	libfribidi.zip	https://github.com/mpvkit/libass-build/releases/download/0.17.4/libfribidi-all.zip	e20ccc160ea2995f2ef2c5ee0ec50f307cbc10c371fb299b5df62546de07d59d
+libharfbuzz-0.17.4	libharfbuzz.zip	https://github.com/mpvkit/libass-build/releases/download/0.17.4/libharfbuzz-all.zip	c1f56b4f47b64b15e0be16a93703a6db484079878de16b6d598d22055d86f24c
+lcms2-2.17.0	lcms2.zip	https://github.com/mpvkit/lcms2-build/releases/download/2.17.0/lcms2-all.zip	8c118b2c04e2440ecf25ffebfa7952ebb09aba83a71378e3b9ed45dae3a6115a
+libplacebo-7.351.0-2512	libplacebo.zip	https://github.com/mpvkit/libplacebo-build/releases/download/7.351.0-2512/libplacebo-all.zip	aa8574c1160deb17863a82258d9a4289e5a5413ca3a58f5e3b12bd25e5585919
+libdav1d-1.5.3-neon	libdav1d.zip	https://github.com/edde746/libdav1d-build/releases/download/1.5.3-neon/libdav1d-all.zip	ae80dd63322cd8acc262f6a825334b363f41c3182cb1a3ec7490c644aef27095
+libdovi-3.3.2	libdovi.zip	https://github.com/mpvkit/libdovi-build/releases/download/3.3.2/libdovi-all.zip	81b85386016a012391c473674ef96e4e494fa76aef2f7b6c102a335e844644f8
+libuchardet-0.0.8-xcode	libuchardet.zip	https://github.com/mpvkit/libuchardet-build/releases/download/0.0.8-xcode/libuchardet-all.zip	2e530b2d5448a1ca9d1f0a6b3ddf80729a870a6ec6c0f8555bc89c58143f01d1
+libuavs3d-1.2.1-xcode	libuavs3d.zip	https://github.com/mpvkit/libuavs3d-build/releases/download/1.2.1-xcode/libuavs3d-all.zip	f6fe88444d56d7332cd215fb2a04c14c16e8e565aa00d0c2798eb04c47e5bbe7
+libass-prebuilt-5eeb94544c02	libass-all-5eeb94544c02-ios.zip	https://github.com/edde746/mpv-build/releases/download/binaries-80dd15672986/libass-all-5eeb94544c02-ios.zip	602c0db4b25b52c663dbcd28a6d4613aab4e5ec5982fbecc707cb8e1e0266e93
+libass-prebuilt-5eeb94544c02	libass-all-5eeb94544c02-isimulator.zip	https://github.com/edde746/mpv-build/releases/download/binaries-80dd15672986/libass-all-5eeb94544c02-isimulator.zip	4516f0c888bbc1d786ae7d4827f351cdedd037aefb9fc6f59df713003b9b7328
+libass-prebuilt-5eeb94544c02	libass-all-5eeb94544c02-macos.zip	https://github.com/edde746/mpv-build/releases/download/binaries-80dd15672986/libass-all-5eeb94544c02-macos.zip	e349dc9105b4b0a23831b1da08607a022dee48faf2d9898ff9db1962a6c52eed
