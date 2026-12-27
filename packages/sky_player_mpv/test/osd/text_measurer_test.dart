@@ -549,8 +549,12 @@ void main() {
           final paragraph = builder.build()
             ..layout(const ui.ParagraphConstraints(width: double.infinity));
           final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawParagraph(paragraph, Offset.zero);
-          final image = await recorder.endRecording().toImage(500, 60);
+          // At a slant, since Linux fits upright letters to the pixels, by
+          // rules each font file has of its own.
+          ui.Canvas(recorder)
+            ..rotate(0.1)
+            ..drawParagraph(paragraph, Offset.zero);
+          final image = await recorder.endRecording().toImage(500, 120);
           final bytes = await image.toByteData();
           return (paragraph.maxIntrinsicWidth, bytes!.buffer.asUint8List());
         }

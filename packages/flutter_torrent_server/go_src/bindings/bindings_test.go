@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,7 +63,8 @@ func TestNothingIsLoggedFromTheStartOn(t *testing.T) {
 	var said bytes.Buffer
 	log.SetOutput(&said)
 	enginelog.Default.SetHandlers(enginelog.StreamHandler{W: &said, Fmt: enginelog.LineFormatter})
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// As in a new process, whose first start this is.
+	quiet = sync.Once{}
 	if _, err := StartTorrentServer(dir, "tok"); err != nil {
 		t.Fatal(err)
 	}

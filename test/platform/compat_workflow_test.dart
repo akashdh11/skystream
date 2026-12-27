@@ -4,8 +4,8 @@
 ///
 /// Both legs run third-party code: the host leg the live Stremio add-ons and
 /// the Nuvio template, the desktop leg the fetched CloudStream plugins inside
-/// the app. So it runs weekly and by hand alone, its token reads the
-/// repository and nothing more, and nothing it fetched leaves the runner.
+/// the app. So it runs by hand alone, its token reads the repository and
+/// nothing more, and nothing it fetched leaves the runner.
 library;
 
 import 'dart:io';
@@ -16,17 +16,10 @@ import 'package:yaml/yaml.dart';
 import 'support/workflows.dart';
 
 void main() {
-  test('it runs by hand and weekly, never on pull requests or pushes', () {
+  test('it runs by hand alone', () {
     final workflow = _workflow();
     final on = workflow['on'] as YamlMap;
-    expect(on.keys.toSet(), {'workflow_dispatch', 'schedule'});
-    expect(
-      [
-        for (final entry in on['schedule'] as YamlList)
-          (entry as YamlMap)['cron'],
-      ],
-      ['0 5 * * 1'],
-    );
+    expect(on.keys.toSet(), {'workflow_dispatch'});
     // One run at a time on a branch: a new one waits for the one in progress.
     expect(workflow['concurrency'], r'compat-${{ github.ref }}');
   });
@@ -92,6 +85,7 @@ void main() {
       commands.indexOf(r'lib="$(tool/quickjs/build_host_lib.sh)"'),
       commands.indexOf(r'echo "LIBQUICKJSC_TEST_PATH=$lib" >> "$GITHUB_ENV"'),
       commands.indexOf(_fetch),
+      commands.indexOf(_hostFiles),
       commands.indexOf(_hostTests),
     ];
     expect(order, everyElement(isNonNegative), reason: '$commands');
@@ -245,7 +239,7 @@ void main() {
             'servers'
           else
             _script(step),
-      ], job == 'host' ? [_hostTests] : ['servers', _deviceSuite]);
+      ], job == 'host' ? [_hostRun] : ['servers', _deviceSuite]);
     }
   });
 
@@ -344,10 +338,14 @@ const _marketplace = [
 const _localActions = [_torrServer, './.github/actions/libmpv'];
 const _torrServer = './.github/actions/torrserver';
 
-/// The host leg's tests: the compat-live ones, with the DRM test, tagged
-/// `manual` on its library, kept from loading (Ruling 2K-36).
+/// The host leg's tests: the files tagged compat-live and no others, since a run
+/// without names loads every file under test/ first, for longer than the job
+/// has. A `manual` test stays out all the same (Ruling 2K-36).
+const _hostFiles =
+    r"""grep -rl "^@Tags(\['compat-live'\])" test --include='*_test.dart' |""";
 const _hostTests =
-    'flutter test --run-skipped --tags compat-live --exclude-tags manual';
+    'xargs flutter test --run-skipped --tags compat-live --exclude-tags manual';
+const _hostRun = 'set -euo pipefail\n$_hostFiles\n  $_hostTests';
 
 /// The desktop leg's tests: the device suite, with the fixture's address and
 /// the fetched set's (Ruling 2K-7).

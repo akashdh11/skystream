@@ -732,7 +732,8 @@ void main() {
         ).send({'k': 'ok'});
         final frame = (await caught.next())!;
         expect(
-          utf8.decode(frame, allowMalformed: true).contains('ok'),
+          // Two letters alone may stand in any sealed frame by chance.
+          utf8.decode(frame, allowMalformed: true).contains('"ok"'),
           isFalse,
         );
         final sending = RemoteWire(near);

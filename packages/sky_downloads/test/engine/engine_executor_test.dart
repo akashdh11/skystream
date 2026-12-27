@@ -776,7 +776,14 @@ void main() {
     test('counts anew when the film got further', () async {
       // It is written in ten pieces, and each of the first seven ends its run.
       final film = CaseFilm(stage, 1, size: 2500000);
-      stage.server.at(film.path, [SendFilm(film.film)]);
+      stage.server.at(film.path, [
+        // At once Linux takes all of it, and a run writes what has come before it
+        // ends.
+        SendFilm(
+          film.film,
+          valve: () => Future.delayed(const Duration(milliseconds: 10)),
+        ),
+      ]);
       final played = await PlayedExecutor.on(stage);
       var faults = 0;
       stage.disk.onStep = (step, path) async {

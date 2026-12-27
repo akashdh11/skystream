@@ -37,6 +37,16 @@ void main() {
       await _expectFinalRow(rig, id);
     });
 
+    test('M1 with nothing left: a run that fills the last bytes after an '
+        'await fails ExtensionTooLarge too, and not at its time', () async {
+      final rig = _rig();
+      final [id] = rig.register([rig.scraper('oomfull', _m1Full)]);
+      final last = (await rig.fanOut(movie('1'))).last;
+      _expectTooLarge(statusOf(last, id));
+      expect(_slotsOf(rig, id), 3);
+      await _expectFinalRow(rig, id);
+    });
+
     test('M3: a scraper holding about 75 MB answers at the floor, on run 1 '
         'and on run 2, in one slot each', () async {
       final rig = _rig();
@@ -455,6 +465,22 @@ module.exports = { getStreams: async function () {
   var keep = [];
   for (var i = 0; i < 2000000; i++) keep.push('x'.repeat(1000) + i);
   return [{ url: 'https://cdn.test/a', name: 'a' + keep.length }];
+} };
+''';
+
+/// M1 with ever smaller pieces, until no room is left for the smallest. How
+/// much M1 leaves is the C library's chance: on Linux it was too little for
+/// the engine to queue the failure, which was then lost.
+const _m1Full = r'''
+module.exports = { getStreams: async function () {
+  await Promise.resolve();
+  var keep = null, failed;
+  for (var size = 65536; size >= 1; size = size >> 1) {
+    try {
+      for (;;) keep = { next: keep, held: 'x'.repeat(size) + size };
+    } catch (e) { failed = e; }
+  }
+  throw failed;
 } };
 ''';
 

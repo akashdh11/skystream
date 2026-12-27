@@ -84,7 +84,8 @@ Future<({double gap, double end})> expectEven(
   for (final (which, what) in [(gaps, 'inside'), (ends, 'at its ends')]) {
     expect(
       which.reduce(math.max) - which.reduce(math.min),
-      lessThanOrEqualTo(1.5),
+      // Linux draws the edges of a glyph up to a quarter further than a Mac.
+      lessThanOrEqualTo(1.75),
       reason: '$reason: $which $what',
     );
   }

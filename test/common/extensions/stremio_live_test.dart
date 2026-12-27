@@ -42,6 +42,9 @@ void main() {
       clearance: const AppClearanceAccess(),
       ramClass: RamClass.high,
     );
+    // As the app starts it with no add-on installed: until it hears so, neither
+    // built-in helps.
+    runtime.setAddons(const []);
   });
 
   tearDownAll(() async {

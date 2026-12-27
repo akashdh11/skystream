@@ -478,7 +478,9 @@ void main() {
     testWidgets(
       "with DNS over HTTPS off, CloudStream's engine asked the app for no host",
       (tester) async => expect(rig().dns.asked, 0),
-      skip: kSuiteDoh,
+      // Null when it has nothing to say: a `false` here would run this one case
+      // in a group that skips.
+      skip: kSuiteDoh ? true : null,
     );
   }, skip: compatSkip);
 }

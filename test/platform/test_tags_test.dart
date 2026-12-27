@@ -220,8 +220,8 @@ void main() {
     expect(alone, contains('test/tooling/memory_tour_script_test.dart'));
     final check = File('tool/check.sh').readAsStringSync();
     expect(check, contains(r"""grep -rl "^@Tags(\['alone'\])" test"""));
-    expect('run_tests flutter test'.allMatches(check), hasLength(2));
-    expect(check, contains('run_tests dart test'));
+    expect(check, contains('run_tests flutter test'));
+    expect(check, contains(r'run_tests "$tester" test'));
     for (final path in alone) {
       expect(
         File(path).readAsLinesSync(),

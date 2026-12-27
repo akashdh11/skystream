@@ -7,9 +7,10 @@
 # has libmpv in the cache: without it Windows and Linux take up to three hours
 # longer. A second start ends the one before it.
 #
-# The repository's variable SKYSTREAM_SERVER is the address of the server for sync
-# and watch parties (Settings, Secrets and variables, Actions, Variables). Without
-# it the builds are complete but for these two, which the app then doesn't offer.
+# SKYSTREAM_SERVER is the address of the server for sync and watch parties, a
+# variable or a secret of the repository (Settings, Secrets and variables,
+# Actions). Without it the builds are complete but for these two, which the app
+# then doesn't offer.
 name: Build & Release
 
 on:
@@ -126,6 +127,19 @@ jobs:
           [ -z "$tagged" ] || [ "$tagged" = "$GITHUB_SHA" ] \
             || { echo "::error::the tag $VERSION names another commit, $tagged: raise the version in pubspec.yaml"; exit 1; }
 
+      # The app takes it as it is: a blank or a line break saved with it would
+      # only show in the finished builds.
+      - name: Check the Server's Address
+        env:
+          SERVER: ${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}
+        run: |
+          if [ -z "$SERVER" ]; then
+            echo "::warning::SKYSTREAM_SERVER is not set: the app will offer neither sync nor watch parties"
+          elif ! [[ "$SERVER" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::SKYSTREAM_SERVER has to be https:// and the server's name, with nothing before or after it"
+            exit 1
+          fi
+
       - name: Create Dummy Assets Dir
         run: mkdir -p assets/plugins/
 
@@ -190,7 +204,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "production",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -339,7 +353,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "production",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -448,7 +462,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "production",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -625,7 +639,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "production",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -816,7 +830,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "production",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",

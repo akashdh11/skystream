@@ -336,7 +336,7 @@ void main() {
         final whole = await sizeOf('Walk Two', 600);
         final tight = await sizeOf('Walk Two', whole.width * .75);
         expect(tight.height, whole.height);
-        expect(tight.width, whole.width * .75);
+        expect(tight.width, moreOrLessEquals(whole.width * .75));
         final text = tester.renderObject<RenderParagraph>(
           find.descendant(of: _badge, matching: find.byType(RichText)).last,
         );

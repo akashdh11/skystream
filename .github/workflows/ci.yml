@@ -4,11 +4,12 @@
 #
 # WHAT GATES A MERGE, AND WHY IT IS SPLIT THIS WAY
 #   Every pull request:  tool/check.sh (codegen, the format check, analyze and
-#     the tests), the Riverpod Lint step, three of the kept packages,
+#     the tests, these in parts), the Riverpod Lint step, three of the kept
+#     packages,
 #     cs3_engine's own tests (tool/check_cs3_engine.sh), the Go torrent server,
 #     the server for sync and watch parties,
 #     a debug build of Android and Linux, and the Linux integration smoke test.
-#     All of that is 1x-billed ubuntu and finishes inside ~20 minutes, but
+#     All of that is 1x-billed ubuntu and finishes inside ~30 minutes, but
 #     for a change of what libmpv is built from (libmpv.yml): that takes hours.
 #   Pull requests that touch anything a golden picture is drawn from: also the
 #     goldens, on an ARM runner (kit-goldens.yml).
@@ -53,10 +54,10 @@ env:
   SKY_PLAYER_MPV_REQUIRE_BUNDLED: '1'
 
 jobs:
-  analyze-and-test:
-    name: Analyze & Test
+  analyze:
+    name: Analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -175,23 +176,11 @@ jobs:
           sys.exit(1 if bad else 0)
           PY
 
-      # The extension-engine tests drive QuickJS over FFI. Under FLUTTER_TEST
-      # the vendored fork opens the library named by LIBQUICKJSC_TEST_PATH, and
-      # nothing in a host test run builds one, so without this step every FFI
-      # test fails with "cannot open shared object file". The script is the
-      # one tool/check.sh runs on a Mac (see its header for the build).
-      - name: Build QuickJS Test Bridge
-        run: |
-          set -euo pipefail
-          lib="$(tool/quickjs/build_host_lib.sh)"
-          echo "LIBQUICKJSC_TEST_PATH=$lib" >> "$GITHUB_ENV"
-
       # The check a contributor runs before review (docs/CONTRIBUTING.md), so a
-      # pull request is held to the same gate: codegen, the format check over
-      # new code, `flutter analyze`, the app's tests and each workspace
-      # member's. The goldens skip here, on x64: the job below compares them.
+      # pull request is held to the same gate: codegen, the format check over new
+      # code and `flutter analyze` here, the tests in the job below.
       - name: Check
-        run: tool/check.sh
+        run: tool/check.sh code
 
       # riverpod_lint is an analysis_server_plugin, declared under the top-level
       # `plugins:` key in analysis_options.yaml, and this is the step that
@@ -217,6 +206,41 @@ jobs:
       # matches `flutter analyze`, which fails on infos as well.
       - name: Riverpod Lint
         run: dart analyze --fatal-infos
+
+  # The rest of tool/check.sh: the app's tests and each workspace member's, in
+  # parts that run side by side. In one job they were cut off after 30 minutes
+  # with a third of the app's done. The goldens skip here, on x64: the job below
+  # compares them.
+  test:
+    name: Test ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app 1/6, app 2/6, app 3/6, app 4/6, app 5/6, app 6/6, packages 1/2, packages 2/2]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Cache Pub Dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: ${{ runner.os }}-pub-
+
+      # The extension-engine tests drive QuickJS over FFI. Under FLUTTER_TEST
+      # the vendored fork opens the library named by LIBQUICKJSC_TEST_PATH, which
+      # tool/check.sh builds and names.
+      - name: Test
+        run: |
+          flutter pub get
+          tool/check.sh ${{ matrix.part }}
 
   # The golden pictures, the app's and the kit's, compared with their masters by
   # the workflow that draws them, so on the one platform that does: ARM Linux.
@@ -511,7 +535,7 @@ jobs:
     # Without a libmpv only Windows fails, at "Get libmpv".
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.go.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -696,8 +720,7 @@ jobs:
 
       - name: Android Unit Tests
         if: matrix.name == 'Android'
-        working-directory: android
-        run: ./gradlew :app:testPreviewDebugUnitTest :device_levels:testDebugUnitTest :sky_player_android:testDebugUnitTest --console=plain
+        run: tool/android_tests.sh
 
       # Gradle writes the reports under the root build folder, where Flutter
       # puts the app's.
@@ -731,30 +754,15 @@ jobs:
       # being pointed at an unwritable user-data folder inside Program Files.
       # Both compiled cleanly. See integration_test/app_smoke_test.dart.
       #
-      # integration_test/cloudstream/ is left out: its suites, which reached
-      # live sites and installed extensions, left with v2's screens (plan 1K),
-      # and the ones Phase 2 writes there run on request too (CS3_E2E). So are
-      # integration_test/clearance/, which solves bot checks on live sites
-      # (CLEARANCE_E2E), integration_test/sign_in/, which opens the system
-      # browser (SIGN_IN_E2E), and
-      # integration_test/device/, which needs a real screen, audio route or
-      # GNOME session (DEVICE_CONTROLS_E2E; the Linux wakelock test). So is
-      # integration_test/perf/: the performance suites (plan 1J) run in their
-      # own workflow. And integration_test/core_loop/, by its path: it needs a
-      # fresh install, the CloudStream fixture's server and real playback,
-      # and these legs share one install across their files (plan 2K, Ruling
-      # 2K-7). And integration_test/titles/, likewise: plan 3K's title kinds
-      # suite needs a fresh install, real playback and its made-up define
-      # (Ruling 3K-25, I1). And integration_test/home/, likewise: plan 3D's
-      # Home suites need fresh installs, two runs on one install and the app's
-      # own data (Ruling 3D-21). And integration_test/search/, likewise: plan
-      # 3G's Search suite needs a fresh install, its own servers and the app's
-      # own data (Ruling 3G-114). And integration_test/explore/, likewise: plan
-      # 3F's Explore suite needs a fresh install, its own servers and the app's
-      # own data (Ruling 3F-28). integration_test/compat/ stays in, skipped by
-      # its define: without COMPAT_E2E every case skips and nothing is set up,
-      # so this step builds, starts and skips it. compat.yml runs it, with the
-      # network.
+      # The suites that need nothing but the app: they are named one by one, so
+      # that a new one stays out until somebody puts it here. The others ask for
+      # what these legs don't have, a fresh install (the desktops share one across
+      # their files), servers or files of their own, `flutter drive`, a real
+      # screen, a person or the network, and run on request;
+      # integration_test/perf/ has its own workflow.
+      # integration_test/compat/ is here to be built and started: without
+      # COMPAT_E2E every case skips and nothing is set up. compat.yml runs it,
+      # with the network.
       #
       # One file per `flutter test` on the desktops: a desktop run launches the
       # app once, and every file after the first failed to start it ("Error
@@ -767,7 +775,7 @@ jobs:
         run: |
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
+            < <(find integration_test/app_*_test.dart integration_test/compat integration_test/extensions integration_test/metadata -name '*_test.dart' | sort)
           # The Xcode project has a scheme per flavor and none without one, so
           # macOS names its flavor. Windows and Linux need none: the define
           # gives every desktop the preview channel.
@@ -790,7 +798,7 @@ jobs:
     needs: [changes, go, libmpv]
     runs-on: ${{ matrix.os }}
     container: ubuntu:22.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -935,7 +943,7 @@ jobs:
           mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/skystream" "${XDG_CACHE_HOME:-$HOME/.cache}/skystream"
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
+            < <(find integration_test/app_*_test.dart integration_test/compat integration_test/extensions integration_test/metadata -name '*_test.dart' | sort)
           failed=0
           for test in "${TESTS[@]}"; do
             xvfb-run -a flutter test --no-pub --dart-define=SKYSTREAM_CHANNEL=preview "$test" -d linux || failed=1
@@ -954,7 +962,7 @@ jobs:
     needs: go
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1051,8 +1059,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          # Not the on-request suites (cloudstream/, clearance/, sign_in/, device/), perf/, core_loop/, titles/, home/, search/ or explore/; see the desktop smoke step.
-          script: flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview $(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*')
+          # Which suites these are, and why: see the desktop smoke step.
+          script: flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview $(find integration_test/app_*_test.dart integration_test/compat integration_test/extensions integration_test/metadata -name '*_test.dart')
 
       - name: Boot iOS Simulator
         if: matrix.name == 'iOS'
@@ -1067,9 +1075,9 @@ jobs:
 
       - name: Smoke Test iOS
         if: matrix.name == 'iOS'
-        # Not the on-request suites (cloudstream/, clearance/, sign_in/, device/), perf/, core_loop/, titles/, home/, search/ or explore/; see the desktop smoke step.
+        # Which suites these are, and why: see the desktop smoke step.
         run: |
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
-            < <(find integration_test -name '*_test.dart' -not -path 'integration_test/cloudstream/*' -not -path 'integration_test/clearance/*' -not -path 'integration_test/sign_in/*' -not -path 'integration_test/device/*' -not -path 'integration_test/perf/*' -not -path 'integration_test/core_loop/*' -not -path 'integration_test/titles/*' -not -path 'integration_test/home/*' -not -path 'integration_test/search/*' -not -path 'integration_test/explore/*' | sort)
+            < <(find integration_test/app_*_test.dart integration_test/compat integration_test/extensions integration_test/metadata -name '*_test.dart' | sort)
           flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview "${TESTS[@]}" -d "$SIM_UDID"

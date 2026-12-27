@@ -243,6 +243,9 @@ void main() {
 
     const id = 'dev.akash.skystream';
 
+    // path_provider asks nobody for the library folder on other systems.
+    final onApple = Platform.isMacOS ? null : 'needs a Mac';
+
     setUp(() {
       TestWidgetsFlutterBinding.ensureInitialized();
       says = {
@@ -276,7 +279,7 @@ void main() {
       expect(own.sharedTemp, isNull);
       expect(own.elsewhere, isNotEmpty);
       expect(own.elsewhere.map(p.basename), everyElement(startsWith(id)));
-    });
+    }, skip: onApple);
 
     test('an iPhone are all its own', () async {
       says['getApplicationCacheDirectory'] = '/me/Library/Caches';
@@ -291,7 +294,7 @@ void main() {
         '/me/Library/Cookies',
         '/me/Library/HTTPStorages',
       ]);
-    });
+    }, skip: onApple);
 
     for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
       test('${platform.name} have a temporary one that is shared', () async {

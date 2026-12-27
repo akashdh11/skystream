@@ -54,17 +54,13 @@ void main() {
     expect(taken, List.filled(7, '27.3'));
   });
 
-  test('nothing runs every day: between two pushes nothing changes', () {
-    expect(
-      {
-        for (final MapEntry(key: name, value: text) in _workflows.entries)
-          if (((loadYaml(text) as YamlMap)['on'] as YamlMap).containsKey(
-            'schedule',
-          ))
-            name,
-      },
-      // Once a week: it looks whether other people's hosts still answer.
-      {'compat.yml'},
-    );
+  test('nothing runs by the clock: between two pushes nothing changes', () {
+    expect({
+      for (final MapEntry(key: name, value: text) in _workflows.entries)
+        if (((loadYaml(text) as YamlMap)['on'] as YamlMap).containsKey(
+          'schedule',
+        ))
+          name,
+    }, isEmpty);
   });
 }

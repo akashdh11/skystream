@@ -8,7 +8,7 @@ tree gets them by building (`build_libs.sh`) or by fetching what CI built for ma
 ## Prerequisites
 
 1. **Go 1.26+** — [download](https://go.dev/dl/). `go_src/go.mod` pins
-   `toolchain go1.26.10`, which the go command fetches on demand, so a slightly
+   `toolchain go1.26.12`, which the go command fetches on demand, so a slightly
    older local Go is fine as long as it understands the directive.
 2. **A JDK on `PATH`** (Android) — `gomobile bind` shells out to `javac`, and fails with
    "Unable to locate a Java Runtime" without one. Android Studio's bundled
@@ -90,5 +90,5 @@ cd go_src && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 ```
 
 This reports only advisories your code actually reaches, and CI fails on any. Standard-library
-findings are fixed by raising the `toolchain` line in both `go.mod` files and `GOTOOLCHAIN` in `build_libs.sh`; module
-findings by bumping the dependency and re-vendoring.
+findings are fixed by raising the `toolchain` line in both `go.mod` files and `GOTOOLCHAIN` in `build_libs.sh` and
+`.github/workflows/go-artifacts.yml`; module findings by bumping the dependency and re-vendoring.

@@ -366,6 +366,8 @@ void main() {
           environment: {
             'APPDIR': scratch.path,
             'LDD_SAYS': scratch.path,
+            // The order of its lines is the language's.
+            'LC_ALL': 'C',
             'PATH': '${scratch.path}/bin:${Platform.environment['PATH']}',
           },
         );

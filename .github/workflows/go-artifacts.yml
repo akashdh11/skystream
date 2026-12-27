@@ -32,7 +32,7 @@ permissions:
   contents: read
 
 env:
-  GOTOOLCHAIN: go1.26.10
+  GOTOOLCHAIN: go1.26.12
 
 jobs:
   # The Go module's own checks. go_src vendors its dependencies; go_src/mobile
@@ -114,7 +114,9 @@ jobs:
         run: |
           set -euo pipefail
           ndk=$(sed -n 's/^NDK_VERSION=//p' packages/flutter_torrent_server/build_libs.sh)
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          # Not `yes |`: it is cut off when sdkmanager ends, and under pipefail
+          # that fails the step.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" < <(yes 2> /dev/null) > /dev/null
 
       - name: Key
         id: key

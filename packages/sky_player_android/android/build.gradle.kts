@@ -61,6 +61,9 @@ android {
                 // Its shared memory, which a film's store lies in on a television, does so with the field itself.
                 it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
                 it.testLogging { events("passed", "skipped", "failed") }
+                // Most of them wait in real time, for a server that is late or for the
+                // next try, so one after another they take the better part of an hour.
+                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 3)
             }
         }
     }

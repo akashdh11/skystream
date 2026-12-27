@@ -333,9 +333,10 @@ void main() {
   });
 
   group('ci', () {
-    test('the Linux gate runs tool/check.sh, then the Riverpod plugin', () {
-      final runs = jobRuns('.github/workflows/ci.yml', 'analyze-and-test');
-      final check = runs.indexWhere((r) => r.trim() == 'tool/check.sh');
+    test('the Linux gate runs all of tool/check.sh, its tests in parts, and '
+        'the Riverpod plugin after its analysis', () {
+      final runs = jobRuns(_ci, 'analyze');
+      final check = runs.indexWhere((r) => r.trim() == 'tool/check.sh code');
       expect(check, isNonNegative);
       expect(
         runs.indexWhere((r) => r.contains('dart analyze --fatal-infos')),
@@ -347,7 +348,158 @@ void main() {
         ),
         isEmpty,
       );
+      expect(
+        jobRuns(_ci, 'test').last,
+        contains(r'tool/check.sh ${{ matrix.part }}'),
+      );
+      final job = (_workflow(_ci)['jobs'] as YamlMap)['test'] as YamlMap;
+      final matrix = (job['strategy'] as YamlMap)['matrix'] as YamlMap;
+      final parts = (matrix['part'] as YamlList).cast<String>();
+      // Each part of the app's tests and of the packages', once: a part that is
+      // missing here is a set of tests that nobody runs.
+      for (final what in ['app', 'packages']) {
+        final own = parts.where((part) => part.startsWith('$what ')).toList();
+        expect(own, [
+          for (var k = 1; k <= own.length; k++) '$what $k/${own.length}',
+        ]);
+        expect(own, isNotEmpty);
+      }
+      expect(
+        parts.where((part) => !part.contains(RegExp('^(app|packages) '))),
+        isEmpty,
+      );
     });
+    // As tool/android_tests.sh does for the player's. [reds] are the files with
+    // a red test, one list a run.
+    test('tool/check.sh gives a few red files a second try by themselves, and '
+        'nothing else', () {
+      final script = File('tool/check.sh').readAsStringSync();
+      final from = script.indexOf('two_tries() {');
+      final function = script.substring(
+        from,
+        script.indexOf('\n}\n', from) + 3,
+      );
+      List<Object> run(List<List<String>> reds, {bool breaks = false}) {
+        final folder = Directory.systemTemp.createTempSync('two_tries');
+        addTearDown(() => folder.deleteSync(recursive: true));
+        for (final (i, files) in reds.indexed) {
+          final names = {'good_test.dart', ...files}.toList();
+          File('${folder.path}/run-${i + 1}').writeAsStringSync(
+            [
+              for (final (id, name) in names.indexed) ...[
+                {
+                  'type': 'suite',
+                  'suite': {'id': id, 'path': name},
+                },
+                {
+                  'type': 'testStart',
+                  'test': {'id': id + 100, 'suiteID': id},
+                },
+                {
+                  'type': 'testDone',
+                  'testID': id + 100,
+                  'result': files.contains(name) ? 'failure' : 'success',
+                },
+              ],
+            ].map((event) => '${jsonEncode(event)}\n').join(),
+          );
+        }
+        File('${folder.path}/runner').writeAsStringSync("""
+#!/usr/bin/env bash
+said="\$*"
+echo "\${said%% --file-reporter*}" >> calls
+n=\$(wc -l < calls | tr -d ' ')
+${breaks ? 'exit 1' : ''}
+if [[ "\$said" == *json:* ]]; then cat "run-\$n" > "\${said##*json:}"; fi
+! grep -q failure "run-\$n"
+""");
+        final result = Process.runSync('bash', [
+          '-c',
+          'set -euo pipefail\nroot="${Directory.current.path}"\n$function\n'
+              'two_tries bash runner all\necho through',
+        ], workingDirectory: folder.path);
+        expect(
+          '${result.stdout}'.contains('through'),
+          result.exitCode == 0,
+          reason: '${result.stderr}',
+        );
+        return [
+          result.exitCode,
+          ...File('${folder.path}/calls').readAsLinesSync(),
+        ];
+      }
+
+      const again = '-j 1 a_test.dart b_test.dart';
+      const late = ['a_test.dart', 'b_test.dart'];
+      expect(run([[]]), [0, 'all']);
+      expect(run([late, []]), [0, 'all', again]);
+      expect(
+        run([
+          late,
+          ['b_test.dart'],
+        ]),
+        [1, 'all', again],
+      );
+      // Too many for bad luck, and a run that breaks before its first test.
+      expect(
+        run([
+          [for (var i = 0; i < 6; i++) '${i}_test.dart'],
+        ]),
+        [1, 'all'],
+      );
+      expect(run([], breaks: true), [1, 'all']);
+    }, skip: Platform.isWindows ? 'needs bash' : null);
+    test('tool/check.sh runs every package, and names the red ones', () {
+      final script = File('tool/check.sh').readAsStringSync();
+      List<String> run(String red) {
+        final folder = Directory.systemTemp.createTempSync('red_packages');
+        addTearDown(() => folder.deleteSync(recursive: true));
+        for (final package in ['sky_core', 'sky_net', 'sky_data']) {
+          File('${folder.path}/packages/$package/test/a_test.dart')
+            ..createSync(recursive: true)
+            ..writeAsStringSync("@Tags(['alone'])\n");
+          File('${folder.path}/packages/$package/pubspec.yaml').createSync();
+        }
+        final result = Process.runSync('bash', [
+          '-c',
+          """
+set -euo pipefail
+part=1/1
+wants() { [ "\$1" = packages ]; }
+of_part() { cat; }
+two_tries() { echo "\${PWD##*/} \$*" >> ../../calls; [ "\${PWD##*/}" != "$red" ] || [ "\$3" = -j ]; }
+${script.substring(script.indexOf('run_tests() {'))}
+""",
+        ], workingDirectory: folder.path);
+        return [
+          '${result.exitCode}',
+          ...'${result.stderr}'.trim().split('\n'),
+          ...File('${folder.path}/calls').readAsLinesSync(),
+        ];
+      }
+
+      final calls = [
+        for (final package in ['sky_core', 'sky_net', 'sky_data']) ...[
+          '$package dart test --exclude-tags alone',
+          '$package dart test -j 1 test/a_test.dart',
+        ],
+      ];
+      expect(run('none'), ['0', '', ...calls]);
+      // Red before its `alone` files, which pass: red all the same.
+      expect(run('sky_net'), ['1', 'Red packages: sky_net', ...calls]);
+    }, skip: Platform.isWindows ? 'needs bash' : null);
+    test('tool/check.sh takes a part of its tests, and nothing else', () {
+      for (final words in [
+        ['tests'],
+        ['app', '0/6'],
+        ['app', '7/6'],
+        ['app', '3'],
+        ['packages', '1/2/3'],
+      ]) {
+        final run = Process.runSync('bash', ['tool/check.sh', ...words]);
+        expect(run.exitCode, 2, reason: '$words');
+      }
+    }, skip: Platform.isWindows ? 'no bash' : null);
     // path_provider falls back to production's folders, named for the binary,
     // when the application ID's own don't exist. The Linux smoke run makes them
     // first, so integration_test/app_channel_test.dart shows a preview build
@@ -422,55 +574,71 @@ void main() {
       expect(changed.length, greaterThan(200 * 1024));
       expect(_pullRequestMatrix(changed), _everyPlatform);
     });
-    // The core loop needs a fresh install, the fixture's server and real
-    // playback, and each smoke leg shares one install across its files
-    // (plan 2K, Ruling 2K-7). Beside it, plan 3K's title kinds suite,
-    // integration_test/titles/, needs a fresh install, real playback and its
-    // made-up define, which no smoke leg gives (Rulings 3K-22 and 3K-25,
-    // I1). And plan 3D's Home suites, integration_test/home/, need fresh
-    // installs, two runs on one install and the app's own data (Ruling
-    // 3D-21). And plan 3G's Search suite, integration_test/search/, needs a
-    // fresh install, its own servers and the app's own data (Ruling 3G-114),
-    // and so does plan 3F's Explore suite, integration_test/explore/ (Ruling
-    // 3F-28). integration_test/compat/ stays in: it skips by its define. The
-    // comment over the desktop smoke step says why each is left out, so it
-    // names each of their folders.
-    test('smoke runs leave the perf suites to their own workflow, and leave '
-        "the core loop, the title kinds' suite, Home's suites, Search's suite "
-        "and Explore's suite out", () {
-      final ci = File('.github/workflows/ci.yml').readAsLinesSync();
-      final finds = ci.where((l) => l.contains('find integration_test'));
-      expect(finds, hasLength(4));
-      for (final l in finds) {
-        expect(l, contains("-not -path 'integration_test/perf/*'"));
-        expect(l, contains("-not -path 'integration_test/core_loop/*'"));
-        expect(l, contains("-not -path 'integration_test/titles/*'"));
-        expect(l, contains("-not -path 'integration_test/home/*'"));
-        expect(l, contains("-not -path 'integration_test/search/*'"));
-        expect(l, contains("-not -path 'integration_test/explore/*'"));
+    // `yes` never ends by itself: it is cut off when its reader is through, and
+    // under pipefail that fails the step whose command went well.
+    test('no step pipes `yes` into a command under pipefail', () {
+      final yes = RegExp(r'\byes\b[^|\n]*\|(?!\|)');
+      for (final file in Directory('.github/workflows').listSync()) {
+        final jobs =
+            (loadYaml(File(file.path).readAsStringSync()) as YamlMap)['jobs']
+                as YamlMap;
+        for (final job in jobs.keys.cast<String>()) {
+          for (final run in jobRuns(file.path, job)) {
+            if (!run.contains('pipefail')) continue;
+            expect(yes.hasMatch(run), isFalse, reason: '${file.path}: $job');
+          }
+        }
       }
-      // The comment over the desktop smoke step: the lines of `#` right
-      // above it, joined.
-      final step = ci.indexWhere(
-        (l) => l.trim() == r'- name: Smoke Test ${{ matrix.name }}',
-      );
-      expect(step, isPositive, reason: 'the desktop smoke step');
-      var top = step;
-      while (top > 0 && ci[top - 1].trim().startsWith('#')) {
-        top--;
-      }
-      final comment = [
-        for (final l in ci.sublist(top, step)) l.trim().substring(1).trim(),
-      ].join(' ');
-      for (final folder in [
-        'integration_test/perf/',
-        'integration_test/core_loop/',
-        'integration_test/titles/',
-        'integration_test/home/',
-        'integration_test/search/',
-        'integration_test/explore/',
-      ]) {
-        expect(comment, contains(folder), reason: 'the comment names $folder');
+    });
+    // What needs more than the app runs on request: a fresh install, servers or
+    // files of its own, `flutter drive`, a real screen, a person or the network.
+    // The smoke runs once named what they leave out, and five folders came in
+    // unseen as they were written, most of whose suites can't pass there.
+    test(
+      'the smoke runs name the suites they take, each of which needs nothing '
+      'but the app',
+      () {
+        final list = RegExp(
+          r"find (integration_test/.*?) -name '\*_test\.dart'",
+        );
+        final taken = [
+          for (final line in File('.github/workflows/ci.yml').readAsLinesSync())
+            if (line.contains('find integration_test'))
+              list.firstMatch(line)?.group(1),
+        ];
+        expect(taken, hasLength(4));
+        expect(taken.toSet(), {
+          'integration_test/app_*_test.dart integration_test/compat '
+              'integration_test/extensions integration_test/metadata',
+        });
+        final suites = [
+          for (final file in Directory(
+            'integration_test',
+          ).listSync(recursive: true).whereType<File>())
+            if (RegExp(
+              r'^integration_test/(app_[a-z_]+|(compat|extensions|metadata)/.+)'
+              r'_test\.dart$',
+            ).hasMatch(p.posix.joinAll(p.split(file.path))))
+              p.posix.joinAll(p.split(file.path)),
+        ]..sort();
+        expect(suites, [
+          'integration_test/app_channel_test.dart',
+          'integration_test/app_smoke_test.dart',
+          'integration_test/compat/compat_test.dart',
+          'integration_test/extensions/js_pool_test.dart',
+          'integration_test/extensions/quickjs_apple_smoke_test.dart',
+          'integration_test/metadata/metadata_clients_test.dart',
+        ]);
+      },
+    );
+    // A case's own `skip: false` counts for more than its group's reason, and
+    // runs the case where the group skips.
+    test("the compatibility suite's cases skip with their group", () {
+      final cases = File('integration_test/compat/compat_test.dart')
+          .readAsLinesSync()
+          .where((l) => l.startsWith('      skip: '));
+      for (final line in cases) {
+        expect(line, endsWith('? true : null,'));
       }
     });
     // No gate ran the Android JVM unit tests (the phase-final carry). The
@@ -486,17 +654,9 @@ void main() {
       expect(unit, greaterThan(build));
       expect(
         {
-          for (final key in ['if', 'working-directory', 'run'])
-            key: '${steps[unit][key]}'.trim(),
+          for (final key in ['if', 'run']) key: '${steps[unit][key]}'.trim(),
         },
-        {
-          'if': "matrix.name == 'Android'",
-          'working-directory': 'android',
-          'run':
-              './gradlew :app:testPreviewDebugUnitTest '
-              ':device_levels:testDebugUnitTest '
-              ':sky_player_android:testDebugUnitTest --console=plain',
-        },
+        {'if': "matrix.name == 'Android'", 'run': 'tool/android_tests.sh'},
       );
       final report = indexOf(
         (s) =>
@@ -509,6 +669,77 @@ void main() {
       expect(report, greaterThan(unit));
       expect(steps[report]['if'], "failure() && matrix.name == 'Android'");
     });
+    // The player's tests hold a fast clock against a real one, and GitHub's
+    // machines are slow: see the script's head. [reds] are the files with a red
+    // test, one list a run of the player's.
+    test("tool/android_tests.sh gives a few of the player's files a second try "
+        'by themselves, and nothing else', () {
+      List<Object> run(
+        List<List<String>> reds, {
+        bool appIsRed = false,
+        bool breaks = false,
+      }) {
+        final root = Directory.systemTemp.createTempSync('android_tests');
+        addTearDown(() => root.deleteSync(recursive: true));
+        for (final folder in ['tool', 'android']) {
+          Directory('${root.path}/$folder').createSync();
+        }
+        File('tool/android_tests.sh')
+            .copySync('${root.path}/tool/android_tests.sh');
+        for (final (i, files) in reds.indexed) {
+          File('${root.path}/reds-${i + 1}')
+              .writeAsStringSync([for (final file in files) '$file\n'].join());
+        }
+        File('${root.path}/android/gradlew').writeAsStringSync('''
+#!/usr/bin/env bash
+echo "\$*" >> ../calls
+case "\$1" in :app:*) exit ${appIsRed ? 1 : 0};; esac
+${breaks ? 'exit 1' : ''}
+n=\$(grep -c '^:sky_player_android' ../calls)
+out=../build/sky_player_android/test-results/testDebugUnitTest
+mkdir -p "\$out"; rm -f "\$out"/*
+echo '<testsuite><testcase/></testsuite>' > "\$out/TEST-a.GoodTest.xml"
+while read -r name; do
+  echo '<testsuite><testcase><failure/></testcase></testsuite>' > "\$out/TEST-\$name.xml"
+done < "../reds-\$n"
+[ ! -s "../reds-\$n" ]
+''');
+        Process.runSync('chmod', ['+x', '${root.path}/android/gradlew']);
+        final result = Process.runSync('bash', [
+          '${root.path}/tool/android_tests.sh',
+        ]);
+        final calls = File('${root.path}/calls').readAsLinesSync();
+        return [
+          result.exitCode,
+          for (final call in calls)
+            if (call.startsWith(':sky')) call,
+        ];
+      }
+
+      const all = ':sky_player_android:testDebugUnitTest --console=plain';
+      const again =
+          ':sky_player_android:testDebugUnitTest --tests a.LateTest '
+          '--tests b.LateTest --console=plain';
+      const late = ['a.LateTest', 'b.LateTest'];
+      expect(run([[]]), [0, all]);
+      expect(run([late, []]), [0, all, again]);
+      expect(
+        run([
+          late,
+          ['b.LateTest'],
+        ]),
+        [1, all, again],
+      );
+      // Too many for bad luck, a build that breaks, and the app's own tests.
+      expect(
+        run([
+          [for (var i = 0; i < 6; i++) 'a.Test$i'],
+        ]),
+        [1, all],
+      );
+      expect(run([], breaks: true), [1, all]);
+      expect(run([], appIsRed: true), [1]);
+    }, skip: Platform.isWindows ? 'needs bash' : null);
     // The package's own test of its Swift core skips off a Mac, and the check
     // job runs on Linux.
     test("the macOS leg runs the Swift tests of the player's engine after its "

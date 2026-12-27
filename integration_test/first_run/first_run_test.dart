@@ -253,8 +253,8 @@ final class _FirstRun with SuiteSteps {
   /// First with a server that drops every request, then with one that answers.
   Future<void> _addRepository() async {
     stopServing();
+    // The form opens by itself, over the providers' page.
     await _press(_addOnHome);
-    await _press('$_hub.add');
     await _type('form.address', template.repositoryUrl);
     await until(
       () => _labelled(l10n.retry).evaluate().isNotEmpty,

@@ -19,7 +19,13 @@ JavaScriptCore. Host tests get a QuickJS library from
 `tool/quickjs/build_host_lib.sh`, which `tool/check.sh` builds and passes in
 `LIBQUICKJSC_TEST_PATH`, on macOS as on Linux.
 
-Currently vendored: **quickjs-ng v0.17.0**.
+Currently vendored: **quickjs-ng v0.17.0**, with one change of ours, marked
+`SkyStream` in `quickjs.c` (`js_async_function_resume`): an async function that
+fails frees its frame before its promise is rejected. Without it a script that
+ran out of memory after an `await` could hang until its deadline. A sync
+overwrites it: put it back unless the new release does the same. The test "M1
+with nothing left" (`packages/sky_extensions/test/nuvio/nuvio_memory_test.dart`)
+is red without it.
 
 ## Upgrading the engine
 

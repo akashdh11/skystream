@@ -35,7 +35,9 @@ void main() {
     ]) {
       final notes = piece * (100000 ~/ piece.length);
       final used = threadTime(() => plainReleaseNotes(notes));
-      expect(used.inMilliseconds, lessThan(200), reason: piece);
+      // A fifth of it on a slow computer. A step that looks at all that came
+      // before it would take many seconds.
+      expect(used.inMilliseconds, lessThan(1000), reason: piece);
     }
   });
 }

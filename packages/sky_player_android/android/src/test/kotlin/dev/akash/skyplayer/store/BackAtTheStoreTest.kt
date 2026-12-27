@@ -140,7 +140,9 @@ internal class BackAtTheStoreTest {
         assertAsksAnew(::pauseForAMinute)
         // Or the film plays on, faster than a busy Mac's server sends, and the store soon asks because it has room again.
         player.pause()
-        bench.runUntil("it rests again") { store.rests }
+        // Media3 may still take a piece. Then there is room again, and the store asks for that alone.
+        run(1_000)
+        bench.runUntil("it rests again") { store.rests && !bench.exo.isLoading && store.aheadMs > 20_000 }
         assertAsksAnew { comes(ShadowNetwork.newInstance(2)) }
     }
 

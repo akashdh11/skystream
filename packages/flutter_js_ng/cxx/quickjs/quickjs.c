@@ -21511,6 +21511,11 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
             is_success = false;
         } else {
             JSValue error = JS_GetException(ctx);
+            /* SkyStream: free the frame before the rejection. After an out of
+               memory it holds what filled the runtime, and the rejection's job
+               found no room: JS_EnqueueJob failed, unseen, and the promise
+               never settled. The caller holds a reference to 's'. */
+            js_async_function_terminate(ctx->rt, s);
             ret2 = JS_Call(ctx, s->resolving_funcs[1], JS_UNDEFINED,
                            1, vc(&error));
             JS_FreeValue(ctx, error);

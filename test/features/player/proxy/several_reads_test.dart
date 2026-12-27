@@ -1171,7 +1171,9 @@ void main() {
 
     test('that has given one of the four a fast connection sends the rest of '
         'the film over that', () async {
-      start(draws: 2);
+      // Long enough to see that this one is fast, on a busy computer too: before
+      // that it tries a new one, as it should.
+      start(draws: 2, look: const Duration(milliseconds: 100));
       final origin = await serve(
         length: 90000,
         lot: (connection) => connection == 3 ? null : 2000,

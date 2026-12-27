@@ -18,7 +18,7 @@ STUBS = {
     'go': r'''#!/bin/bash
 echo "go [$(basename "$PWD")] GOTOOLCHAIN=${GOTOOLCHAIN:-} GOFLAGS=${GOFLAGS-unset} GOEXPERIMENT=${GOEXPERIMENT-unset} CGO_ENABLED=${CGO_ENABLED:-} GOOS=${GOOS:-} GOARCH=${GOARCH:-} GOBIN=${GOBIN:-} | $*" >> "$CALLS"
 case "$1" in
-  version) echo 'go version go1.26.10 darwin/arm64' ;;
+  version) echo 'go version go1.26.12 darwin/arm64' ;;
   list) echo 'golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e' ;;
   install)
     mkdir -p "$GOBIN"
@@ -249,9 +249,9 @@ class BuildLibs(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         # The script's environment, not the caller's.
         for c in p.calls_of('go'):
-            self.assertIn('GOTOOLCHAIN=go1.26.10 GOFLAGS=unset GOEXPERIMENT=unset ', c)
+            self.assertIn('GOTOOLCHAIN=go1.26.12 GOFLAGS=unset GOEXPERIMENT=unset ', c)
         info = p.read('build', 'go-artifacts', 'BUILDINFO')
-        for line in ('go: go version go1.26.10 darwin/arm64',
+        for line in ('go: go version go1.26.12 darwin/arm64',
                      'x/mobile: golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e', f'ndk: {NDK}',
                      'javac: javac 25.0.1', 'xcode: Xcode 27.1', f'go_src tree: {TREE}', 'targets: desktop android',
                      "android ldflags: -s -w -extldflags=-Wl,-z,max-page-size=16384"):

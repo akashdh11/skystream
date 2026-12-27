@@ -5,6 +5,7 @@ package torrServer
 import (
 	"io"
 	"log"
+	"sync"
 
 	enginelog "github.com/anacrolix/log"
 
@@ -17,12 +18,18 @@ import (
 // start is returned, and Go writes a crash itself; what safego catches is lost.
 //
 // Not in an init: gomobile's own, which points them at the system's log, may run
-// after it.
+// after it. Once a process: the engine reads its handlers with no lock, so a
+// start that wrote them again would race with one beside it, and with the server
+// that runs.
 func keepQuiet() {
-	log.SetOutput(io.Discard)
-	enginelog.DefaultHandler = enginelog.DiscardHandler
-	enginelog.Default.SetHandlers(enginelog.DiscardHandler)
+	quiet.Do(func() {
+		log.SetOutput(io.Discard)
+		enginelog.DefaultHandler = enginelog.DiscardHandler
+		enginelog.Default.SetHandlers(enginelog.DiscardHandler)
+	})
 }
+
+var quiet sync.Once
 
 // StartTorrentServer starts the embedded server on loopback and returns its
 // port: 8090 when it is free, otherwise one the system hands out (another

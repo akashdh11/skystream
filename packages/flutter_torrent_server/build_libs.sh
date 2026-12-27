@@ -19,7 +19,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 SRC=$ROOT/go_src
 NDK_VERSION=29.0.14206865
-export GOTOOLCHAIN=go1.26.10
+export GOTOOLCHAIN=go1.26.12
 # A caller's GOFLAGS (-mod=mod) or GOEXPERIMENT would change what is built.
 unset GOFLAGS GOEXPERIMENT
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}

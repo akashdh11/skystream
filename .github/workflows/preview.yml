@@ -133,7 +133,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "preview",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -204,7 +204,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "preview",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -314,7 +314,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "preview",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -487,7 +487,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "preview",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",
@@ -672,7 +672,7 @@ jobs:
           cat > dart-defines.json << 'JSON_EOF'
           {
             "SKYSTREAM_CHANNEL": "preview",
-            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER }}",
+            "SKYSTREAM_SERVER": "${{ vars.SKYSTREAM_SERVER || secrets.SKYSTREAM_SERVER }}",
             "TMDB_API_KEY": "${{ secrets.TMDB_API_KEY }}",
             "SIMKL_CLIENT_ID": "${{ secrets.SIMKL_CLIENT_ID }}",
             "SIMKL_V2_CLIENT_ID": "${{ secrets.SIMKL_V2_CLIENT_ID }}",

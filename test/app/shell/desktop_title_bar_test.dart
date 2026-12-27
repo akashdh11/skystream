@@ -1116,6 +1116,10 @@ void main() {
   testWidgets(
     'golden: at rest and with a mouse, on Windows and on Linux, and mirrored',
     (tester) async {
+      // On Linux the pin comes with the mouse under X11 alone, whatever session
+      // draws the pictures.
+      debugWaylandSession = true;
+      addTearDown(() => debugWaylandSession = null);
       // Half the page is white: what is read there is read anywhere.
       const page = Row(
         textDirection: TextDirection.ltr,

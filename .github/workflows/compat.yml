@@ -12,19 +12,17 @@
 #            over the app's own providers.
 #
 # Each row prints a COMPAT line, so a run's findings are in each job's log.
-# The rows reach other people's hosts and run their code: the workflow never
-# runs on a pull request or a push, only weekly and by hand, and nothing
-# gates on it. Its token reads the repository and nothing more, and no secret
-# reaches it. Nothing fetched is uploaded or cached (the go and the libmpv job
-# upload only TorrServer and libmpv, built from this commit): the set stays in
-# build/compat, which git ignores (Ruling 2K-5).
+# The rows reach other people's hosts and run their code: the workflow runs by
+# hand alone, never on a pull request, a push or a schedule, and nothing gates
+# on it. A row is red as long as its host doesn't answer. Its token reads the
+# repository and nothing more, and no secret reaches it. Nothing fetched is
+# uploaded or cached (the go and the libmpv job upload only TorrServer and
+# libmpv, built from this commit): the set stays in build/compat, which git
+# ignores (Ruling 2K-5).
 
 name: Compat
 
 on:
-  schedule:
-    # 05:00 UTC on Mondays, on the default branch.
-    - cron: '0 5 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -97,14 +95,18 @@ jobs:
         id: fetch
         run: dart run tool/compat/fetch.dart fetch
 
-      # --run-skipped compiles and loads every file under test/ before the
-      # tags choose its tests. --exclude-tags manual keeps out a test that is
-      # run by hand, tagged manual on its library, before it loads (Ruling
-      # 2K-36). No line selects the live tag: no test carries it now (Ruling
-      # 2K-8).
+      # The files are named by the tag on their first lines, as tool/check.sh
+      # finds its own: without a name every file under test/ is compiled and
+      # loaded before the tags choose its tests, which takes longer than this
+      # job has. --exclude-tags manual keeps out a test that is run by hand
+      # (Ruling 2K-36). No line selects the live tag: no test carries it now
+      # (Ruling 2K-8).
       - name: Run the Live Host Tests
         if: ${{ !cancelled() && steps.fetch.outcome != 'skipped' }}
-        run: flutter test --run-skipped --tags compat-live --exclude-tags manual
+        run: |
+          set -euo pipefail
+          grep -rl "^@Tags(\['compat-live'\])" test --include='*_test.dart' |
+            xargs flutter test --run-skipped --tags compat-live --exclude-tags manual
 
   # On the runner itself, not in ci.yml's Ubuntu 22.04 container: this leg
   # proves compatibility, not the release's glibc floor (Ruling 2K-7). So its
