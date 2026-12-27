@@ -1241,8 +1241,12 @@ void main() {
     test('takes 5 ms at most for 10,000 rows, its query included', () async {
       await seed(db, tenThousand());
       expect(await store.providersOff.first, hasLength(100)); // warmed up
-      final hold = await lowestMaxHold(() => store.providersOff.first);
-      expect(hold, lessThan(const Duration(milliseconds: 5)));
+      const most = Duration(milliseconds: 5);
+      final hold = await lowestMaxHold(
+        () => store.providersOff.first,
+        enough: most,
+      );
+      expect(hold, lessThan(most));
     });
 
     test('leaves the isolate free with 10,000 rows in a file', () async {

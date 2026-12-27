@@ -799,10 +799,11 @@ esac
         0,
         ...['a_test', 'b_test', ...again, 'b_test'],
       ]);
-      expect(run(['hangs', 'stuck', 'hangs', 'red']), [
+      expect(run(['red', 'green']), [1, 'a_test', 'b_test']);
+      // The computer is at fault then: the rest would only hang as well.
+      expect(run(['hangs', 'stuck']), [
         1,
-        for (var i = 0; i < 3; i++) ...['a_test', ...again],
-        'b_test',
+        ...['a_test', ...again, 'a_test'],
       ]);
     }, skip: Platform.isWindows ? 'needs bash' : null);
     // The package's own test of its Swift core skips off a Mac, and the check

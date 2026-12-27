@@ -1064,12 +1064,17 @@ jobs:
 
       - name: Boot iOS Simulator
         if: matrix.name == 'iOS'
+        # The newest iOS there is. Beside a simulator of iOS 27.0, image 20261216 of
+        # xcode-27 stays so busy that a build doesn't end
+        # (actions/runner-images#15553).
         run: |
           set -euo pipefail
           UDID="$(xcrun simctl list devices available --json \
-            | python3 -c "import json,sys; ds=json.load(sys.stdin)['devices']; \
-                print(next(d['udid'] for k in ds for d in ds[k] if 'iPhone' in d['name']))")"
+            | python3 -c "import json,re,sys; ds=json.load(sys.stdin)['devices']; \
+                new=sorted((k for k in ds if '.iOS-' in k), key=lambda k: [int(n) for n in re.findall('[0-9]+', k)], reverse=True); \
+                print(next(d['udid'] for k in new for d in ds[k] if 'iPhone' in d['name']))")"
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl list devices available | grep -E "^--|$UDID" | grep -B 1 "$UDID"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
 

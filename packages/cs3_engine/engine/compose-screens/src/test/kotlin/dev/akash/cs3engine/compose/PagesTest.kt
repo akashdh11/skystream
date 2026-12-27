@@ -194,10 +194,13 @@ class PagesTest {
         val rig = open { RestlessPage() }
         fun frames() = rig.shown().filter(Char::isDigit).toInt()
         Thread.sleep(500)
+        val since = System.nanoTime()
         val first = frames()
         Thread.sleep(1_000)
         val more = frames() - first
-        assertTrue(more in 5..33, "$more frames in a second")
+        // A busy computer sleeps for longer.
+        val ms = (System.nanoTime() - since) / 1_000_000
+        assertTrue(more in 5..ms / 32 + 2, "$more frames in $ms ms")
         rig.dismiss()
         rig.until("ended") { !onMain { Screens.isBusy } }
     }

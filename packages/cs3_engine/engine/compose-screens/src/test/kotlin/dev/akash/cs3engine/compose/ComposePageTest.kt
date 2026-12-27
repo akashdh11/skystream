@@ -98,8 +98,9 @@ class ComposePageTest {
     @Test
     fun `one of several is picked`() {
         rig.act(rig.id(kind = "radio", nth = 1), "check", true)
-        rig.until("the other") { rig.shown().contains("text \"Careful\"\n    radio \"\" on") }
-        assertTrue(rig.shown().contains("text \"Fast\"\n    radio \"\"\n"))
+        rig.untilShown("text \"Careful\"\n    radio \"\" on")
+        // The press moves the one, and the page's next frame the other.
+        rig.untilShown("text \"Fast\"\n    radio \"\"\n")
         assertEquals("Careful", prefs.getString("page_mode", null))
         rig.press("4K")
         rig.untilShown("Quality: 4K")

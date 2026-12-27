@@ -263,7 +263,7 @@ private fun Ends(prefs: SharedPreferences) {
             {
                 found = "Looking…"
                 scope.launch {
-                    val count = withContext(Dispatchers.IO) { delay(50); 3 }
+                    val count = withContext(Dispatchers.IO) { delay(300); 3 }
                     found = "$count found"
                 }
             },

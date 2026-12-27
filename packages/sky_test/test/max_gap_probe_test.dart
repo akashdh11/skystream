@@ -206,18 +206,18 @@ void main() {
         final gap = await withoutWaiting(
           () => lowestMaxGap(() async {
             runs++;
-            stall(30);
+            stall(60);
           }),
           [],
         );
         expect(runs, 6);
-        expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 30)));
+        expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 60)));
 
         runs = 0;
         await withoutWaiting(
           () => lowestMaxGap(() async {
             runs++;
-            stall(30);
+            stall(60);
           }, attempts: 2),
           [],
         );
@@ -226,15 +226,15 @@ void main() {
     );
 
     test('returns the lowest gap, not the first or the last', () async {
-      // The middle run has to see 270 ms of noise to look like the others.
-      final stalls = [300, 30, 300];
+      // The middle run has to see 240 ms of noise to look like the others.
+      final stalls = [300, 60, 300];
       var run = 0;
       final gap = await withoutWaiting(
         () => lowestMaxGap(() async => stall(stalls[run++]), attempts: 3),
         [],
       );
       expect(run, 3);
-      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 30)));
+      expect(gap, greaterThanOrEqualTo(const Duration(milliseconds: 60)));
       expect(gap, lessThan(const Duration(milliseconds: 300)));
     });
 
@@ -242,7 +242,7 @@ void main() {
       // A loaded host can push a run that does not stall over the budget, so
       // every run after the first stalls nothing and the stop may come later
       // than the second; a probe that never stops early runs all eight.
-      final stalls = [40, ...List.filled(7, 0)];
+      final stalls = [60, ...List.filled(7, 0)];
       var run = 0;
       final gap = await withoutWaiting(
         () => lowestMaxGap(() async => stall(stalls[run++]), attempts: 8),
@@ -267,7 +267,7 @@ void main() {
         await withoutWaiting(
           () => lowestMaxGap(() async {
             events.add('run');
-            stall(run++ < 2 ? 30 : 0);
+            stall(run++ < 2 ? 60 : 0);
           }),
           events,
         );
@@ -283,7 +283,7 @@ void main() {
         await withoutWaiting(
           () => lowestMaxGap(() async {
             events.add('run');
-            stall(run++ < 2 ? 30 : 0);
+            stall(run++ < 2 ? 60 : 0);
           }),
           events,
         );
@@ -299,7 +299,7 @@ void main() {
         await withoutWaiting(
           () => lowestMaxGap(() async {
             events.add('run');
-            stall(30);
+            stall(60);
           }, attempts: 3),
           events,
         );
@@ -327,7 +327,7 @@ void main() {
         var run = 0;
         await lowestMaxGap(() async {
           starts.add(clock.elapsed);
-          stall(run++ == 0 ? 30 : 0);
+          stall(run++ == 0 ? 60 : 0);
           ends.add(clock.elapsed);
         }, attempts: 2);
 
@@ -392,12 +392,12 @@ void main() {
       final hold = await withoutWaiting(
         () => lowestMaxHold(() async {
           runs++;
-          compute(25);
+          compute(50);
         }),
         [],
       );
       expect(runs, 6);
-      expect(hold, greaterThanOrEqualTo(const Duration(milliseconds: 25)));
+      expect(hold, greaterThanOrEqualTo(const Duration(milliseconds: 50)));
     });
 
     test('goes on until a run is under what is enough', () async {

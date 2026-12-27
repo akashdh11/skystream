@@ -6,8 +6,10 @@
 # On a slow computer it may begin to read after the app has said so, and then it
 # waits for ever (flutter/flutter#181771, mended after 3.50). So a suite that has
 # been built and says nothing for five minutes is stopped, and begins again on a
-# simulator that was restarted, twice at most. A build says nothing until it is
-# over, so it has six times as long. A suite with a red test gets no second try.
+# simulator that was restarted. A build says nothing until it is over, so it has
+# six times as long. Where a suite hangs twice, the computer is at fault, and the
+# rest isn't tried: this has to end before the job is cut off, for GitHub keeps no
+# log of such a job. A suite with a red test gets no second try.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,12 +55,16 @@ run() {
 
 red=()
 for suite in "$@"; do
-  for try in 1 2 3; do
+  for try in 1 2; do
     echo "== $suite"
     result=0
     run "$suite" || result=$?
     if [ "$result" -ne 2 ]; then break; fi
-    echo "It says nothing any more (try $try)."
+    echo "It says nothing any more (try $try). $(uptime)"
+    if [ "$try" -eq 2 ]; then
+      echo "::error::$suite hung twice, so the rest wasn't tried. Red before it: ${red[*]:-none}"
+      exit 1
+    fi
     xcrun simctl shutdown "$simulator" || true
     xcrun simctl boot "$simulator"
     xcrun simctl bootstatus "$simulator" -b > /dev/null

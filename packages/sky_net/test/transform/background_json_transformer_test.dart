@@ -580,7 +580,7 @@ void main() {
         }, attempts: 1);
         expect(
           hold,
-          greaterThan(kFrameBudget),
+          greaterThan(const Duration(milliseconds: 16)),
           reason: 'nothing else could run until the parse was over',
         );
         expect((data as Map<String, dynamic>)['items'], hasLength(800000));

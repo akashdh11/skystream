@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import '../thread_time.dart';
 
@@ -85,7 +86,13 @@ class MaxGapProbe {
 
 /// One frame at 60 Hz: a gap or a hold under it passes, and [lowestMaxGap] and
 /// [lowestMaxHold] stop there.
-const Duration kFrameBudget = Duration(milliseconds: 16);
+///
+/// On GitHub it is two frames: its machines take two to three times as long for
+/// the same work as the Mac on which these tests were written, and no two of
+/// them the same.
+final Duration kFrameBudget = Duration(
+  milliseconds: Platform.environment['GITHUB_ACTIONS'] == 'true' ? 32 : 16,
+);
 
 /// How long [lowestMaxGap] waits after a run that stalled, before it runs
 /// again.
@@ -123,8 +130,8 @@ const Duration _pauseAfterStall = Duration(milliseconds: 200);
 Future<Duration> lowestMaxGap(
   Future<void> Function() work, {
   int attempts = 6,
-  Duration enough = kFrameBudget,
-}) => _lowest(work, attempts, enough, (probe) => probe.stop());
+  Duration? enough,
+}) => _lowest(work, attempts, enough ?? kFrameBudget, (probe) => probe.stop());
 
 /// [lowestMaxGap] by the isolate's own processor time: the lowest of the runs'
 /// [MaxGapProbe.largestHold]s.
@@ -138,8 +145,13 @@ Future<Duration> lowestMaxGap(
 Future<Duration> lowestMaxHold(
   Future<void> Function() work, {
   int attempts = 6,
-  Duration enough = kFrameBudget,
-}) => _lowest(work, attempts, enough, (probe) => probe.largestHold);
+  Duration? enough,
+}) => _lowest(
+  work,
+  attempts,
+  enough ?? kFrameBudget,
+  (probe) => probe.largestHold,
+);
 
 /// The lowest [figure] of the runs of [work], in the loop that [lowestMaxGap]
 /// describes.
