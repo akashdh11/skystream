@@ -27,6 +27,7 @@ import dev.akash.skyplayer.pigeon.SubtitleEdgeMessage
 import dev.akash.skyplayer.pigeon.SubtitleStyleMessage
 import java.text.Bidi
 import java.util.Locale
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -69,9 +70,21 @@ class SubtitleLookTest {
     /** What [cues] leave on an empty picture: the first and last row and column with a colour in it. */
     private data class Marks(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
+    /** The last two, for tests that compare them. Java doesn't count their 8 MB each, and wouldn't free thousands of them. */
+    private val pictures = ArrayDeque<Bitmap>()
+
+    @After
+    fun freePictures() = pictures.forEach(Bitmap::recycle)
+
     private fun drawn(layer: SubtitleLayer = this.layer): Bitmap {
         layer.sized(layer.width, layer.height)
-        return Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888).also { layer.draw(Canvas(it)) }
+        if (pictures.size == 2) pictures.removeFirst().recycle()
+        val picture = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888).also(pictures::add)
+        val canvas = Canvas(picture)
+        layer.draw(canvas)
+        // It would keep the picture's memory as long as it lies about itself.
+        canvas.setBitmap(null)
+        return picture
     }
 
     private fun Bitmap.marks(fromRow: Int = 0, toRow: Int = height, isMark: (Int) -> Boolean = { Color.alpha(it) > 60 }): Marks? {

@@ -104,6 +104,7 @@ test('one greedy address, one day', async () => {
   const ip = '192.0.2.66';
   const size = async () => (await server.db.prepare('SELECT 1').all()).meta.size_after;
   const before = await size();
+  await server.toMidnight();
   const cost = await costOf(async () => {
     // Spaces: as many as it gets, joined by itself, filled up, and written to until nothing is taken any more.
     const spaces = [];

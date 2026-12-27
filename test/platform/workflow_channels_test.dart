@@ -200,9 +200,13 @@ void main() {
     test('CI smoke-tests Apple targets with the preview flavor', () {
       expect(
         jobRuns(_ci, 'smoke-mobile').join('\n'),
+        contains(r'tool/ios_smoke.sh "$SIM_UDID" "${TESTS[@]}"'),
+      );
+      expect(
+        File('tool/ios_smoke.sh').readAsStringSync(),
         contains(
           r'flutter test --no-pub --flavor preview '
-          r'--dart-define=SKYSTREAM_CHANNEL=preview "${TESTS[@]}" -d "$SIM_UDID"',
+          r'--dart-define=SKYSTREAM_CHANNEL=preview "$1" -d "$simulator"',
         ),
       );
 
@@ -318,12 +322,16 @@ void main() {
 
       // The runs that start the app on a device; `flutter test test/…` runs on
       // the host.
-      final smoke = [
+      final runs = [
         for (final job in ['build', 'build-linux', 'smoke-mobile'])
-          for (final line in jobRuns(_ci, job).expand((r) => r.split('\n')))
-            if (line.contains('flutter test') &&
-                !line.contains('flutter test test/'))
-              line,
+          ...jobRuns(_ci, job),
+        File('tool/ios_smoke.sh').readAsStringSync(),
+      ];
+      final smoke = [
+        for (final line in runs.expand((r) => r.split('\n')))
+          if (line.contains('flutter test') &&
+              !line.contains('flutter test test/'))
+            line,
       ];
       expect(smoke, hasLength(4));
       for (final line in smoke) {
@@ -739,6 +747,63 @@ done < "../reds-\$n"
       );
       expect(run([], breaks: true), [1, all]);
       expect(run([], appIsRed: true), [1]);
+    }, skip: Platform.isWindows ? 'needs bash' : null);
+    // Flutter's tool may never hear of an app that it has started there: see the
+    // script's head. [plan] is what each start of a suite comes to.
+    test('tool/ios_smoke.sh starts a suite that hangs again, and no other', () {
+      List<Object> run(List<String> plan) {
+        final root = Directory.systemTemp.createTempSync('ios_smoke');
+        addTearDown(() => root.deleteSync(recursive: true));
+        Directory('${root.path}/tool').createSync();
+        File('tool/ios_smoke.sh').copySync('${root.path}/tool/ios_smoke.sh');
+        File('${root.path}/plan').writeAsStringSync('${plan.join('\n')}\n');
+        const programs = {
+          'flutter': r'''
+echo "$6" >> calls
+does=$(sed -n "$(grep -c _test calls)p" plan)
+case "$does" in
+  slow) sleep 4 ;;
+  stuck) exec sleep 60 ;;
+esac
+echo 'Xcode build done.   1.0s'
+case "$does" in
+  hangs) exec sleep 60 ;;
+  red) exit 1 ;;
+esac
+''',
+          'xcrun': r'echo "$2 $3" >> calls',
+        };
+        for (final MapEntry(key: name, value: does) in programs.entries) {
+          File('${root.path}/bin/$name')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('#!/usr/bin/env bash\n$does\n');
+          Process.runSync('chmod', ['+x', '${root.path}/bin/$name']);
+        }
+        final result = Process.runSync(
+          'bash',
+          ['${root.path}/tool/ios_smoke.sh', 'SIM', 'a_test', 'b_test'],
+          environment: {
+            'PATH': '${root.path}/bin:${Platform.environment['PATH']}',
+            'SMOKE_SILENCE_S': '2',
+          },
+        );
+        return [
+          result.exitCode,
+          ...File('${root.path}/calls').readAsLinesSync(),
+        ];
+      }
+
+      const again = ['shutdown SIM', 'boot SIM', 'bootstatus SIM'];
+      // A build says nothing for minutes, too, but not for ever.
+      expect(run(['slow', 'hangs', 'green']), [
+        0,
+        ...['a_test', 'b_test', ...again, 'b_test'],
+      ]);
+      expect(run(['hangs', 'stuck', 'hangs', 'red']), [
+        1,
+        for (var i = 0; i < 3; i++) ...['a_test', ...again],
+        'b_test',
+      ]);
     }, skip: Platform.isWindows ? 'needs bash' : null);
     // The package's own test of its Swift core skips off a Mac, and the check
     // job runs on Linux.

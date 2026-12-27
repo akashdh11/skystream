@@ -24,6 +24,7 @@ var (
 	BTS        = torr.NewBTS()
 	waitChan   = make(chan error)
 	httpServer *http.Server
+	running    *requests
 )
 
 //	@title			Swagger Torrserver API
@@ -57,9 +58,10 @@ func Start(l net.Listener) error {
 
 	gin.SetMode(gin.ReleaseMode)
 
+	running = &requests{Handler: newRouter()}
 	httpServer = &http.Server{
 		Addr:    l.Addr().String(),
-		Handler: newRouter(),
+		Handler: running,
 	}
 	srv := httpServer
 	safego.Go("web: serve", func() { serve(srv, l) })
@@ -134,13 +136,22 @@ func Wait() error {
 	return <-waitChan
 }
 
+// lastRequests is how long Stop waits for the requests that still run.
+const lastRequests = time.Second
+
 // Stop ends the API and the engine behind it, and returns when both have ended.
 func Stop() {
 	if httpServer != nil {
 		httpServer.Close()
 		httpServer = nil
 	}
-	BTS.Stop()
+	BTS.Stop() // the streams end with it
+	if running != nil {
+		if !running.end(lastRequests) {
+			log.TLogln("a request still runs after the stop")
+		}
+		running = nil
+	}
 }
 
 // echo godoc

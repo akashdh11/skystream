@@ -113,6 +113,11 @@ internal class RecoveringTest {
 
     private fun awaitStanding() = bench.runUntil("the picture stands") { bench.now.state == BUFFERING }
 
+    /** Where the pictures of [servePictures] end after two pieces, and not where a slow computer has yet to load. */
+    private fun awaitGap() = bench.runUntil("the picture stands where it ends") {
+        bench.now.state == BUFFERING && bench.now.positionMs >= 3_400
+    }
+
     private fun EventMessage.says() = Triple(failureKind, httpStatus, recoverable)
 
     /** Nothing that was told since [from] has jumped back, or lost what was known. */
@@ -872,7 +877,7 @@ internal class RecoveringTest {
         servePictures(true, true, *BooleanArray(9), true, true, inMp4 = false)
         open(MediaTypeMessage.HLS, maxBufferMs = 12_000)
         bench.runUntil("the picture is there") { showsPicture && bench.now.playing }
-        awaitStanding()
+        awaitGap()
         val standsSince = nowMs
         val stands = bench.now
         // The last picture that Media3 can hand on is at 3 472 ms: only the next one ends it.
@@ -905,7 +910,7 @@ internal class RecoveringTest {
     private fun openUntilItStops(standsForMs: Long) {
         open(MediaTypeMessage.HLS, maxBufferMs = 12_000)
         bench.runUntil("the picture is there") { showsPicture && bench.now.playing }
-        awaitStanding()
+        awaitGap()
         run(standsForMs)
     }
 

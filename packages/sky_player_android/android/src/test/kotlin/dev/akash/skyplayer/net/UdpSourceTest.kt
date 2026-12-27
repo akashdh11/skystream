@@ -119,9 +119,11 @@ internal class UdpSourceTest {
 
     @Test
     fun `it joins a group, and lets go of it and of the lock`() {
-        // On a Mac Java gets nothing from a group of IPv4's over the loopback. The device test has one.
-        val group = InetAddress.getByName("ff02::7114")
-        open("udp://@[ff02::7114]:$port")
+        // On a Mac Java gets nothing from a group of IPv4's over the loopback, and on Linux it can't bind to one of
+        // IPv6's there. The device test has one of IPv4's.
+        val name = if (System.getProperty("os.name") == "Linux") "239.255.71.14" else "[ff02::7114]"
+        val group = InetAddress.getByName(name)
+        open("udp://@$name:$port")
         val lock = UdpSource::class.java.getDeclaredField("lock").apply { isAccessible = true }
             .get(source) as WifiManager.MulticastLock
         assertTrue(lock.isHeld)

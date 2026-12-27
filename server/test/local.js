@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
+const DAY = 86_400_000;
 const SOURCES = ['worker', 'common', 'limits', 'party', 'room', 'sync'];
 
 export async function startServer({ bindings, isTest = true, ...more } = {}) {
@@ -39,6 +40,8 @@ export class Local {
 
   /** Turns the server's clock forward. */
   skip = (ms) => this.test(`skip?ms=${ms}`);
+  /** Turns it to the next midnight, for a test that takes hours: what an address may do on a day begins anew there. */
+  toMidnight = async () => this.skip(DAY - ((await this.skip(0)).now % DAY));
   test = async (path) => (await this.mf.dispatchFetch(`http://server/test/${path}`)).json();
 
   fetch(path, { ip = this.ip, headers, ...init } = {}) {

@@ -1075,9 +1075,11 @@ jobs:
 
       - name: Smoke Test iOS
         if: matrix.name == 'iOS'
+        # Less than the job's: GitHub kept no log of a job that ran into its own.
+        timeout-minutes: 100
         # Which suites these are, and why: see the desktop smoke step.
         run: |
           TESTS=()
           while IFS= read -r test; do TESTS+=("$test"); done \
             < <(find integration_test/app_*_test.dart integration_test/compat integration_test/extensions integration_test/metadata -name '*_test.dart' | sort)
-          flutter test --no-pub --flavor preview --dart-define=SKYSTREAM_CHANNEL=preview "${TESTS[@]}" -d "$SIM_UDID"
+          tool/ios_smoke.sh "$SIM_UDID" "${TESTS[@]}"

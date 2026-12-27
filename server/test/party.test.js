@@ -103,6 +103,7 @@ describe('the way in', () => {
   test('makes no more of them under one code, and each lasts as long as the first', async () => {
     const own = await startServer();
     try {
+      await own.toMidnight();
       const { id, host } = await made(own);
       const again = person({ host: newToken(), make: true });
       let last = host;
